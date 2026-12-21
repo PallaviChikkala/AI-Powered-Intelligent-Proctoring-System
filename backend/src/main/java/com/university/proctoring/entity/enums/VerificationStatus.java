@@ -1,0 +1,7 @@
+package com.university.proctoring.entity.enums;
+
+public enum VerificationStatus {
+    PENDING,
+    VERIFIED,
+    REJECTED
+}

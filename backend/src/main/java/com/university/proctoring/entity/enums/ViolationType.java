@@ -1,0 +1,13 @@
+package com.university.proctoring.entity.enums;
+
+public enum ViolationType {
+    MULTIPLE_FACES_DETECTED,
+    SUSPICIOUS_HEAD_MOVEMENT,
+    MOBILE_PHONE_DETECTED,
+    CAMERA_DISCONNECTED,
+    MICROPHONE_DISCONNECTED,
+    SCREEN_SHARING_STOPPED,
+    TAB_SWITCHING,
+    FULL_SCREEN_EXIT,
+    OTHER_AI_ALERT
+}
