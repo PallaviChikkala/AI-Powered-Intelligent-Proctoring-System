@@ -17,6 +17,29 @@ build/
 .vscode/
 .idea/
 
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Datasets and generated media
+datasets/
+*.mp4
+*.wav
+
+# Generated examination evidence
+anomaly_evidence/
+
+# Model weights (large training checkpoints)
+*.h5
+*.keras
+*.pt
+*.pth
+
 # Logs
 *.log
 
