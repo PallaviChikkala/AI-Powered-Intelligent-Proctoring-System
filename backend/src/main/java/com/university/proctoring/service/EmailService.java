@@ -1,0 +1,122 @@
+package com.university.proctoring.service;
+
+import jakarta.mail.internet.MimeMessage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.stereotype.Service;
+
+@Service
+public class EmailService {
+
+    private static final Logger log = LoggerFactory.getLogger(EmailService.class);
+
+    private final JavaMailSender mailSender;
+
+    @Value("${app.mail.from-email:no-reply@uniproctor.edu}")
+    private String fromEmail;
+
+    @Value("${app.mail.from-name:UniProctor}")
+    private String fromName;
+
+    public EmailService(JavaMailSender mailSender) {
+        this.mailSender = mailSender;
+    }
+
+    public void sendHtmlEmail(String to, String subject, String htmlBody) {
+        try {
+            MimeMessage message = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
+            helper.setFrom(fromEmail, fromName);
+            helper.setTo(to);
+            helper.setSubject(subject);
+            helper.setText(wrapUniProctorTemplate(subject, htmlBody), true);
+            mailSender.send(message);
+        } catch (Exception ex) {
+            log.error("SMTP email delivery failed for {}: {}", to, ex.getMessage());
+            throw new IllegalStateException("Unable to send email via SMTP. Check SMTP configuration.");
+        }
+    }
+
+    public void sendOtpEmail(String to, String recipientName, String otp, String purposeLabel) {
+        String body = "<p>Dear " + escape(recipientName) + ",</p>"
+            + "<p>Your one-time verification code for <strong>" + escape(purposeLabel) + "</strong> is:</p>"
+            + "<div style='margin:20px 0;padding:16px;background:#f4f6fa;border-radius:10px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#3157A4;'>"
+            + escape(otp) + "</div>"
+            + "<p>This code is valid for <strong>5 minutes</strong>. Do not share this code with anyone.</p>";
+        sendHtmlEmail(to, "UniProctor — " + purposeLabel + " Verification Code", body);
+    }
+
+    public void sendRegistrationConfirmation(String to, String name, String studentCode) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>Your UniProctor Student Portal account (<strong>" + escape(studentCode) + "</strong>) has been verified and activated.</p>"
+            + "<p>You can now sign in to view scheduled placement examinations and complete your readiness checks.</p>";
+        sendHtmlEmail(to, "UniProctor — Student Account Activated", body);
+    }
+
+    public void sendPasswordChangedEmail(String to, String name) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>Your UniProctor account password was recently changed. If you did not perform this action, please contact the Placement Cell immediately.</p>";
+        sendHtmlEmail(to, "UniProctor — Password Changed Confirmation", body);
+    }
+
+    public void sendOfficerInvitation(String to, String name, String otp) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>You have been invited to the <strong>UniProctor Placement Officer Portal</strong>.</p>"
+            + "<p>Use the verification code below to verify your official email and set your password:</p>"
+            + "<div style='margin:20px 0;padding:16px;background:#f4f6fa;border-radius:10px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#3157A4;'>"
+            + escape(otp) + "</div>";
+        sendHtmlEmail(to, "UniProctor — Placement Officer Account Invitation", body);
+    }
+
+    public void sendExamScheduledEmail(String to, String name, String examTitle, String startTime) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>A new placement examination <strong>" + escape(examTitle) + "</strong> has been scheduled for your cohort.</p>"
+            + "<p><strong>Start Time:</strong> " + escape(startTime) + "</p>"
+            + "<p>Please complete your 5-step readiness check before entering the assessment.</p>";
+        sendHtmlEmail(to, "UniProctor — Examination Scheduled: " + examTitle, body);
+    }
+
+    public void sendExamReminderEmail(String to, String name, String examTitle, String startTime) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>Reminder: Your placement examination <strong>" + escape(examTitle) + "</strong> begins at <strong>" + escape(startTime) + "</strong>.</p>";
+        sendHtmlEmail(to, "UniProctor — Examination Reminder: " + examTitle, body);
+    }
+
+    public void sendExamSubmissionEmail(String to, String name, String examTitle, String submittedAt) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>Your submission for <strong>" + escape(examTitle) + "</strong> was recorded at <strong>" + escape(submittedAt) + "</strong>.</p>";
+        sendHtmlEmail(to, "UniProctor — Examination Submission Confirmed", body);
+    }
+
+    public void sendResultAnnouncementEmail(String to, String name, String examTitle) {
+        String body = "<p>Dear " + escape(name) + ",</p>"
+            + "<p>Results for <strong>" + escape(examTitle) + "</strong> have been published. Sign in to the Student Portal to view your transcript.</p>";
+        sendHtmlEmail(to, "UniProctor — Examination Results Published", body);
+    }
+
+    public void sendOfficerSubmissionAlert(String to, String officerName, String studentName, String examTitle) {
+        String body = "<p>Dear " + escape(officerName) + ",</p>"
+            + "<p>Candidate <strong>" + escape(studentName) + "</strong> has submitted <strong>" + escape(examTitle) + "</strong>.</p>";
+        sendHtmlEmail(to, "UniProctor — Candidate Submission Notification", body);
+    }
+
+    private String wrapUniProctorTemplate(String title, String content) {
+        return "<div style='font-family:Inter,Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;'>"
+            + "<div style='background:#3157A4;color:#ffffff;padding:18px 24px;'>"
+            + "<h2 style='margin:0;font-size:18px;'>UniProctor — University Placement &amp; Assessment Portal</h2>"
+            + "<p style='margin:4px 0 0;font-size:12px;opacity:0.85;'>" + escape(title) + "</p>"
+            + "</div>"
+            + "<div style='padding:24px;color:#1e293b;font-size:14px;line-height:1.6;'>" + content + "</div>"
+            + "<div style='background:#f8fafc;padding:14px 24px;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;'>"
+            + "Official automated message from UniProctor Placement Cell. Please do not reply."
+            + "</div></div>";
+    }
+
+    private static String escape(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+}
