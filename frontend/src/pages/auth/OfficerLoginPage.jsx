@@ -1,0 +1,242 @@
+import React, { Suspense, lazy, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Eye, EyeOff, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
+import { api } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
+import TiltCard3D from '../../components/3d/TiltCard3D';
+
+const PageEnvironment3D = lazy(() => import('../../components/3d/PageEnvironment3D'));
+
+export default function OfficerLoginPage() {
+  const navigate = useNavigate();
+  const { loginOfficer } = useAuth();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotStep, setForgotStep] = useState(1);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [otp, setOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [forgotMsg, setForgotMsg] = useState('');
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    try {
+      await loginOfficer({ email, password, rememberMe });
+      navigate('/admin');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendResetOtp = async (e) => {
+    e.preventDefault();
+    setForgotMsg('');
+    await api.post('/auth/officer/forgot-password', { email: forgotEmail });
+    setForgotStep(2);
+    setForgotMsg('If the email is registered, a 6-digit OTP has been sent.');
+  };
+
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      setForgotMsg('Passwords do not match.');
+      return;
+    }
+    try {
+      await api.post('/auth/officer/reset-password', {
+        email: forgotEmail,
+        otp,
+        newPassword
+      });
+      setForgotOpen(false);
+      setForgotStep(1);
+    } catch (err) {
+      setForgotMsg(err.message);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-canvas bg-grid-3d flex items-center justify-center p-4 sm:p-6">
+      <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+        {/* Left 3D Officer Branding */}
+        <div className="lg:col-span-6 space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface/80 text-xs font-semibold text-secondary">
+            <ShieldCheck className="w-4 h-4" />
+            <span>UniProctor • Placement Cell</span>
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-bold text-ink tracking-tight">
+            Placement Officer Portal
+          </h1>
+          <p className="text-sm text-ink-muted leading-relaxed">
+            Secure Placement Management &amp; Assessment Administration.
+          </p>
+          <div className="rounded-2xl border border-border glass-3d overflow-hidden h-[240px] sm:h-[280px]">
+            <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-ink-muted">Loading 3D Scene...</div>}>
+              <PageEnvironment3D scene="admin-monitoring" className="h-full" />
+            </Suspense>
+          </div>
+        </div>
+
+        {/* Right Login Form */}
+        <div className="lg:col-span-6">
+          <TiltCard3D className="glass-3d p-6 sm:p-8 space-y-5" maxTilt={3}>
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-secondary text-white flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-ink">Officer Sign In</h2>
+                  <p className="text-[11px] text-ink-muted">Authorized Placement Administration</p>
+                </div>
+              </div>
+              <Link to="/student/login" className="text-xs font-semibold text-primary hover:underline">
+                Student Login &rarr;
+              </Link>
+            </div>
+
+            {error && (
+              <div className="p-3 rounded-xl border border-danger/50 bg-red-500/10 text-xs text-danger">
+                {error}
+              </div>
+            )}
+
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div>
+                <label className="text-xs font-medium text-ink-muted">Official Email ID</label>
+                <div className="relative mt-1">
+                  <Mail className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="officer@university.edu"
+                    className="enterprise-input pl-9"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-medium text-ink-muted">Password</label>
+                <div className="relative mt-1">
+                  <Lock className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    className="enterprise-input pl-9 pr-10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
+                    aria-label="Toggle password visibility"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer text-ink-muted">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                  />
+                  Remember Me
+                </label>
+                <button
+                  type="button"
+                  onClick={() => { setForgotStep(1); setForgotMsg(''); setForgotOpen(true); }}
+                  className="font-semibold text-secondary hover:underline"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+
+              <button type="submit" disabled={loading} className="btn-primary w-full py-2.5">
+                {loading ? 'Signing In...' : 'Login to Officer Portal'}
+              </button>
+            </form>
+
+            <p className="pt-3 border-t border-border text-center text-[11px] text-ink-muted">
+              Officer accounts are provisioned by authorized Placement Cell administrators.
+            </p>
+          </TiltCard3D>
+        </div>
+      </div>
+
+      {forgotOpen && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-2.5">
+              <h3 className="font-bold text-sm text-ink flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-secondary" /> Officer Password Reset
+              </h3>
+              <button type="button" onClick={() => setForgotOpen(false)} className="text-xs text-ink-muted">Close</button>
+            </div>
+            {forgotMsg && <p className="text-xs text-accent">{forgotMsg}</p>}
+            {forgotStep === 1 ? (
+              <form onSubmit={handleSendResetOtp} className="space-y-3">
+                <input
+                  type="email"
+                  required
+                  value={forgotEmail}
+                  onChange={(e) => setForgotEmail(e.target.value)}
+                  placeholder="Enter official email"
+                  className="enterprise-input"
+                />
+                <button type="submit" className="btn-primary w-full text-xs">Send Reset OTP</button>
+              </form>
+            ) : (
+              <form onSubmit={handleResetPassword} className="space-y-3">
+                <input
+                  required
+                  maxLength={6}
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value)}
+                  placeholder="6-digit OTP"
+                  className="enterprise-input font-mono"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New Password"
+                  className="enterprise-input"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm New Password"
+                  className="enterprise-input"
+                />
+                <button type="submit" className="btn-primary w-full text-xs">Update Password</button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

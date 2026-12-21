@@ -1,0 +1,165 @@
+package com.university.proctoring.controller;
+
+import com.university.proctoring.dto.ApiResponse;
+import com.university.proctoring.dto.AuthDto;
+import com.university.proctoring.entity.UserAccount;
+import com.university.proctoring.repository.UserAccountRepository;
+import com.university.proctoring.security.JwtService;
+import com.university.proctoring.service.AuthService;
+import io.jsonwebtoken.Claims;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseCookie;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+
+    private static final String ACCESS_COOKIE = "uniproctor_access_token";
+    private static final String REFRESH_COOKIE = "uniproctor_refresh_token";
+
+    private final AuthService authService;
+    private final JwtService jwtService;
+    private final UserAccountRepository userRepo;
+
+    public AuthController(AuthService authService, JwtService jwtService, UserAccountRepository userRepo) {
+        this.authService = authService;
+        this.jwtService = jwtService;
+        this.userRepo = userRepo;
+    }
+
+    @PostMapping("/student/register")
+    public ResponseEntity<ApiResponse<Void>> registerStudent(@Valid @RequestBody AuthDto.StudentRegisterRequest req) {
+        authService.registerStudent(req);
+        return ResponseEntity.ok(ApiResponse.ok("Registration successful. Please verify your email with the 6-digit OTP.", null));
+    }
+
+    @PostMapping("/student/login")
+    public ResponseEntity<ApiResponse<AuthDto.UserProfileResponse>> loginStudent(
+        @Valid @RequestBody AuthDto.LoginRequest req,
+        HttpServletResponse response
+    ) {
+        UserAccount acc = authService.authenticate(req, "STUDENT");
+        setAuthCookies(response, acc, Boolean.TRUE.equals(req.rememberMe()));
+        return ResponseEntity.ok(ApiResponse.ok("Login successful", toProfile(acc)));
+    }
+
+    @PostMapping("/student/verify-email")
+    public ResponseEntity<ApiResponse<Void>> verifyStudentEmail(@Valid @RequestBody AuthDto.VerifyOtpRequest req) {
+        authService.verifyEmailOtp(req.email(), "STUDENT", req.otp());
+        return ResponseEntity.ok(ApiResponse.ok("Email verified and student account activated.", null));
+    }
+
+    @PostMapping("/student/forgot-password")
+    public ResponseEntity<ApiResponse<Void>> studentForgotPassword(@Valid @RequestBody AuthDto.ForgotPasswordRequest req) {
+        authService.forgotPassword(req.email(), "STUDENT");
+        return ResponseEntity.ok(ApiResponse.ok("If the email is registered, a password reset OTP has been sent.", null));
+    }
+
+    @PostMapping("/student/reset-password")
+    public ResponseEntity<ApiResponse<Void>> studentResetPassword(@Valid @RequestBody AuthDto.ResetPasswordRequest req) {
+        authService.resetPassword(req.email(), "STUDENT", req.otp(), req.newPassword());
+        return ResponseEntity.ok(ApiResponse.ok("Password updated successfully.", null));
+    }
+
+    @PostMapping("/officer/login")
+    public ResponseEntity<ApiResponse<AuthDto.UserProfileResponse>> loginOfficer(
+        @Valid @RequestBody AuthDto.LoginRequest req,
+        HttpServletResponse response
+    ) {
+        UserAccount acc = authService.authenticate(req, "OFFICER");
+        setAuthCookies(response, acc, Boolean.TRUE.equals(req.rememberMe()));
+        return ResponseEntity.ok(ApiResponse.ok("Officer login successful", toProfile(acc)));
+    }
+
+    @PostMapping("/officer/verify-email")
+    public ResponseEntity<ApiResponse<Void>> verifyOfficerEmail(@Valid @RequestBody AuthDto.VerifyOtpRequest req) {
+        authService.verifyEmailOtp(req.email(), "OFFICER", req.otp());
+        return ResponseEntity.ok(ApiResponse.ok("Officer email verified.", null));
+    }
+
+    @PostMapping("/officer/forgot-password")
+    public ResponseEntity<ApiResponse<Void>> officerForgotPassword(@Valid @RequestBody AuthDto.ForgotPasswordRequest req) {
+        authService.forgotPassword(req.email(), "OFFICER");
+        return ResponseEntity.ok(ApiResponse.ok("If the email is registered, a password reset OTP has been sent.", null));
+    }
+
+    @PostMapping("/officer/reset-password")
+    public ResponseEntity<ApiResponse<Void>> officerResetPassword(@Valid @RequestBody AuthDto.ResetPasswordRequest req) {
+        authService.resetPassword(req.email(), "OFFICER", req.otp(), req.newPassword());
+        return ResponseEntity.ok(ApiResponse.ok("Password updated successfully.", null));
+    }
+
+    @PostMapping("/officer/invite")
+    public ResponseEntity<ApiResponse<Void>> inviteOfficer(@Valid @RequestBody AuthDto.OfficerInviteRequest req) {
+        authService.inviteOfficer(req);
+        return ResponseEntity.ok(ApiResponse.ok("Officer invitation sent via SMTP.", null));
+    }
+
+    @PostMapping("/resend-otp")
+    public ResponseEntity<ApiResponse<Void>> resendOtp(@Valid @RequestBody AuthDto.ResendOtpRequest req) {
+        authService.resendOtp(req.email(), req.role(), req.purpose());
+        return ResponseEntity.ok(ApiResponse.ok("A new OTP has been sent.", null));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<ApiResponse<Void>> logout(HttpServletResponse response) {
+        clearCookie(response, ACCESS_COOKIE);
+        clearCookie(response, REFRESH_COOKIE);
+        return ResponseEntity.ok(ApiResponse.ok("Logged out", null));
+    }
+
+    @GetMapping("/profile")
+    public ResponseEntity<ApiResponse<AuthDto.UserProfileResponse>> profile(HttpServletRequest request) {
+        String token = extractCookie(request, ACCESS_COOKIE);
+        if (token == null) {
+            return ResponseEntity.status(401).body(ApiResponse.error("Not authenticated"));
+        }
+        try {
+            Claims claims = jwtService.parseClaims(token);
+            UserAccount acc = userRepo.findByEmailIgnoreCase(claims.getSubject()).orElse(null);
+            if (acc == null) {
+                return ResponseEntity.status(401).body(ApiResponse.error("Session invalid"));
+            }
+            return ResponseEntity.ok(ApiResponse.ok(toProfile(acc)));
+        } catch (Exception ex) {
+            return ResponseEntity.status(401).body(ApiResponse.error("Session expired"));
+        }
+    }
+
+    private void setAuthCookies(HttpServletResponse response, UserAccount acc, boolean rememberMe) {
+        String access = jwtService.generateAccessToken(acc.getId(), acc.getEmail(), acc.getRole());
+        String refresh = jwtService.generateRefreshToken(acc.getId(), acc.getEmail(), acc.getRole());
+        int maxAge = rememberMe ? 7 * 24 * 3600 : -1;
+
+        response.addHeader("Set-Cookie", ResponseCookie.from(ACCESS_COOKIE, access)
+            .httpOnly(true).path("/").sameSite("Lax").maxAge(maxAge).build().toString());
+        response.addHeader("Set-Cookie", ResponseCookie.from(REFRESH_COOKIE, refresh)
+            .httpOnly(true).path("/").sameSite("Lax").maxAge(maxAge).build().toString());
+    }
+
+    private void clearCookie(HttpServletResponse response, String name) {
+        response.addHeader("Set-Cookie", ResponseCookie.from(name, "")
+            .httpOnly(true).path("/").sameSite("Lax").maxAge(0).build().toString());
+    }
+
+    private String extractCookie(HttpServletRequest request, String name) {
+        if (request.getCookies() == null) return null;
+        for (Cookie c : request.getCookies()) {
+            if (name.equals(c.getName())) return c.getValue();
+        }
+        return null;
+    }
+
+    private AuthDto.UserProfileResponse toProfile(UserAccount acc) {
+        return new AuthDto.UserProfileResponse(
+            acc.getId(), acc.getEmail(), acc.getRole(), acc.getFullName(),
+            acc.getEmployeeId(), acc.getDepartment(), acc.getStudentId(),
+            acc.getAdminId(), acc.getEmailVerified(), acc.getActive()
+        );
+    }
+}
