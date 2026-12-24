@@ -4,11 +4,15 @@ server:
 spring:
   application:
     name: university-proctoring-system
+  config:
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
 
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:university_proctoring}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
     username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:Hasini@1234}
+    password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
 
   jpa:
@@ -20,6 +24,10 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.MySQLDialect
         format_sql: true
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
 
   servlet:
     multipart:
@@ -29,21 +37,26 @@ spring:
   mail:
     host: ${SMTP_HOST:smtp.gmail.com}
     port: ${SMTP_PORT:587}
-    username: ${SMTP_USERNAME:}
-    password: ${SMTP_PASSWORD:}
+    username: ${SMTP_USERNAME}
+    password: ${SMTP_PASSWORD}
     properties:
       mail:
         smtp:
           auth: true
           starttls:
             enable: true
+            required: true
+          connectiontimeout: 10000
+          timeout: 10000
+          writetimeout: 10000
 
 app:
   mail:
-    from-email: ${SMTP_FROM_EMAIL:no-reply@uniproctor.edu}
+    from-email: ${SMTP_FROM_EMAIL}
     from-name: ${SMTP_FROM_NAME:UniProctor}
+    require-smtp: ${SMTP_REQUIRE:true}
   jwt:
-    secret: ${JWT_SECRET:UniProctorDefaultDevJwtSecretKeyMustBeAtLeast256BitsLong2026!}
+    secret: ${JWT_SECRET}
     expiration-ms: ${JWT_EXPIRATION:3600000}
     refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION:604800000}
   cors:
@@ -56,9 +69,12 @@ app:
     s3-bucket: ${AWS_S3_BUCKET:}
     s3-region: ${AWS_S3_REGION:ap-south-1}
   ai:
-    base-url: ${AI_ENGINE_BASE_URL:}
+    base-url: ${AI_ENGINE_BASE_URL:http://127.0.0.1:8000}
     api-key: ${AI_ENGINE_API_KEY:}
     callback-secret: ${AI_CALLBACK_SECRET:}
+    connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:5000}
+    read-timeout-ms: ${AI_READ_TIMEOUT_MS:45000}
+    generation-read-timeout-ms: ${AI_GENERATION_READ_TIMEOUT_MS:90000}
   seed:
     enabled: ${APP_SEED_ENABLED:true}
 

@@ -19,8 +19,12 @@ public interface ExamAttemptRepository extends JpaRepository<ExamAttempt, Long> 
     @Query("SELECT a FROM ExamAttempt a JOIN FETCH a.student JOIN FETCH a.examination WHERE a.status = 'IN_PROGRESS' ORDER BY a.startedAt DESC")
     List<ExamAttempt> findActiveAttemptsWithDetails();
 
-    @Query("SELECT a FROM ExamAttempt a WHERE a.status = 'IN_PROGRESS' AND a.expiresAt < :now")
+    @Query("SELECT a FROM ExamAttempt a WHERE a.status = 'IN_PROGRESS' AND (a.expiresAt <= :now OR a.examination.endTime <= :now)")
     List<ExamAttempt> findExpiredInProgressAttempts(@Param("now") LocalDateTime now);
 
+    @Query("SELECT a FROM ExamAttempt a WHERE a.examination.id = :examId AND a.status = 'IN_PROGRESS'")
+    List<ExamAttempt> findInProgressByExaminationId(@Param("examId") Long examId);
+
     long countByStatus(AttemptStatus status);
+    boolean existsByStudentId(Long studentId);
 }

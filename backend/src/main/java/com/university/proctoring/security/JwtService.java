@@ -50,6 +50,30 @@ public class JwtService {
             .compact();
     }
 
+    public String generateMasterSheetAccessToken(Long userId, String email, long ttlMs) {
+        return Jwts.builder()
+            .subject(email)
+            .claim("uid", userId)
+            .claim("scope", "MASTER_SHEET")
+            .issuedAt(new Date())
+            .expiration(new Date(System.currentTimeMillis() + ttlMs))
+            .signWith(getKey())
+            .compact();
+    }
+
+    public boolean isValidMasterSheetAccessToken(String token, String expectedEmail) {
+        if (token == null || token.isBlank() || expectedEmail == null || expectedEmail.isBlank()) {
+            return false;
+        }
+        try {
+            Claims claims = parseClaims(token.trim());
+            return "MASTER_SHEET".equals(claims.get("scope", String.class))
+                && expectedEmail.equalsIgnoreCase(claims.getSubject());
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
     public Claims parseClaims(String token) {
         return Jwts.parser()
             .verifyWith(getKey())

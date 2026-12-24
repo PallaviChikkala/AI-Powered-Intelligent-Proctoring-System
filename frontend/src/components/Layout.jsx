@@ -4,7 +4,6 @@ import {
   Activity,
   Award,
   Bell,
-  BookOpen,
   Check,
   CheckCheck,
   ClipboardList,
@@ -12,6 +11,7 @@ import {
   GraduationCap,
   History,
   LayoutDashboard,
+  LogOut,
   Menu,
   Monitor,
   Moon,
@@ -28,6 +28,7 @@ import {
 import { api } from '../api/client';
 import { useTheme } from '../context/ThemeContext';
 import { usePortal } from '../context/PortalContext';
+import { useAuth } from '../context/AuthContext';
 
 const STUDENT_NAV = [
   { to: '/student', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -40,8 +41,8 @@ const STUDENT_NAV = [
 
 const ADMIN_NAV = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/admin/students', label: 'Students', icon: Users },
-  { to: '/admin/questions', label: 'Question Bank', icon: BookOpen },
+  { to: '/admin/students', label: 'Master Sheet', icon: Users },
+  { to: '/admin/examinations', label: 'Examinations', icon: ClipboardList },
   { to: '/admin/ai-generator', label: 'AI Question Generator', icon: Sparkles },
   { to: '/admin/monitoring', label: 'Live Monitoring', icon: Activity },
   { to: '/admin/violations', label: 'Violations & Reports', icon: FileWarning },
@@ -51,7 +52,8 @@ const ADMIN_NAV = [
 
 export default function Layout({ children }) {
   const { mode, setModeImmediate } = useTheme();
-  const { students, selectedStudentId, setSelectedStudentId } = usePortal();
+  const { students, selectedStudentId, setSelectedStudentId, activeStudent } = usePortal();
+  const { user, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -172,7 +174,7 @@ export default function Layout({ children }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
-            {!isAdmin && students.length > 0 && (
+            {user?.role === 'OFFICER' && !isAdmin && students.length > 0 && (
               <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded border border-navbar-border bg-black/10 dark:bg-white/10">
                 <GraduationCap className="w-3.5 h-3.5 opacity-80" />
                 <select
@@ -189,8 +191,14 @@ export default function Layout({ children }) {
                 </select>
               </div>
             )}
+            {user?.role === 'STUDENT' && activeStudent && (
+              <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded border border-navbar-border bg-black/10 dark:bg-white/10 text-xs font-medium">
+                <GraduationCap className="w-3.5 h-3.5 opacity-80" />
+                <span>{activeStudent.studentCode} — {activeStudent.fullName}</span>
+              </div>
+            )}
 
-            {/* Portal Switcher */}
+            {/* Portal Navigation */}
             <div className="inline-flex rounded-lg border border-navbar-border bg-black/10 dark:bg-white/10 p-0.5">
               <button
                 type="button"
@@ -203,29 +211,48 @@ export default function Layout({ children }) {
               >
                 Home
               </button>
-              <button
-                type="button"
-                onClick={() => navigate('/student')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition ${
-                  !isAdmin && !isHome
-                    ? 'bg-surface text-ink shadow-sm font-semibold'
-                    : 'opacity-80 hover:opacity-100'
-                }`}
-              >
-                Student
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/admin')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition ${
-                  isAdmin
-                    ? 'bg-surface text-ink shadow-sm font-semibold'
-                    : 'opacity-80 hover:opacity-100'
-                }`}
-              >
-                Officer
-              </button>
+              {(!user || user.role === 'STUDENT') && (
+                <button
+                  type="button"
+                  onClick={() => navigate(user ? '/student' : '/student/login')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition ${
+                    !isAdmin && !isHome
+                      ? 'bg-surface text-ink shadow-sm font-semibold'
+                      : 'opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  {user ? 'Student Portal' : 'Student Login'}
+                </button>
+              )}
+              {(!user || user.role === 'OFFICER') && (
+                <button
+                  type="button"
+                  onClick={() => navigate(user ? '/admin' : '/officer/login')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition ${
+                    isAdmin
+                      ? 'bg-surface text-ink shadow-sm font-semibold'
+                      : 'opacity-80 hover:opacity-100'
+                  }`}
+                >
+                  {user ? 'Officer Portal' : 'Officer Login'}
+                </button>
+              )}
             </div>
+
+            {user && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout();
+                  navigate('/');
+                }}
+                title={`Sign out (${user.email})`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-navbar-border bg-black/10 dark:bg-white/10 hover:bg-black/20 text-xs font-medium transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+            )}
 
             {/* Light / Dark / System Theme Toggle */}
             <div

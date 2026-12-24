@@ -67,6 +67,13 @@ export default function StudentDashboard() {
 
   useEffect(() => {
     loadDashboard();
+    if (!selectedStudentId) return;
+    const timer = setInterval(() => {
+      api.get(`/students/${selectedStudentId}/dashboard`)
+        .then((res) => setData(res.data?.data))
+        .catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
   }, [selectedStudentId]);
 
   if (loading) {
@@ -338,17 +345,26 @@ export default function StudentDashboard() {
             <p className="text-xs text-ink-muted py-4">No published results yet.</p>
           ) : (
             <div className="space-y-2.5">
-              {recentResults.slice(0, 3).map((r) => (
-                <div key={r.id} className="p-3 rounded-lg bg-surface-alt border border-border flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-ink truncate">{r.examinationTitle}</p>
-                    <p className="text-[11px] text-ink-muted tabular-nums">
-                      {r.obtainedMarks}/{r.totalMarks} marks ({r.percentage}%)
-                    </p>
+              {recentResults.slice(0, 3).map((r) => {
+                const pct =
+                  Number(r.totalMarks) > 0
+                    ? Number(((Number(r.obtainedMarks || 0) / Number(r.totalMarks)) * 100).toFixed(2))
+                    : Number(r.percentage || 0);
+                const pctLabel = Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(2).replace(/\.?0+$/, '')}%`;
+                return (
+                  <div key={r.id} className="p-3 rounded-lg bg-surface-alt border border-border flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink truncate">{r.examinationTitle}</p>
+                      <p className="text-[11px] text-ink-muted tabular-nums">
+                        Marks Obtained: {r.obtainedMarks}/{r.totalMarks}
+                      </p>
+                    </div>
+                    <span className="text-xs font-bold text-primary tabular-nums whitespace-nowrap">
+                      {pctLabel}
+                    </span>
                   </div>
-                  <StatusBadge status={r.passed ? 'PASS' : 'FAIL'} />
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

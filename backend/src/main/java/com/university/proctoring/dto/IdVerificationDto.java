@@ -24,6 +24,7 @@ public class IdVerificationDto {
     public static class Response {
         private Long id;
         private Long studentId;
+        private Long examinationId;
         private String studentCode;
         private String studentName;
         private String department;
@@ -33,7 +34,9 @@ public class IdVerificationDto {
         private VerificationStatus status;
         private BigDecimal aiConfidenceScore;
         private String aiExtractedCode;
+        private String aiExtractedName;
         private String aiMatchRemarks;
+        private String failureReason;
         private String reviewerRemarks;
         private LocalDateTime submittedAt;
         private LocalDateTime reviewedAt;
@@ -42,6 +45,8 @@ public class IdVerificationDto {
         public void setId(Long id) { this.id = id; }
         public Long getStudentId() { return studentId; }
         public void setStudentId(Long studentId) { this.studentId = studentId; }
+        public Long getExaminationId() { return examinationId; }
+        public void setExaminationId(Long examinationId) { this.examinationId = examinationId; }
         public String getStudentCode() { return studentCode; }
         public void setStudentCode(String studentCode) { this.studentCode = studentCode; }
         public String getStudentName() { return studentName; }
@@ -60,8 +65,12 @@ public class IdVerificationDto {
         public void setAiConfidenceScore(BigDecimal aiConfidenceScore) { this.aiConfidenceScore = aiConfidenceScore; }
         public String getAiExtractedCode() { return aiExtractedCode; }
         public void setAiExtractedCode(String aiExtractedCode) { this.aiExtractedCode = aiExtractedCode; }
+        public String getAiExtractedName() { return aiExtractedName; }
+        public void setAiExtractedName(String aiExtractedName) { this.aiExtractedName = aiExtractedName; }
         public String getAiMatchRemarks() { return aiMatchRemarks; }
         public void setAiMatchRemarks(String aiMatchRemarks) { this.aiMatchRemarks = aiMatchRemarks; }
+        public String getFailureReason() { return failureReason; }
+        public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
         public String getReviewerRemarks() { return reviewerRemarks; }
         public void setReviewerRemarks(String reviewerRemarks) { this.reviewerRemarks = reviewerRemarks; }
         public LocalDateTime getSubmittedAt() { return submittedAt; }

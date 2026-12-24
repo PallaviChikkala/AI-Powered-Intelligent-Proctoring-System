@@ -17,6 +17,14 @@ export default function StudentLoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  // First-login mandatory password change modal
+  const [forceChangeOpen, setForceChangeOpen] = useState(false);
+  const [currentTempPass, setCurrentTempPass] = useState('');
+  const [chosenPass, setChosenPass] = useState('');
+  const [chosenConfirm, setChosenConfirm] = useState('');
+  const [forceChangeMsg, setForceChangeMsg] = useState('');
+  const [forceChangeLoading, setForceChangeLoading] = useState(false);
+
   // Forgot Password modal state
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotStep, setForgotStep] = useState(1);
@@ -26,17 +34,81 @@ export default function StudentLoginPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [forgotMsg, setForgotMsg] = useState('');
 
+  // First-time master-sheet student activation state
+  const [activateOpen, setActivateOpen] = useState(false);
+  const [actEmail, setActEmail] = useState('');
+  const [actCode, setActCode] = useState('');
+  const [actPassword, setActPassword] = useState('');
+  const [actConfirm, setActConfirm] = useState('');
+  const [actMsg, setActMsg] = useState('');
+  const [actLoading, setActLoading] = useState(false);
+
+  const handleActivateAccount = async (e) => {
+    e.preventDefault();
+    setActMsg('');
+    if (actPassword !== actConfirm) {
+      setActMsg('Passwords do not match.');
+      return;
+    }
+    setActLoading(true);
+    try {
+      await api.post('/auth/student/activate-account', {
+        email: actEmail,
+        studentCode: actCode,
+        newPassword: actPassword
+      });
+      setEmail(actEmail);
+      setPassword('');
+      setActivateOpen(false);
+      setError('');
+    } catch (err) {
+      setActMsg(err.message);
+    } finally {
+      setActLoading(false);
+    }
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      await loginStudent({ email, password, rememberMe });
-      navigate('/student');
+      const profile = await loginStudent({ email, password, rememberMe });
+      if (profile?.mustChangePassword) {
+        setCurrentTempPass(password);
+        setChosenPass('');
+        setChosenConfirm('');
+        setForceChangeMsg('');
+        setForceChangeOpen(true);
+      } else {
+        navigate('/student');
+      }
     } catch (err) {
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForceChangePassword = async (e) => {
+    e.preventDefault();
+    setForceChangeMsg('');
+    if (chosenPass !== chosenConfirm) {
+      setForceChangeMsg('Passwords do not match.');
+      return;
+    }
+    setForceChangeLoading(true);
+    try {
+      await api.post('/auth/student/change-password', {
+        currentPassword: currentTempPass,
+        newPassword: chosenPass
+      });
+      setForceChangeOpen(false);
+      navigate('/student');
+    } catch (err) {
+      setForceChangeMsg(err.message);
+    } finally {
+      setForceChangeLoading(false);
     }
   };
 
@@ -176,14 +248,107 @@ export default function StudentLoginPage() {
             </form>
 
             <div className="pt-3 border-t border-border text-center text-xs text-ink-muted">
-              New placement candidate?{' '}
-              <Link to="/student/register" className="font-semibold text-primary hover:underline">
-                Register Student Account
-              </Link>
+              Only authorized students from the Placement Officer&apos;s Master Sheet can sign in.
+              <br />
+              Initial password is the part of your registered email before <span className="font-mono font-semibold">@</span>.
             </div>
           </TiltCard3D>
         </div>
       </div>
+
+      {forceChangeOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+            <div className="border-b border-border pb-2.5">
+              <h3 className="font-bold text-sm text-ink flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-primary" /> Change Temporary Password
+              </h3>
+              <p className="text-[11px] text-ink-muted mt-1">
+                For security, please replace your initial email-prefix password before entering the student portal.
+              </p>
+            </div>
+            {forceChangeMsg && <p className="text-xs text-danger">{forceChangeMsg}</p>}
+            <form onSubmit={handleForceChangePassword} className="space-y-3">
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={chosenPass}
+                onChange={(e) => setChosenPass(e.target.value)}
+                placeholder="New Password (min 6 chars)"
+                className="enterprise-input"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={chosenConfirm}
+                onChange={(e) => setChosenConfirm(e.target.value)}
+                placeholder="Confirm New Password"
+                className="enterprise-input"
+              />
+              <button type="submit" disabled={forceChangeLoading} className="btn-primary w-full text-xs">
+                {forceChangeLoading ? 'Updating...' : 'Save New Password & Continue'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {activateOpen && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-2.5">
+              <h3 className="font-bold text-sm text-ink flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-secondary" /> First-Time Student Activation
+              </h3>
+              <button type="button" onClick={() => setActivateOpen(false)} className="text-xs text-ink-muted">Close</button>
+            </div>
+            <p className="text-xs text-ink-muted">
+              Enter your college email and roll number from the Officer&apos;s Master Sheet to set your personal password.
+            </p>
+            {actMsg && <p className="text-xs text-danger">{actMsg}</p>}
+            <form onSubmit={handleActivateAccount} className="space-y-3">
+              <input
+                type="email"
+                required
+                value={actEmail}
+                onChange={(e) => setActEmail(e.target.value)}
+                placeholder="College Email Address"
+                className="enterprise-input"
+              />
+              <input
+                required
+                value={actCode}
+                onChange={(e) => setActCode(e.target.value)}
+                placeholder="Roll Number / Registration Number"
+                className="enterprise-input font-mono"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={actPassword}
+                onChange={(e) => setActPassword(e.target.value)}
+                placeholder="Choose Password (min 6 chars)"
+                className="enterprise-input"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={actConfirm}
+                onChange={(e) => setActConfirm(e.target.value)}
+                placeholder="Confirm Password"
+                className="enterprise-input"
+              />
+              <button type="submit" disabled={actLoading} className="btn-primary w-full text-xs">
+                {actLoading ? 'Activating...' : 'Activate & Set Password'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {forgotOpen && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">

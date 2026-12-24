@@ -1,5 +1,6 @@
 package com.university.proctoring.controller;
 
+import com.university.proctoring.dto.AdminDto;
 import com.university.proctoring.dto.ApiResponse;
 import com.university.proctoring.dto.DashboardDto;
 import com.university.proctoring.entity.Admin;
@@ -11,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 @RestController
 @RequestMapping("/api/admin")
@@ -31,7 +33,25 @@ public class AdminController {
     }
 
     @GetMapping("/officers")
-    public ApiResponse<List<Admin>> listOfficers() {
-        return ApiResponse.ok(adminRepository.findAll());
+    public ApiResponse<List<AdminDto.OfficerResponse>> listOfficers() {
+        List<Admin> admins = adminRepository.findAllByOrderByIdAsc();
+        List<AdminDto.OfficerResponse> officers = IntStream.range(0, admins.size())
+            .mapToObj(i -> {
+                Admin a = admins.get(i);
+                return new AdminDto.OfficerResponse(
+                    i + 1,
+                    a.getId(),
+                    a.getFullName(),
+                    a.getEmail(),
+                    a.getDesignation(),
+                    a.getDepartment(),
+                    a.getActive(),
+                    a.getRoleCode(),
+                    a.getCreatedAt(),
+                    a.getUpdatedAt()
+                );
+            })
+            .toList();
+        return ApiResponse.ok(officers);
     }
 }

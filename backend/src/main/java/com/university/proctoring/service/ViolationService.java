@@ -7,6 +7,8 @@ import com.university.proctoring.entity.enums.*;
 import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.repository.*;
 import com.university.proctoring.util.StorageService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +19,11 @@ import java.util.List;
 @Service
 public class ViolationService {
 
+    public static final int DEFAULT_MAX_WARNINGS = 5;
+
+    @Value("${app.proctoring.max-warnings:5}")
+    private int maxWarnings = DEFAULT_MAX_WARNINGS;
+
     private final ViolationRepository violationRepository;
     private final ExamAttemptRepository examAttemptRepository;
     private final StudentRepository studentRepository;
@@ -25,6 +32,7 @@ public class ViolationService {
     private final SimpMessagingTemplate messagingTemplate;
     private final NotificationService notificationService;
     private final StorageService storageService;
+    private final ExamAttemptService examAttemptService;
 
     public ViolationService(
             ViolationRepository violationRepository,
@@ -34,7 +42,8 @@ public class ViolationService {
             AdminRepository adminRepository,
             SimpMessagingTemplate messagingTemplate,
             NotificationService notificationService,
-            StorageService storageService
+            StorageService storageService,
+            @Lazy ExamAttemptService examAttemptService
     ) {
         this.violationRepository = violationRepository;
         this.examAttemptRepository = examAttemptRepository;
@@ -44,6 +53,7 @@ public class ViolationService {
         this.messagingTemplate = messagingTemplate;
         this.notificationService = notificationService;
         this.storageService = storageService;
+        this.examAttemptService = examAttemptService;
     }
 
     @Transactional(readOnly = true)
@@ -92,13 +102,19 @@ public class ViolationService {
         if (attempt != null) {
             long totalForAttempt = violationRepository.countByAttemptId(attempt.getId());
             attempt.setViolationCount((int) totalForAttempt);
-            if (totalForAttempt >= 5 || v.getSeverity() == ViolationSeverity.CRITICAL) {
+            if (totalForAttempt >= maxWarnings - 1 || v.getSeverity() == ViolationSeverity.CRITICAL) {
                 attempt.setRiskLevel(RiskLevel.HIGH);
             } else if (totalForAttempt >= 2 || v.getSeverity() == ViolationSeverity.HIGH) {
                 attempt.setRiskLevel(RiskLevel.MEDIUM);
             }
             examAttemptRepository.save(attempt);
-            messagingTemplate.convertAndSend("/topic/monitoring", toLiveSessionView(attempt));
+
+            // Authoritative backend enforcement: auto-submit on the 5th confirmed warning (idempotent).
+            if (totalForAttempt >= maxWarnings && attempt.getStatus() == AttemptStatus.IN_PROGRESS) {
+                examAttemptService.finalizeAttempt(attempt, AttemptStatus.AUTO_SUBMITTED, "MAXIMUM_WARNINGS_REACHED");
+            } else {
+                messagingTemplate.convertAndSend("/topic/monitoring", toLiveSessionView(attempt));
+            }
         }
 
         ViolationDto.Response dto = toDto(saved);
@@ -157,6 +173,16 @@ public class ViolationService {
         view.setStartedAt(a.getStartedAt());
         view.setExpiresAt(a.getExpiresAt());
         view.setLastHeartbeatAt(a.getLastHeartbeatAt());
+        view.setTabSwitchCount(a.getTabSwitchCount());
+        view.setScreenShareInterruptionCount(a.getScreenShareInterruptionCount());
+        view.setLiveFaceCount(a.getLiveFaceCount());
+        view.setLiveFaceStatus(a.getLiveFaceStatus());
+        view.setLivePhoneDetected(a.getLivePhoneDetected());
+        view.setLiveAdditionalPersonDetected(a.getLiveAdditionalPersonDetected());
+        view.setLiveGazeDirection(a.getLiveGazeDirection());
+        view.setLiveHeadPoseDirection(a.getLiveHeadPoseDirection());
+        view.setAiServiceStatus(a.getAiServiceStatus());
+        view.setAiLastAnalyzedAt(a.getAiLastAnalyzedAt());
         return view;
     }
 
@@ -181,6 +207,12 @@ public class ViolationService {
         dto.setReviewerRemarks(v.getReviewerRemarks());
         dto.setOccurredAt(v.getOccurredAt());
         dto.setReviewedAt(v.getReviewedAt());
+        dto.setHiddenAt(v.getHiddenAt());
+        dto.setReturnedAt(v.getReturnedAt());
+        dto.setDurationSeconds(v.getDurationSeconds());
+        dto.setIncidentNumber(v.getIncidentNumber());
+        dto.setEventSource(v.getEventSource());
+        dto.setMetadataJson(v.getMetadataJson());
         return dto;
     }
 }

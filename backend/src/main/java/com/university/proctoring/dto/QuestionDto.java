@@ -3,6 +3,7 @@ package com.university.proctoring.dto;
 import com.university.proctoring.entity.enums.ApprovalStatus;
 import com.university.proctoring.entity.enums.DifficultyLevel;
 import com.university.proctoring.entity.enums.QuestionSourceType;
+import com.university.proctoring.entity.enums.QuestionType;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.LocalDateTime;
@@ -45,8 +46,12 @@ public class QuestionDto {
         private Integer marks = 1;
         private QuestionSourceType sourceType = QuestionSourceType.MANUAL;
         private ApprovalStatus approvalStatus = ApprovalStatus.APPROVED;
+        private QuestionType questionType = QuestionType.MCQ;
+        private Boolean correctBooleanAnswer;
+        private String expectedAnswer;
+        private String markingRubric;
+        private String keywords;
 
-        @NotEmpty(message = "At least two options are required")
         @Valid
         private List<OptionItem> options;
 
@@ -66,6 +71,16 @@ public class QuestionDto {
         public void setSourceType(QuestionSourceType sourceType) { this.sourceType = sourceType; }
         public ApprovalStatus getApprovalStatus() { return approvalStatus; }
         public void setApprovalStatus(ApprovalStatus approvalStatus) { this.approvalStatus = approvalStatus; }
+        public QuestionType getQuestionType() { return questionType; }
+        public void setQuestionType(QuestionType questionType) { this.questionType = questionType; }
+        public Boolean getCorrectBooleanAnswer() { return correctBooleanAnswer; }
+        public void setCorrectBooleanAnswer(Boolean correctBooleanAnswer) { this.correctBooleanAnswer = correctBooleanAnswer; }
+        public String getExpectedAnswer() { return expectedAnswer; }
+        public void setExpectedAnswer(String expectedAnswer) { this.expectedAnswer = expectedAnswer; }
+        public String getMarkingRubric() { return markingRubric; }
+        public void setMarkingRubric(String markingRubric) { this.markingRubric = markingRubric; }
+        public String getKeywords() { return keywords; }
+        public void setKeywords(String keywords) { this.keywords = keywords; }
         public List<OptionItem> getOptions() { return options; }
         public void setOptions(List<OptionItem> options) { this.options = options; }
     }
@@ -80,7 +95,22 @@ public class QuestionDto {
         private Integer marks;
         private QuestionSourceType sourceType;
         private ApprovalStatus approvalStatus;
+        private QuestionType questionType;
+        private Boolean correctBooleanAnswer;
+        private String expectedAnswer;
+        private String markingRubric;
+        private String keywords;
+        private Long createdByAdminId;
         private Long aiJobId;
+        private Integer questionOrder;
+        private String imageUrl;
+        private String imageOriginalName;
+        private List<String> additionalImageUrls;
+        private String sourceQuestionNumber;
+        private String sourcePageNumbers;
+        private Double extractionConfidence;
+        private String extractionStatus;
+        private String extractionNotes;
         private List<OptionItem> options;
         private LocalDateTime createdAt;
 
@@ -104,6 +134,36 @@ public class QuestionDto {
         public void setApprovalStatus(ApprovalStatus approvalStatus) { this.approvalStatus = approvalStatus; }
         public Long getAiJobId() { return aiJobId; }
         public void setAiJobId(Long aiJobId) { this.aiJobId = aiJobId; }
+        public Integer getQuestionOrder() { return questionOrder; }
+        public void setQuestionOrder(Integer questionOrder) { this.questionOrder = questionOrder; }
+        public String getImageUrl() { return imageUrl; }
+        public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+        public String getImageOriginalName() { return imageOriginalName; }
+        public void setImageOriginalName(String imageOriginalName) { this.imageOriginalName = imageOriginalName; }
+        public List<String> getAdditionalImageUrls() { return additionalImageUrls; }
+        public void setAdditionalImageUrls(List<String> additionalImageUrls) { this.additionalImageUrls = additionalImageUrls; }
+        public String getSourceQuestionNumber() { return sourceQuestionNumber; }
+        public void setSourceQuestionNumber(String sourceQuestionNumber) { this.sourceQuestionNumber = sourceQuestionNumber; }
+        public String getSourcePageNumbers() { return sourcePageNumbers; }
+        public void setSourcePageNumbers(String sourcePageNumbers) { this.sourcePageNumbers = sourcePageNumbers; }
+        public Double getExtractionConfidence() { return extractionConfidence; }
+        public void setExtractionConfidence(Double extractionConfidence) { this.extractionConfidence = extractionConfidence; }
+        public String getExtractionStatus() { return extractionStatus; }
+        public void setExtractionStatus(String extractionStatus) { this.extractionStatus = extractionStatus; }
+        public String getExtractionNotes() { return extractionNotes; }
+        public void setExtractionNotes(String extractionNotes) { this.extractionNotes = extractionNotes; }
+        public QuestionType getQuestionType() { return questionType; }
+        public void setQuestionType(QuestionType questionType) { this.questionType = questionType; }
+        public Boolean getCorrectBooleanAnswer() { return correctBooleanAnswer; }
+        public void setCorrectBooleanAnswer(Boolean correctBooleanAnswer) { this.correctBooleanAnswer = correctBooleanAnswer; }
+        public String getExpectedAnswer() { return expectedAnswer; }
+        public void setExpectedAnswer(String expectedAnswer) { this.expectedAnswer = expectedAnswer; }
+        public String getMarkingRubric() { return markingRubric; }
+        public void setMarkingRubric(String markingRubric) { this.markingRubric = markingRubric; }
+        public String getKeywords() { return keywords; }
+        public void setKeywords(String keywords) { this.keywords = keywords; }
+        public Long getCreatedByAdminId() { return createdByAdminId; }
+        public void setCreatedByAdminId(Long createdByAdminId) { this.createdByAdminId = createdByAdminId; }
         public List<OptionItem> getOptions() { return options; }
         public void setOptions(List<OptionItem> options) { this.options = options; }
         public LocalDateTime getCreatedAt() { return createdAt; }

@@ -27,12 +27,24 @@ export default function StudentExaminations() {
       .get(`/examinations/student/${selectedStudentId}`)
       .then((res) => setExams(res.data?.data || []))
       .finally(() => setLoading(false));
+
+    // Poll backend automatically so exams transition Scheduled -> Ongoing -> Completed in real time
+    const timer = setInterval(() => {
+      api.get(`/examinations/student/${selectedStudentId}`)
+        .then((res) => setExams(res.data?.data || []))
+        .catch(() => {});
+    }, 10000);
+    return () => clearInterval(timer);
   }, [selectedStudentId]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return exams.filter((e) => {
-      const matchStatus = statusFilter === 'ALL' || e.status === statusFilter;
+      const matchStatus =
+        statusFilter === 'ALL' ||
+        e.status === statusFilter ||
+        (statusFilter === 'SCHEDULED' && e.status === 'PUBLISHED') ||
+        (statusFilter === 'COMPLETED' && (e.status === 'CLOSED' || e.status === 'EXPIRED'));
       const matchSearch =
         !q ||
         e.title?.toLowerCase().includes(q) ||
@@ -46,8 +58,8 @@ export default function StudentExaminations() {
     () => ({
       total: exams.length,
       active: exams.filter((e) => e.status === 'ACTIVE').length,
-      scheduled: exams.filter((e) => e.status === 'SCHEDULED').length,
-      completed: exams.filter((e) => e.status === 'COMPLETED' || e.status === 'CLOSED').length
+      scheduled: exams.filter((e) => e.status === 'SCHEDULED' || e.status === 'PUBLISHED').length,
+      completed: exams.filter((e) => e.status === 'COMPLETED' || e.status === 'CLOSED' || e.status === 'EXPIRED').length
     }),
     [exams]
   );
@@ -88,8 +100,8 @@ export default function StudentExaminations() {
 
         <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3.5">
           <StatCard3D label="Assigned" value={counts.total} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Active Now" value={counts.active} tone="text-success bg-emerald-500/10" />
-          <StatCard3D label="Upcoming" value={counts.scheduled} tone="text-accent bg-accent/10" />
+          <StatCard3D label="Ongoing" value={counts.active} tone="text-success bg-emerald-500/10" />
+          <StatCard3D label="Scheduled" value={counts.scheduled} tone="text-accent bg-accent/10" />
           <StatCard3D label="Completed" value={counts.completed} tone="text-secondary bg-secondary/10" />
         </div>
       </SectionReveal3D>
@@ -109,7 +121,7 @@ export default function StudentExaminations() {
                   : 'bg-surface-alt text-ink-muted hover:text-ink'
               }`}
             >
-              {st === 'ALL' ? 'All Exams' : st}
+              {st === 'ALL' ? 'All Exams' : st === 'ACTIVE' ? 'Ongoing' : st === 'SCHEDULED' ? 'Scheduled' : 'Completed'}
             </button>
           ))}
         </div>
@@ -140,7 +152,7 @@ export default function StudentExaminations() {
         <SectionReveal3D className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((e) => {
             const policies = [
-              e.requireIdVerification && 'ID',
+              e.requireIdVerification && 'Email OTP',
               e.requireCamera && 'Camera',
               e.requireMicrophone && 'Mic',
               e.requireScreenShare && 'Screen'
@@ -181,7 +193,7 @@ export default function StudentExaminations() {
                       <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
                       <span>Starts: {new Date(e.startTime).toLocaleString()}</span>
                     </div>
-                    <div className="pl-5">Ends: {new Date(e.endTime).toLocaleString()}</div>
+                    <div className="pl-5">Deadline: {new Date(e.endTime).toLocaleString()}</div>
                   </div>
 
                   {policies.length > 0 && (
@@ -206,14 +218,29 @@ export default function StudentExaminations() {
                   >
                     <Eye className="w-3.5 h-3.5" /> Details
                   </button>
-                  {e.status === 'ACTIVE' && (
+                  {e.attemptStatus === 'SUBMITTED' || e.attemptStatus === 'AUTO_SUBMITTED' ? (
+                    <span className="inline-flex items-center justify-center flex-1 text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
+                      {e.attemptStatus === 'AUTO_SUBMITTED' ? 'Auto-submitted' : 'Submitted'}
+                    </span>
+                  ) : e.attemptStatus === 'EXPIRED' ? (
+                    <span className="inline-flex items-center justify-center flex-1 text-xs font-semibold px-3 py-2 rounded-lg bg-amber-500/10 text-warning border border-amber-400/40">
+                      Expired
+                    </span>
+                  ) : e.attemptStatus === 'IN_PROGRESS' && e.attemptId ? (
+                    <Link
+                      to={`/student/exam/${e.attemptId}`}
+                      className="btn-primary text-xs flex-1"
+                    >
+                      Resume Exam
+                    </Link>
+                  ) : e.status === 'ACTIVE' ? (
                     <Link
                       to={`/student/readiness/${e.id}`}
                       className="btn-primary text-xs flex-1"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" /> Verify &amp; Enter
                     </Link>
-                  )}
+                  ) : null}
                 </div>
               </TiltCard3D>
             );
@@ -248,7 +275,7 @@ export default function StudentExaminations() {
                 <span className="text-ink-muted block">Instructions</span>
                 <p className="text-ink mt-1 leading-relaxed">
                   {selectedExam.instructions ||
-                    'Complete all 5 readiness verification checks (ID, Camera, Microphone, Screen Share) before starting. Answers auto-save automatically.'}
+                    'Complete all readiness verification checks (Email OTP, Camera, Microphone, Screen Share) before starting. Answers auto-save automatically.'}
                 </p>
               </div>
             </div>
@@ -257,11 +284,19 @@ export default function StudentExaminations() {
               <button type="button" onClick={() => setSelectedExam(null)} className="btn-secondary text-xs">
                 Close
               </button>
-              {selectedExam.status === 'ACTIVE' && (
+              {selectedExam.attemptStatus === 'SUBMITTED' || selectedExam.attemptStatus === 'AUTO_SUBMITTED' ? (
+                <span className="inline-flex items-center text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
+                  {selectedExam.attemptStatus === 'AUTO_SUBMITTED' ? 'Auto-submitted' : 'Submitted'}
+                </span>
+              ) : selectedExam.attemptStatus === 'IN_PROGRESS' && selectedExam.attemptId ? (
+                <Link to={`/student/exam/${selectedExam.attemptId}`} className="btn-primary text-xs">
+                  Resume Exam
+                </Link>
+              ) : selectedExam.status === 'ACTIVE' && selectedExam.attemptStatus !== 'EXPIRED' ? (
                 <Link to={`/student/readiness/${selectedExam.id}`} className="btn-primary text-xs">
                   <ShieldCheck className="w-3.5 h-3.5" /> Start Readiness Check
                 </Link>
-              )}
+              ) : null}
             </div>
           </TiltCard3D>
         </div>

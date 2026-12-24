@@ -21,11 +21,33 @@ public class EmailService {
     @Value("${app.mail.from-name:UniProctor}")
     private String fromName;
 
+    @Value("${spring.mail.username:}")
+    private String mailUsername;
+
+    @Value("${spring.mail.password:}")
+    private String mailPassword;
+
+    @Value("${app.mail.require-smtp:true}")
+    private boolean requireSmtp;
+
     public EmailService(JavaMailSender mailSender) {
         this.mailSender = mailSender;
     }
 
+    public boolean isSmtpConfigured() {
+        return mailUsername != null && !mailUsername.isBlank()
+            && mailPassword != null && !mailPassword.isBlank()
+            && fromEmail != null && !fromEmail.isBlank();
+    }
+
     public void sendHtmlEmail(String to, String subject, String htmlBody) {
+        if (!isSmtpConfigured()) {
+            if (requireSmtp) {
+                throw new IllegalStateException("SMTP is not configured on this server. Configure SMTP_USERNAME and SMTP_PASSWORD.");
+            }
+            log.warn("SMTP credentials are not configured; skipped sending '{}' to {}", subject, to);
+            return;
+        }
         try {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
@@ -47,6 +69,15 @@ public class EmailService {
             + escape(otp) + "</div>"
             + "<p>This code is valid for <strong>5 minutes</strong>. Do not share this code with anyone.</p>";
         sendHtmlEmail(to, "UniProctor — " + purposeLabel + " Verification Code", body);
+    }
+
+    public void sendExamOtpEmail(String to, String recipientName, String examTitle, String otp) {
+        String body = "<p>Dear " + escape(recipientName) + ",</p>"
+            + "<p>Your OTP for accessing the examination <strong>" + escape(examTitle) + "</strong> is:</p>"
+            + "<div style='margin:20px 0;padding:16px;background:#f4f6fa;border-radius:10px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#3157A4;'>"
+            + escape(otp) + "</div>"
+            + "<p>This OTP expires in <strong>5 minutes</strong>. Do not share it with anyone.</p>";
+        sendHtmlEmail(to, "Your Examination Verification OTP", body);
     }
 
     public void sendRegistrationConfirmation(String to, String name, String studentCode) {

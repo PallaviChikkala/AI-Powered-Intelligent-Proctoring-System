@@ -18,9 +18,15 @@ export default function AdminReportsPage() {
   }, [selectedExamId]);
 
   const totalCount = results.length;
-  const passCount = results.filter((r) => r.passed).length;
   const avgPct = totalCount > 0
-    ? (results.reduce((acc, r) => acc + Number(r.percentage || 0), 0) / totalCount).toFixed(2)
+    ? (
+        results.reduce((acc, r) => {
+          const pct = Number(r.totalMarks) > 0
+            ? (Number(r.obtainedMarks || 0) / Number(r.totalMarks)) * 100
+            : Number(r.percentage || 0);
+          return acc + pct;
+        }, 0) / totalCount
+      ).toFixed(2)
     : '0.00';
 
   const querySuffix = selectedExamId ? `?examinationId=${selectedExamId}` : '';
@@ -71,16 +77,10 @@ export default function AdminReportsPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-border">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-border">
           <div className="p-4 rounded bg-surface-alt border border-border">
             <p className="text-xs font-bold uppercase text-ink-muted">Evaluated Submissions</p>
             <p className="text-2xl font-bold text-ink mt-1">{totalCount}</p>
-          </div>
-          <div className="p-4 rounded bg-surface-alt border border-border">
-            <p className="text-xs font-bold uppercase text-ink-muted">Pass Rate</p>
-            <p className="text-2xl font-bold text-success mt-1">
-              {totalCount > 0 ? `${Math.round((passCount / totalCount) * 100)}%` : '0%'} ({passCount}/{totalCount})
-            </p>
           </div>
           <div className="p-4 rounded bg-surface-alt border border-border">
             <p className="text-xs font-bold uppercase text-ink-muted">Average Percentage</p>

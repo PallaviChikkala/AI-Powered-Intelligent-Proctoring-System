@@ -15,4 +15,6 @@ public interface ExamResultRepository extends JpaRepository<ExamResult, Long> {
 
     @Query("SELECT r FROM ExamResult r JOIN FETCH r.examination JOIN FETCH r.student WHERE (:examId IS NULL OR r.examination.id = :examId) ORDER BY r.evaluatedAt DESC")
     List<ExamResult> findAllWithDetails(@Param("examId") Long examId);
+
+    boolean existsByStudentId(Long studentId);
 }

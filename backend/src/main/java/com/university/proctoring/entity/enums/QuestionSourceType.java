@@ -2,5 +2,6 @@ package com.university.proctoring.entity.enums;
 
 public enum QuestionSourceType {
     MANUAL,
-    AI_GENERATED
+    AI_GENERATED,
+    PDF_EXTRACTED
 }

@@ -32,6 +32,9 @@ public class StudentAnswer {
     @Column(name = "submitted_boolean_answer")
     private Boolean submittedBooleanAnswer;
 
+    @Column(name = "selected_option_ids_csv", length = 255)
+    private String selectedOptionIdsCsv;
+
     @Column(name = "marks_awarded")
     private Integer marksAwarded;
 
@@ -70,6 +73,8 @@ public class StudentAnswer {
     public void setSubmittedTextAnswer(String submittedTextAnswer) { this.submittedTextAnswer = submittedTextAnswer; }
     public Boolean getSubmittedBooleanAnswer() { return submittedBooleanAnswer; }
     public void setSubmittedBooleanAnswer(Boolean submittedBooleanAnswer) { this.submittedBooleanAnswer = submittedBooleanAnswer; }
+    public String getSelectedOptionIdsCsv() { return selectedOptionIdsCsv; }
+    public void setSelectedOptionIdsCsv(String selectedOptionIdsCsv) { this.selectedOptionIdsCsv = selectedOptionIdsCsv; }
     public Integer getMarksAwarded() { return marksAwarded; }
     public void setMarksAwarded(Integer marksAwarded) { this.marksAwarded = marksAwarded; }
     public AnswerEvaluationStatus getEvaluationStatus() { return evaluationStatus; }

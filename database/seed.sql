@@ -3,11 +3,22 @@
 -- =============================================================================
 USE university_proctoring;
 
+-- Ensure exactly one Placement Officer exists with email tap@nitandhra.ac.in
+-- (Login authentication reads user_accounts, synced by DataSeeder on startup.)
+DELETE FROM admins
+WHERE employee_code = 'PO-2026-02'
+   OR LOWER(email) = 'ananya.kulkarni@university.edu';
+
 INSERT INTO admins (employee_code, full_name, email, designation, department, active)
 VALUES
-  ('PO-2026-01', 'Dr. Rajeshwar Rao', 'rajeshwar.rao@university.edu', 'Chief Placement Officer', 'Training & Placement Cell', TRUE),
-  ('PO-2026-02', 'Prof. Ananya Kulkarni', 'ananya.kulkarni@university.edu', 'Associate Assessment Coordinator', 'Computer Science & Engineering', TRUE)
-ON DUPLICATE KEY UPDATE full_name = VALUES(full_name);
+  ('PO-2026-01', 'Placement Officer', 'tap@nitandhra.ac.in', 'Chief Placement Officer', 'Training & Placement Cell', TRUE)
+ON DUPLICATE KEY UPDATE
+  full_name = VALUES(full_name),
+  email = VALUES(email),
+  designation = VALUES(designation),
+  department = VALUES(department),
+  active = VALUES(active);
+
 
 INSERT INTO students (student_code, full_name, email, phone, department, branch, year_of_study, cgpa, active)
 VALUES

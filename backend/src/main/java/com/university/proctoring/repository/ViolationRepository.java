@@ -28,6 +28,10 @@ public interface ViolationRepository extends JpaRepository<Violation, Long> {
     );
 
     List<Violation> findByAttemptIdOrderByOccurredAtDesc(Long attemptId);
+    List<Violation> findByAttemptIdAndViolationTypeInOrderByOccurredAtDesc(Long attemptId, List<com.university.proctoring.entity.enums.ViolationType> types);
+    List<Violation> findByExaminationIdAndStudentIdAndViolationTypeInOrderByOccurredAtDesc(Long examinationId, Long studentId, List<com.university.proctoring.entity.enums.ViolationType> types);
+    long countByAttemptIdAndViolationTypeIn(Long attemptId, List<com.university.proctoring.entity.enums.ViolationType> types);
     long countByAttemptId(Long attemptId);
     long countByReviewStatus(ReviewStatus reviewStatus);
+    boolean existsByStudentId(Long studentId);
 }

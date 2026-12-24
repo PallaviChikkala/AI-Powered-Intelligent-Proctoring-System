@@ -9,6 +9,7 @@ import com.university.proctoring.entity.enums.VerificationStatus;
 import com.university.proctoring.entity.enums.ViolationSeverity;
 import com.university.proctoring.entity.enums.ViolationType;
 import com.university.proctoring.repository.ExaminationRepository;
+import com.university.proctoring.repository.PreExamCheckStateRepository;
 import com.university.proctoring.repository.StudentRepository;
 import com.university.proctoring.service.*;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ class ProctoringWorkflowTest {
     @Autowired private IdVerificationService idVerificationService;
     @Autowired private ViolationService violationService;
     @Autowired private ResultService resultService;
+    @Autowired private PreExamCheckStateRepository preExamCheckStateRepository;
 
     @Test
     void endToEndAssessmentAndIntegrationFlowWorks() {
@@ -44,6 +46,18 @@ class ProctoringWorkflowTest {
         // Verified student Diya Nair (UNI2026CS002)
         var diya = studentRepository.findByStudentCode("UNI2026CS002").orElseThrow();
         var activeExam = examinationRepository.findByExamCode("PLC-2026-CS01").orElseThrow();
+
+        var state = preExamCheckStateRepository.findByStudentIdAndExaminationId(diya.getId(), activeExam.getId())
+                .orElseGet(() -> {
+                    var s = new com.university.proctoring.entity.PreExamCheckState();
+                    s.setStudent(diya);
+                    s.setExamination(activeExam);
+                    return s;
+                });
+        state.setOtpVerified(true);
+        state.setOtpVerifiedAt(java.time.LocalDateTime.now());
+        state.setIdVerified(true);
+        preExamCheckStateRepository.save(state);
 
         ExamAttemptDto.StartRequest startReq = new ExamAttemptDto.StartRequest();
         startReq.setExaminationId(activeExam.getId());

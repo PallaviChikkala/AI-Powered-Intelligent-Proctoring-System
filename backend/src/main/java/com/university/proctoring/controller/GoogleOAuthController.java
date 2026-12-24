@@ -1,6 +1,7 @@
 package com.university.proctoring.controller;
 
 import com.university.proctoring.dto.ApiResponse;
+import com.university.proctoring.security.RequiredRole;
 import com.university.proctoring.service.GoogleOAuthService;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +20,7 @@ public class GoogleOAuthController {
     }
 
     @GetMapping("/status")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ResponseEntity<ApiResponse<Map<String, Object>>> status() {
         return ResponseEntity.ok(ApiResponse.ok(Map.of(
             "configured", googleOAuthService.isConfigured(),
@@ -27,6 +29,7 @@ public class GoogleOAuthController {
     }
 
     @GetMapping("/authorize")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ResponseEntity<ApiResponse<Map<String, String>>> authorize() {
         String url = googleOAuthService.buildAuthorizationUrl();
         return ResponseEntity.ok(ApiResponse.ok(Map.of("authorizationUrl", url)));
@@ -50,6 +53,7 @@ public class GoogleOAuthController {
     }
 
     @PostMapping("/disconnect")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ResponseEntity<ApiResponse<Void>> disconnect() {
         googleOAuthService.disconnect();
         return ResponseEntity.ok(ApiResponse.ok("Google account disconnected", null));

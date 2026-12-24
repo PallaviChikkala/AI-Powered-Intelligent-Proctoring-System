@@ -26,6 +26,16 @@ public class MonitoringDto {
         private LocalDateTime startedAt;
         private LocalDateTime expiresAt;
         private LocalDateTime lastHeartbeatAt;
+        private Integer tabSwitchCount;
+        private Integer screenShareInterruptionCount;
+        private Integer liveFaceCount;
+        private String liveFaceStatus;
+        private Boolean livePhoneDetected;
+        private Boolean liveAdditionalPersonDetected;
+        private String liveGazeDirection;
+        private String liveHeadPoseDirection;
+        private String aiServiceStatus;
+        private LocalDateTime aiLastAnalyzedAt;
 
         public Long getAttemptId() { return attemptId; }
         public void setAttemptId(Long attemptId) { this.attemptId = attemptId; }
@@ -63,6 +73,26 @@ public class MonitoringDto {
         public void setExpiresAt(LocalDateTime expiresAt) { this.expiresAt = expiresAt; }
         public LocalDateTime getLastHeartbeatAt() { return lastHeartbeatAt; }
         public void setLastHeartbeatAt(LocalDateTime lastHeartbeatAt) { this.lastHeartbeatAt = lastHeartbeatAt; }
+        public Integer getTabSwitchCount() { return tabSwitchCount; }
+        public void setTabSwitchCount(Integer tabSwitchCount) { this.tabSwitchCount = tabSwitchCount; }
+        public Integer getScreenShareInterruptionCount() { return screenShareInterruptionCount; }
+        public void setScreenShareInterruptionCount(Integer screenShareInterruptionCount) { this.screenShareInterruptionCount = screenShareInterruptionCount; }
+        public Integer getLiveFaceCount() { return liveFaceCount; }
+        public void setLiveFaceCount(Integer liveFaceCount) { this.liveFaceCount = liveFaceCount; }
+        public String getLiveFaceStatus() { return liveFaceStatus; }
+        public void setLiveFaceStatus(String liveFaceStatus) { this.liveFaceStatus = liveFaceStatus; }
+        public Boolean getLivePhoneDetected() { return livePhoneDetected; }
+        public void setLivePhoneDetected(Boolean livePhoneDetected) { this.livePhoneDetected = livePhoneDetected; }
+        public Boolean getLiveAdditionalPersonDetected() { return liveAdditionalPersonDetected; }
+        public void setLiveAdditionalPersonDetected(Boolean liveAdditionalPersonDetected) { this.liveAdditionalPersonDetected = liveAdditionalPersonDetected; }
+        public String getLiveGazeDirection() { return liveGazeDirection; }
+        public void setLiveGazeDirection(String liveGazeDirection) { this.liveGazeDirection = liveGazeDirection; }
+        public String getLiveHeadPoseDirection() { return liveHeadPoseDirection; }
+        public void setLiveHeadPoseDirection(String liveHeadPoseDirection) { this.liveHeadPoseDirection = liveHeadPoseDirection; }
+        public String getAiServiceStatus() { return aiServiceStatus; }
+        public void setAiServiceStatus(String aiServiceStatus) { this.aiServiceStatus = aiServiceStatus; }
+        public LocalDateTime getAiLastAnalyzedAt() { return aiLastAnalyzedAt; }
+        public void setAiLastAnalyzedAt(LocalDateTime aiLastAnalyzedAt) { this.aiLastAnalyzedAt = aiLastAnalyzedAt; }
     }
 
     public static class LiveSessionDetailView {

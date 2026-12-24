@@ -10,6 +10,23 @@ export function ProctoringStreamProvider({ children }) {
   const [cameraActive, setCameraActive] = useState(false);
   const [micActive, setMicActive] = useState(false);
   const [screenActive, setScreenActive] = useState(false);
+  const [screenShareSessionToken, setScreenShareSessionToken] = useState(() => {
+    try {
+      return sessionStorage.getItem('uniproctor_ss_token') || null;
+    } catch {
+      return null;
+    }
+  });
+  const [screenShareStatus, setScreenShareStatus] = useState('NOT_STARTED');
+
+  const updateScreenShareSession = (token, status) => {
+    setScreenShareSessionToken(token || null);
+    if (status) setScreenShareStatus(status);
+    try {
+      if (token) sessionStorage.setItem('uniproctor_ss_token', token);
+      else sessionStorage.removeItem('uniproctor_ss_token');
+    } catch {}
+  };
 
   const setCameraStream = (stream) => {
     if (cameraStreamRef.current && cameraStreamRef.current !== stream) {
@@ -32,7 +49,9 @@ export function ProctoringStreamProvider({ children }) {
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
     }
     screenStreamRef.current = stream;
-    setScreenActive(Boolean(stream && stream.getVideoTracks().some((t) => t.readyState === 'live')));
+    const live = Boolean(stream && stream.getVideoTracks().some((t) => t.readyState === 'live'));
+    setScreenActive(live);
+    if (live) setScreenShareStatus('ACTIVE');
   };
 
   const stopAllStreams = () => {
@@ -45,6 +64,7 @@ export function ProctoringStreamProvider({ children }) {
     setCameraActive(false);
     setMicActive(false);
     setScreenActive(false);
+    updateScreenShareSession(null, 'ENDED');
   };
 
   return (
@@ -56,6 +76,9 @@ export function ProctoringStreamProvider({ children }) {
         cameraActive,
         micActive,
         screenActive,
+        screenShareSessionToken,
+        screenShareStatus,
+        updateScreenShareSession,
         setCameraActive,
         setMicActive,
         setScreenActive,

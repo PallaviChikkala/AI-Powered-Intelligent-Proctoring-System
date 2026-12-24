@@ -7,10 +7,14 @@ import com.university.proctoring.entity.enums.DifficultyLevel;
 import com.university.proctoring.entity.enums.QuestionSourceType;
 import com.university.proctoring.security.RequiredRole;
 import com.university.proctoring.service.QuestionService;
+import com.university.proctoring.service.StudyMaterialService;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -20,9 +24,11 @@ import java.util.List;
 public class QuestionController {
 
     private final QuestionService questionService;
+    private final StudyMaterialService studyMaterialService;
 
-    public QuestionController(QuestionService questionService) {
+    public QuestionController(QuestionService questionService, StudyMaterialService studyMaterialService) {
         this.questionService = questionService;
+        this.studyMaterialService = studyMaterialService;
     }
 
     @GetMapping
@@ -63,6 +69,63 @@ public class QuestionController {
             @RequestParam ApprovalStatus status
     ) {
         return ApiResponse.ok("Question approval updated", questionService.updateApproval(id, status));
+    }
+
+    @PostMapping("/approve-all")
+    public ApiResponse<java.util.Map<String, Object>> approveAll(
+            @RequestBody(required = false) java.util.Map<String, List<Long>> body
+    ) {
+        List<Long> ids = body != null ? body.get("questionIds") : null;
+        java.util.Map<String, Object> summary = questionService.approveAll(ids);
+        return ApiResponse.ok(summary.get("approvedCount") + " question(s) approved.", summary);
+    }
+
+    @PostMapping("/{id}/regenerate")
+    public ApiResponse<QuestionDto.Response> regenerate(@PathVariable Long id) {
+        return ApiResponse.ok("Question regenerated via AI", studyMaterialService.regenerateQuestion(id));
+    }
+
+    @PostMapping("/{id}/regenerate-image")
+    public ApiResponse<QuestionDto.Response> regenerateImage(@PathVariable Long id) {
+        return ApiResponse.ok("Question diagram regenerated", studyMaterialService.regenerateQuestionImage(id));
+    }
+
+    @PostMapping(value = "/{id}/image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<QuestionDto.Response> uploadImage(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.ok("Question image uploaded", questionService.uploadImage(id, file));
+    }
+
+    @GetMapping("/{id}/image")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER", "ROLE_STUDENT"})
+    public ResponseEntity<byte[]> getImage(@PathVariable Long id) {
+        QuestionService.ImagePayload payload = questionService.loadProtectedImage(id);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noCache().mustRevalidate())
+                .contentType(MediaType.parseMediaType(payload.contentType()))
+                .body(payload.bytes());
+    }
+
+    @DeleteMapping("/{id}/image")
+    public ApiResponse<QuestionDto.Response> deleteImage(@PathVariable Long id) {
+        return ApiResponse.ok("Question image removed", questionService.removeImage(id));
+    }
+
+    @GetMapping("/{id}/images/{index}")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER", "ROLE_STUDENT"})
+    public ResponseEntity<byte[]> getAdditionalImage(@PathVariable Long id, @PathVariable int index) {
+        QuestionService.ImagePayload payload = questionService.loadProtectedAdditionalImage(id, index);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noCache().mustRevalidate())
+                .contentType(MediaType.parseMediaType(payload.contentType()))
+                .body(payload.bytes());
+    }
+
+    @DeleteMapping("/{id}/images/{index}")
+    public ApiResponse<QuestionDto.Response> deleteAdditionalImage(@PathVariable Long id, @PathVariable int index) {
+        return ApiResponse.ok("Additional question image removed", questionService.removeAdditionalImage(id, index));
     }
 
     @DeleteMapping("/{id}")

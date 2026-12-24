@@ -37,7 +37,13 @@ public class StudyMaterialDto {
         private String targetDifficulty;
         private AiJobStatus aiJobStatus;
         private String externalJobReference;
+        private String failureReason;
         private LocalDateTime createdAt;
+        private Integer pageCount;
+        private Boolean ocrUsed;
+        private Boolean answerKeyDetected;
+        private Integer unassignedImageCount;
+        private List<String> warnings;
         private List<QuestionDto.Response> draftQuestions;
 
         public Long getId() { return id; }
@@ -60,8 +66,20 @@ public class StudyMaterialDto {
         public void setAiJobStatus(AiJobStatus aiJobStatus) { this.aiJobStatus = aiJobStatus; }
         public String getExternalJobReference() { return externalJobReference; }
         public void setExternalJobReference(String externalJobReference) { this.externalJobReference = externalJobReference; }
+        public String getFailureReason() { return failureReason; }
+        public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
         public LocalDateTime getCreatedAt() { return createdAt; }
         public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+        public Integer getPageCount() { return pageCount; }
+        public void setPageCount(Integer pageCount) { this.pageCount = pageCount; }
+        public Boolean getOcrUsed() { return ocrUsed; }
+        public void setOcrUsed(Boolean ocrUsed) { this.ocrUsed = ocrUsed; }
+        public Boolean getAnswerKeyDetected() { return answerKeyDetected; }
+        public void setAnswerKeyDetected(Boolean answerKeyDetected) { this.answerKeyDetected = answerKeyDetected; }
+        public Integer getUnassignedImageCount() { return unassignedImageCount; }
+        public void setUnassignedImageCount(Integer unassignedImageCount) { this.unassignedImageCount = unassignedImageCount; }
+        public List<String> getWarnings() { return warnings; }
+        public void setWarnings(List<String> warnings) { this.warnings = warnings; }
         public List<QuestionDto.Response> getDraftQuestions() { return draftQuestions; }
         public void setDraftQuestions(List<QuestionDto.Response> draftQuestions) { this.draftQuestions = draftQuestions; }
     }

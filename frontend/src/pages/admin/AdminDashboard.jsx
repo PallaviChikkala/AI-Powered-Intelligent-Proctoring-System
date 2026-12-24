@@ -4,7 +4,6 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
-  BookOpen,
   Calendar,
   CheckCircle2,
   ClipboardList,
@@ -58,6 +57,10 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     loadSummary();
+    const timer = setInterval(() => {
+      api.get('/admin/dashboard').then((res) => setSummary(res.data?.data)).catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
   }, []);
 
   if (loading) {
@@ -90,7 +93,7 @@ export default function AdminDashboard() {
   const kpis = [
     { label: 'Total Students', value: summary.totalStudents, icon: Users, tone: 'text-primary bg-primary/10' },
     { label: 'Scheduled Exams', value: summary.upcomingExaminations, icon: Calendar, tone: 'text-accent bg-accent/10' },
-    { label: 'Active Exams', value: summary.activeExaminations, icon: Activity, tone: 'text-secondary bg-secondary/10' },
+    { label: 'Ongoing Exams', value: summary.activeExaminations, icon: Activity, tone: 'text-secondary bg-secondary/10' },
     { label: 'Completed Exams', value: summary.completedExaminations, icon: CheckCircle2, tone: 'text-primary bg-primary/10' },
     { label: 'Flagged Incidents', value: summary.totalFlaggedIncidents, icon: AlertTriangle, tone: 'text-danger bg-red-500/10' }
   ];
@@ -98,7 +101,6 @@ export default function AdminDashboard() {
   const quickActions = [
     { label: 'Add / Manage Students', to: '/admin/students', icon: Users, tone: 'text-primary bg-primary/10' },
     { label: 'Schedule Examination', to: '/admin/examinations', icon: ClipboardList, tone: 'text-secondary bg-secondary/10' },
-    { label: 'Question Bank', to: '/admin/questions', icon: BookOpen, tone: 'text-accent bg-accent/10' },
     { label: 'AI Question Generator', to: '/admin/ai-generator', icon: Sparkles, tone: 'text-accent bg-accent/10' },
     { label: 'Live Monitoring', to: '/admin/monitoring', icon: Activity, tone: 'text-secondary bg-secondary/10' },
     { label: 'Violations & Reports', to: '/admin/violations', icon: FileWarning, tone: 'text-primary bg-primary/10' }
@@ -168,7 +170,7 @@ export default function AdminDashboard() {
           </h3>
           <span className="text-[11px] text-ink-muted">Direct Workflows</span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           {quickActions.map((item) => {
             const Icon = item.icon;
             return (

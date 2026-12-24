@@ -800,6 +800,40 @@ class TestEvidenceCaptureAndDuplicatePrevention(unittest.TestCase):
         finally:
             detector.close()
 
+    def test_priority_tracking_crop_runs_first_and_skips_duplicate_tile(self) -> None:
+        from AI.computer_vision.object_detection.phone_detection import expand_bbox_to_crop
+
+        # Left-edge & right-edge tracking ROI crops stay cleanly inside frame bounds
+        left_roi = expand_bbox_to_crop((4, 180, 44, 260), 640, 480)
+        right_roi = expand_bbox_to_crop((598, 180, 636, 260), 640, 480)
+        self.assertEqual(left_roi[0], 0)
+        self.assertEqual(right_roi[2], 640)
+        self.assertGreaterEqual(left_roi[1], 0)
+        self.assertLessEqual(right_roi[3], 480)
+
+        def script_fn(img, call_idx):
+            # Call 0 is full-frame; Call 1 MUST be the priority tracking ROI crop
+            if call_idx == 1:
+                return [DetectedObject("cell phone", 0.42, (80, 80, 120, 160))]
+            return []
+
+        mock = _MockSharedDetector(script_fn)
+        det = PhoneDetector(
+            shared_detector=mock,
+            score_threshold=0.30,
+            enable_multi_scale=True,
+            include_edge_crops=True,
+            crops_per_cycle=2,
+        )
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        phones = det.detect(frame, timestamp_ms=500, priority_crop_box=left_roi)
+        self.assertEqual(len(phones), 1)
+        self.assertEqual(phones[0].crop_index, -1)
+        self.assertEqual(det.last_diagnostics["evaluated_crops"][0]["crop_index"], -1)
+        self.assertTrue(det.last_diagnostics["full_frame_evaluated"])
+        self.assertEqual(det.last_diagnostics["priority_crop_box"], left_roi)
+        self.assertEqual(len(det.last_diagnostics["filtered_candidates"]), 1)
+
 
 class TestRealModelSmoke(unittest.TestCase):
     def test_real_efficientdet_shared_monitor_runs_cleanly(self) -> None:

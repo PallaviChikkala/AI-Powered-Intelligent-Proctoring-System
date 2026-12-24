@@ -17,6 +17,7 @@ public class ExamAttemptDto {
         private Boolean cameraActive = false;
         private Boolean microphoneActive = false;
         private Boolean screenShareActive = false;
+        private String screenShareSessionToken;
         private String clientBrowserInfo;
 
         public Long getExaminationId() { return examinationId; }
@@ -31,6 +32,8 @@ public class ExamAttemptDto {
         public void setMicrophoneActive(Boolean microphoneActive) { this.microphoneActive = microphoneActive; }
         public Boolean getScreenShareActive() { return screenShareActive; }
         public void setScreenShareActive(Boolean screenShareActive) { this.screenShareActive = screenShareActive; }
+        public String getScreenShareSessionToken() { return screenShareSessionToken; }
+        public void setScreenShareSessionToken(String screenShareSessionToken) { this.screenShareSessionToken = screenShareSessionToken; }
         public String getClientBrowserInfo() { return clientBrowserInfo; }
         public void setClientBrowserInfo(String clientBrowserInfo) { this.clientBrowserInfo = clientBrowserInfo; }
     }
@@ -39,12 +42,21 @@ public class ExamAttemptDto {
         @NotNull(message = "Question ID is required")
         private Long questionId;
         private Long selectedOptionId;
+        private List<Long> selectedOptionIds;
+        private String submittedTextAnswer;
+        private Boolean submittedBooleanAnswer;
         private Boolean markedForReview = false;
 
         public Long getQuestionId() { return questionId; }
         public void setQuestionId(Long questionId) { this.questionId = questionId; }
         public Long getSelectedOptionId() { return selectedOptionId; }
         public void setSelectedOptionId(Long selectedOptionId) { this.selectedOptionId = selectedOptionId; }
+        public List<Long> getSelectedOptionIds() { return selectedOptionIds; }
+        public void setSelectedOptionIds(List<Long> selectedOptionIds) { this.selectedOptionIds = selectedOptionIds; }
+        public String getSubmittedTextAnswer() { return submittedTextAnswer; }
+        public void setSubmittedTextAnswer(String submittedTextAnswer) { this.submittedTextAnswer = submittedTextAnswer; }
+        public Boolean getSubmittedBooleanAnswer() { return submittedBooleanAnswer; }
+        public void setSubmittedBooleanAnswer(Boolean submittedBooleanAnswer) { this.submittedBooleanAnswer = submittedBooleanAnswer; }
         public Boolean getMarkedForReview() { return markedForReview; }
         public void setMarkedForReview(Boolean markedForReview) { this.markedForReview = markedForReview; }
     }
@@ -68,8 +80,15 @@ public class ExamAttemptDto {
         private String subject;
         private String topic;
         private String questionText;
+        private String questionType;
+        private String imageUrl;
+        private String imageOriginalName;
+        private List<String> additionalImageUrls;
         private Integer marks;
         private Long selectedOptionId;
+        private List<Long> selectedOptionIds;
+        private String submittedTextAnswer;
+        private Boolean submittedBooleanAnswer;
         private Boolean markedForReview;
         private List<OptionView> options;
 
@@ -83,10 +102,24 @@ public class ExamAttemptDto {
         public void setTopic(String topic) { this.topic = topic; }
         public String getQuestionText() { return questionText; }
         public void setQuestionText(String questionText) { this.questionText = questionText; }
+        public String getQuestionType() { return questionType; }
+        public void setQuestionType(String questionType) { this.questionType = questionType; }
+        public String getImageUrl() { return imageUrl; }
+        public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+        public String getImageOriginalName() { return imageOriginalName; }
+        public void setImageOriginalName(String imageOriginalName) { this.imageOriginalName = imageOriginalName; }
+        public List<String> getAdditionalImageUrls() { return additionalImageUrls; }
+        public void setAdditionalImageUrls(List<String> additionalImageUrls) { this.additionalImageUrls = additionalImageUrls; }
         public Integer getMarks() { return marks; }
         public void setMarks(Integer marks) { this.marks = marks; }
         public Long getSelectedOptionId() { return selectedOptionId; }
         public void setSelectedOptionId(Long selectedOptionId) { this.selectedOptionId = selectedOptionId; }
+        public List<Long> getSelectedOptionIds() { return selectedOptionIds; }
+        public void setSelectedOptionIds(List<Long> selectedOptionIds) { this.selectedOptionIds = selectedOptionIds; }
+        public String getSubmittedTextAnswer() { return submittedTextAnswer; }
+        public void setSubmittedTextAnswer(String submittedTextAnswer) { this.submittedTextAnswer = submittedTextAnswer; }
+        public Boolean getSubmittedBooleanAnswer() { return submittedBooleanAnswer; }
+        public void setSubmittedBooleanAnswer(Boolean submittedBooleanAnswer) { this.submittedBooleanAnswer = submittedBooleanAnswer; }
         public Boolean getMarkedForReview() { return markedForReview; }
         public void setMarkedForReview(Boolean markedForReview) { this.markedForReview = markedForReview; }
         public List<OptionView> getOptions() { return options; }
@@ -127,6 +160,14 @@ public class ExamAttemptDto {
         private Boolean screenShareActive;
         private RiskLevel riskLevel;
         private Integer violationCount;
+        private Integer tabSwitchCount;
+        private String tabSwitchPolicy;
+        private Integer maxTabSwitches;
+        private Boolean requireScreenShare;
+        private Boolean blockOnScreenShareStop;
+        private String screenShareStatus;
+        private String screenShareSessionToken;
+        private String submissionReason;
         private List<ExamQuestionItem> questions;
 
         public Long getAttemptId() { return attemptId; }
@@ -169,6 +210,22 @@ public class ExamAttemptDto {
         public void setRiskLevel(RiskLevel riskLevel) { this.riskLevel = riskLevel; }
         public Integer getViolationCount() { return violationCount; }
         public void setViolationCount(Integer violationCount) { this.violationCount = violationCount; }
+        public Integer getTabSwitchCount() { return tabSwitchCount; }
+        public void setTabSwitchCount(Integer tabSwitchCount) { this.tabSwitchCount = tabSwitchCount; }
+        public String getTabSwitchPolicy() { return tabSwitchPolicy; }
+        public void setTabSwitchPolicy(String tabSwitchPolicy) { this.tabSwitchPolicy = tabSwitchPolicy; }
+        public Integer getMaxTabSwitches() { return maxTabSwitches; }
+        public void setMaxTabSwitches(Integer maxTabSwitches) { this.maxTabSwitches = maxTabSwitches; }
+        public Boolean getRequireScreenShare() { return requireScreenShare; }
+        public void setRequireScreenShare(Boolean requireScreenShare) { this.requireScreenShare = requireScreenShare; }
+        public Boolean getBlockOnScreenShareStop() { return blockOnScreenShareStop; }
+        public void setBlockOnScreenShareStop(Boolean blockOnScreenShareStop) { this.blockOnScreenShareStop = blockOnScreenShareStop; }
+        public String getScreenShareStatus() { return screenShareStatus; }
+        public void setScreenShareStatus(String screenShareStatus) { this.screenShareStatus = screenShareStatus; }
+        public String getScreenShareSessionToken() { return screenShareSessionToken; }
+        public void setScreenShareSessionToken(String screenShareSessionToken) { this.screenShareSessionToken = screenShareSessionToken; }
+        public String getSubmissionReason() { return submissionReason; }
+        public void setSubmissionReason(String submissionReason) { this.submissionReason = submissionReason; }
         public List<ExamQuestionItem> getQuestions() { return questions; }
         public void setQuestions(List<ExamQuestionItem> questions) { this.questions = questions; }
     }

@@ -3,13 +3,17 @@ package com.university.proctoring.dto;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Map;
 
 public class StudentDto {
 
     public static class CreateOrUpdateRequest {
         @NotBlank(message = "Student code is required")
-        @Size(max = 32)
+        @Size(max = 64)
         private String studentCode;
+
+        @Size(max = 32)
+        private String serialNumber;
 
         @NotBlank(message = "Full name is required")
         @Size(max = 120)
@@ -23,25 +27,43 @@ public class StudentDto {
         @Size(max = 24)
         private String phone;
 
-        @NotBlank(message = "Department is required")
         @Size(max = 100)
         private String department;
 
-        @NotBlank(message = "Branch is required")
         @Size(max = 100)
         private String branch;
 
-        @NotNull(message = "Year of study is required")
         @Min(1) @Max(6)
         private Integer yearOfStudy;
 
-        @DecimalMin("0.00") @DecimalMax("10.00")
+        @DecimalMin("0.00") @DecimalMax("100.00")
         private BigDecimal cgpa;
+
+        @Min(0)
+        private Integer activeBacklogs;
+
+        @Size(max = 255)
+        private String backlogsHistory;
+
+        @Size(max = 64)
+        private String graduationBatch;
+
+        @Size(max = 32)
+        private String tenthScore;
+
+        @Size(max = 32)
+        private String twelfthScore;
+
+        private String gender;
+
+        private Boolean pwd = false;
 
         private Boolean active = true;
 
         public String getStudentCode() { return studentCode; }
         public void setStudentCode(String studentCode) { this.studentCode = studentCode; }
+        public String getSerialNumber() { return serialNumber; }
+        public void setSerialNumber(String serialNumber) { this.serialNumber = serialNumber; }
         public String getFullName() { return fullName; }
         public void setFullName(String fullName) { this.fullName = fullName; }
         public String getEmail() { return email; }
@@ -56,6 +78,20 @@ public class StudentDto {
         public void setYearOfStudy(Integer yearOfStudy) { this.yearOfStudy = yearOfStudy; }
         public BigDecimal getCgpa() { return cgpa; }
         public void setCgpa(BigDecimal cgpa) { this.cgpa = cgpa; }
+        public Integer getActiveBacklogs() { return activeBacklogs; }
+        public void setActiveBacklogs(Integer activeBacklogs) { this.activeBacklogs = activeBacklogs; }
+        public String getBacklogsHistory() { return backlogsHistory; }
+        public void setBacklogsHistory(String backlogsHistory) { this.backlogsHistory = backlogsHistory; }
+        public String getGraduationBatch() { return graduationBatch; }
+        public void setGraduationBatch(String graduationBatch) { this.graduationBatch = graduationBatch; }
+        public String getTenthScore() { return tenthScore; }
+        public void setTenthScore(String tenthScore) { this.tenthScore = tenthScore; }
+        public String getTwelfthScore() { return twelfthScore; }
+        public void setTwelfthScore(String twelfthScore) { this.twelfthScore = twelfthScore; }
+        public String getGender() { return gender; }
+        public void setGender(String gender) { this.gender = gender; }
+        public Boolean getPwd() { return pwd; }
+        public void setPwd(Boolean pwd) { this.pwd = pwd; }
         public Boolean getActive() { return active; }
         public void setActive(Boolean active) { this.active = active; }
     }
@@ -63,6 +99,7 @@ public class StudentDto {
     public static class Response {
         private Long id;
         private String studentCode;
+        private String serialNumber;
         private String fullName;
         private String email;
         private String phone;
@@ -70,6 +107,16 @@ public class StudentDto {
         private String branch;
         private Integer yearOfStudy;
         private BigDecimal cgpa;
+        private Integer activeBacklogs;
+        private String backlogsHistory;
+        private String graduationBatch;
+        private String tenthScore;
+        private String twelfthScore;
+        private String gender;
+        private Boolean pwd;
+        private Map<String, String> extraAttributes;
+        private Long masterSheetBatchId;
+        private Boolean masterSheetAuthorized;
         private Boolean active;
         private String latestIdVerificationStatus;
         private LocalDateTime createdAt;
@@ -78,6 +125,8 @@ public class StudentDto {
         public void setId(Long id) { this.id = id; }
         public String getStudentCode() { return studentCode; }
         public void setStudentCode(String studentCode) { this.studentCode = studentCode; }
+        public String getSerialNumber() { return serialNumber; }
+        public void setSerialNumber(String serialNumber) { this.serialNumber = serialNumber; }
         public String getFullName() { return fullName; }
         public void setFullName(String fullName) { this.fullName = fullName; }
         public String getEmail() { return email; }
@@ -92,6 +141,26 @@ public class StudentDto {
         public void setYearOfStudy(Integer yearOfStudy) { this.yearOfStudy = yearOfStudy; }
         public BigDecimal getCgpa() { return cgpa; }
         public void setCgpa(BigDecimal cgpa) { this.cgpa = cgpa; }
+        public Integer getActiveBacklogs() { return activeBacklogs; }
+        public void setActiveBacklogs(Integer activeBacklogs) { this.activeBacklogs = activeBacklogs; }
+        public String getBacklogsHistory() { return backlogsHistory; }
+        public void setBacklogsHistory(String backlogsHistory) { this.backlogsHistory = backlogsHistory; }
+        public String getGraduationBatch() { return graduationBatch; }
+        public void setGraduationBatch(String graduationBatch) { this.graduationBatch = graduationBatch; }
+        public String getTenthScore() { return tenthScore; }
+        public void setTenthScore(String tenthScore) { this.tenthScore = tenthScore; }
+        public String getTwelfthScore() { return twelfthScore; }
+        public void setTwelfthScore(String twelfthScore) { this.twelfthScore = twelfthScore; }
+        public String getGender() { return gender; }
+        public void setGender(String gender) { this.gender = gender; }
+        public Boolean getPwd() { return pwd; }
+        public void setPwd(Boolean pwd) { this.pwd = pwd; }
+        public Map<String, String> getExtraAttributes() { return extraAttributes; }
+        public void setExtraAttributes(Map<String, String> extraAttributes) { this.extraAttributes = extraAttributes; }
+        public Long getMasterSheetBatchId() { return masterSheetBatchId; }
+        public void setMasterSheetBatchId(Long masterSheetBatchId) { this.masterSheetBatchId = masterSheetBatchId; }
+        public Boolean getMasterSheetAuthorized() { return masterSheetAuthorized; }
+        public void setMasterSheetAuthorized(Boolean masterSheetAuthorized) { this.masterSheetAuthorized = masterSheetAuthorized; }
         public Boolean getActive() { return active; }
         public void setActive(Boolean active) { this.active = active; }
         public String getLatestIdVerificationStatus() { return latestIdVerificationStatus; }

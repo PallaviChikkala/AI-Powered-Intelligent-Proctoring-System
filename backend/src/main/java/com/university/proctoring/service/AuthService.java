@@ -1,11 +1,17 @@
 package com.university.proctoring.service;
 
 import com.university.proctoring.dto.AuthDto;
+import com.university.proctoring.entity.MasterSheetBatch;
+import com.university.proctoring.entity.MasterSheetRecord;
 import com.university.proctoring.entity.OtpVerificationToken;
 import com.university.proctoring.entity.Student;
 import com.university.proctoring.entity.UserAccount;
+import com.university.proctoring.entity.enums.BatchStatus;
 import com.university.proctoring.exception.BadRequestException;
 import com.university.proctoring.exception.ConflictException;
+import com.university.proctoring.exception.ForbiddenException;
+import com.university.proctoring.repository.MasterSheetBatchRepository;
+import com.university.proctoring.repository.MasterSheetRecordRepository;
 import com.university.proctoring.repository.OtpVerificationTokenRepository;
 import com.university.proctoring.repository.StudentRepository;
 import com.university.proctoring.repository.UserAccountRepository;
@@ -23,6 +29,9 @@ public class AuthService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private final UserAccountRepository userRepo;
     private final StudentRepository studentRepo;
+    private final MasterSheetBatchRepository masterSheetBatchRepo;
+    private final MasterSheetRecordRepository masterSheetRecordRepo;
+    private final MasterSheetAuthorizationService masterSheetAuthService;
     private final OtpVerificationTokenRepository otpRepo;
     private final PasswordEncoder passwordEncoder;
     private final EmailService emailService;
@@ -30,12 +39,18 @@ public class AuthService {
     public AuthService(
         UserAccountRepository userRepo,
         StudentRepository studentRepo,
+        MasterSheetBatchRepository masterSheetBatchRepo,
+        MasterSheetRecordRepository masterSheetRecordRepo,
+        MasterSheetAuthorizationService masterSheetAuthService,
         OtpVerificationTokenRepository otpRepo,
         PasswordEncoder passwordEncoder,
         EmailService emailService
     ) {
         this.userRepo = userRepo;
         this.studentRepo = studentRepo;
+        this.masterSheetBatchRepo = masterSheetBatchRepo;
+        this.masterSheetRecordRepo = masterSheetRecordRepo;
+        this.masterSheetAuthService = masterSheetAuthService;
         this.otpRepo = otpRepo;
         this.passwordEncoder = passwordEncoder;
         this.emailService = emailService;
@@ -43,36 +58,9 @@ public class AuthService {
 
     @Transactional
     public void registerStudent(AuthDto.StudentRegisterRequest req) {
-        if (userRepo.existsByEmailIgnoreCase(req.email())) {
-            throw new ConflictException("An account with this college email already exists.");
-        }
-        if (studentRepo.existsByStudentCode(req.studentCode().trim())) {
-            throw new ConflictException("This college registration number is already registered.");
-        }
-
-        Student student = new Student();
-        student.setStudentCode(req.studentCode().trim());
-        student.setFullName(req.fullName().trim());
-        student.setEmail(req.email().trim().toLowerCase());
-        student.setPhone(req.phone());
-        student.setDepartment(req.department().trim());
-        student.setBranch(req.department().trim());
-        student.setYearOfStudy(req.yearOfStudy() != null ? req.yearOfStudy() : 4);
-        student.setActive(false);
-        Student savedStudent = studentRepo.save(student);
-
-        UserAccount acc = new UserAccount();
-        acc.setEmail(req.email().trim().toLowerCase());
-        acc.setPasswordHash(passwordEncoder.encode(req.password()));
-        acc.setRole("STUDENT");
-        acc.setFullName(req.fullName().trim());
-        acc.setDepartment(req.department().trim());
-        acc.setStudentId(savedStudent.getId());
-        acc.setEmailVerified(false);
-        acc.setActive(false);
-        userRepo.save(acc);
-
-        sendOtp(acc.getEmail(), "STUDENT", "EMAIL_VERIFY", acc.getFullName(), "Student Email Verification");
+        throw new ForbiddenException(
+            "Student self-registration is disabled. Student accounts are automatically provisioned only from the active Master Sheet uploaded by the Placement Office."
+        );
     }
 
     @Transactional
@@ -83,13 +71,73 @@ public class AuthService {
         if (!expectedRole.equals(acc.getRole())) {
             throw new BadRequestException("This account is not authorized for the " + expectedRole + " portal.");
         }
+        if ("STUDENT".equals(expectedRole)) {
+            if (!masterSheetAuthService.isStudentAccountAuthorized(acc)) {
+                throw new ForbiddenException(
+                    "Access denied. Only students whose email and roll number exist in the currently active Master Sheet may sign in. Please contact the Placement Office."
+                );
+            }
+        }
         if (!passwordEncoder.matches(req.password(), acc.getPasswordHash())) {
             throw new BadRequestException("Invalid email or password.");
         }
         if (!Boolean.TRUE.equals(acc.getEmailVerified()) || !Boolean.TRUE.equals(acc.getActive())) {
             throw new BadRequestException("Please verify your email address before signing in.");
         }
+        if ("STUDENT".equals(expectedRole) && Boolean.TRUE.equals(acc.getPasswordSetupRequired())) {
+            throw new BadRequestException("Account provisioned from master sheet. Please complete first-time password setup using Activate Account.");
+        }
         return acc;
+    }
+
+    @Transactional
+    public void changeStudentPassword(String email, AuthDto.ChangePasswordRequest req) {
+        UserAccount acc = userRepo.findByEmailIgnoreCase(email.trim())
+            .orElseThrow(() -> new BadRequestException("Student account not found."));
+        if (!"STUDENT".equals(acc.getRole())) {
+            throw new ForbiddenException("Only student accounts can use this endpoint.");
+        }
+        if (!passwordEncoder.matches(req.currentPassword(), acc.getPasswordHash())) {
+            throw new BadRequestException("Current password is incorrect.");
+        }
+        if (req.currentPassword().equals(req.newPassword())) {
+            throw new BadRequestException("New password must be different from your temporary initial password.");
+        }
+        acc.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        acc.setMustChangePassword(false);
+        acc.setPasswordSetupRequired(false);
+        userRepo.save(acc);
+        emailService.sendPasswordChangedEmail(acc.getEmail(), acc.getFullName());
+    }
+
+    @Transactional
+    public void activateMasterSheetStudentAccount(AuthDto.ActivateStudentAccountRequest req) {
+        String normalizedEmail = req.email().trim().toLowerCase();
+        String normalizedCode = req.studentCode().trim();
+
+        UserAccount acc = userRepo.findByEmailIgnoreCase(normalizedEmail)
+            .orElseThrow(() -> new BadRequestException("No provisioned student account found for this email address."));
+        if (!"STUDENT".equals(acc.getRole()) || acc.getStudentId() == null) {
+            throw new ForbiddenException("This account is not eligible for student activation.");
+        }
+        Student student = studentRepo.findById(acc.getStudentId())
+            .orElseThrow(() -> new BadRequestException("Linked student record not found."));
+        if (!Boolean.TRUE.equals(student.getActive()) || !masterSheetAuthService.isStudentEntityAuthorized(student)) {
+            throw new ForbiddenException("Access denied. Your student record is not in the currently active Master Sheet.");
+        }
+        if (!student.getStudentCode().trim().equalsIgnoreCase(normalizedCode)) {
+            throw new ForbiddenException("Roll number / registration number does not match this student email.");
+        }
+        if (!Boolean.TRUE.equals(acc.getPasswordSetupRequired())) {
+            throw new ConflictException("This account has already been activated. Please sign in or use Forgot Password.");
+        }
+
+        acc.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        acc.setPasswordSetupRequired(false);
+        acc.setEmailVerified(true);
+        acc.setActive(true);
+        userRepo.save(acc);
+        emailService.sendRegistrationConfirmation(acc.getEmail(), acc.getFullName(), student.getStudentCode());
     }
 
     @Transactional
@@ -154,7 +202,6 @@ public class AuthService {
         acc.setPasswordHash(passwordEncoder.encode(String.valueOf(RANDOM.nextInt(99999999))));
         acc.setRole("OFFICER");
         acc.setFullName(req.fullName().trim());
-        acc.setEmployeeId(req.employeeId().trim());
         acc.setDepartment(req.department().trim());
         acc.setEmailVerified(false);
         acc.setActive(false);

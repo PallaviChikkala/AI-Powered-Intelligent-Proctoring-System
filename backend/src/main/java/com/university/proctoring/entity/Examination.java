@@ -60,6 +60,28 @@ public class Examination {
     @Column(name = "require_screen_share", nullable = false)
     private Boolean requireScreenShare = true;
 
+    @Column(length = 120)
+    private String subject;
+
+    @Column(name = "tab_switch_policy", nullable = false, length = 24)
+    private String tabSwitchPolicy = "WARN";
+
+    @Column(name = "max_tab_switches", nullable = false)
+    private Integer maxTabSwitches = 3;
+
+    @Column(name = "block_on_screen_share_stop", nullable = false)
+    private Boolean blockOnScreenShareStop = true;
+
+    @Column(name = "release_results_automatically", nullable = false)
+    private Boolean releaseResultsAutomatically = false;
+
+    @Column(name = "require_safe_exam_browser", nullable = false)
+    private Boolean requireSafeExamBrowser = false;
+
+    @Lob
+    @Column(name = "eligibility_filter_json", columnDefinition = "TEXT")
+    private String eligibilityFilterJson;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "created_by_admin_id")
     private Admin createdBy;
@@ -114,6 +136,20 @@ public class Examination {
     public void setRequireMicrophone(Boolean requireMicrophone) { this.requireMicrophone = requireMicrophone; }
     public Boolean getRequireScreenShare() { return requireScreenShare; }
     public void setRequireScreenShare(Boolean requireScreenShare) { this.requireScreenShare = requireScreenShare; }
+    public String getSubject() { return subject; }
+    public void setSubject(String subject) { this.subject = subject; }
+    public String getTabSwitchPolicy() { return tabSwitchPolicy; }
+    public void setTabSwitchPolicy(String tabSwitchPolicy) { this.tabSwitchPolicy = tabSwitchPolicy; }
+    public Integer getMaxTabSwitches() { return maxTabSwitches; }
+    public void setMaxTabSwitches(Integer maxTabSwitches) { this.maxTabSwitches = maxTabSwitches; }
+    public Boolean getBlockOnScreenShareStop() { return blockOnScreenShareStop; }
+    public void setBlockOnScreenShareStop(Boolean blockOnScreenShareStop) { this.blockOnScreenShareStop = blockOnScreenShareStop; }
+    public Boolean getReleaseResultsAutomatically() { return releaseResultsAutomatically; }
+    public void setReleaseResultsAutomatically(Boolean releaseResultsAutomatically) { this.releaseResultsAutomatically = releaseResultsAutomatically; }
+    public Boolean getRequireSafeExamBrowser() { return requireSafeExamBrowser; }
+    public void setRequireSafeExamBrowser(Boolean requireSafeExamBrowser) { this.requireSafeExamBrowser = requireSafeExamBrowser; }
+    public String getEligibilityFilterJson() { return eligibilityFilterJson; }
+    public void setEligibilityFilterJson(String eligibilityFilterJson) { this.eligibilityFilterJson = eligibilityFilterJson; }
     public Admin getCreatedBy() { return createdBy; }
     public void setCreatedBy(Admin createdBy) { this.createdBy = createdBy; }
     public LocalDateTime getCreatedAt() { return createdAt; }

@@ -44,6 +44,13 @@ public class StudyMaterial {
     @Column(name = "external_job_reference", length = 120)
     private String externalJobReference;
 
+    @Column(name = "failure_reason", length = 1000)
+    private String failureReason;
+
+    @Lob
+    @Column(name = "extracted_text", columnDefinition = "TEXT")
+    private String extractedText;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "uploaded_by_admin_id")
     private Admin uploadedBy;
@@ -78,6 +85,10 @@ public class StudyMaterial {
     public void setAiJobStatus(AiJobStatus aiJobStatus) { this.aiJobStatus = aiJobStatus; }
     public String getExternalJobReference() { return externalJobReference; }
     public void setExternalJobReference(String externalJobReference) { this.externalJobReference = externalJobReference; }
+    public String getFailureReason() { return failureReason; }
+    public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
+    public String getExtractedText() { return extractedText; }
+    public void setExtractedText(String extractedText) { this.extractedText = extractedText; }
     public Admin getUploadedBy() { return uploadedBy; }
     public void setUploadedBy(Admin uploadedBy) { this.uploadedBy = uploadedBy; }
     public LocalDateTime getCreatedAt() { return createdAt; }

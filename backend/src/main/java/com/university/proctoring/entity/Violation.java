@@ -68,6 +68,25 @@ public class Violation {
     @Column(name = "reviewed_at")
     private LocalDateTime reviewedAt;
 
+    @Column(name = "hidden_at")
+    private LocalDateTime hiddenAt;
+
+    @Column(name = "returned_at")
+    private LocalDateTime returnedAt;
+
+    @Column(name = "duration_seconds")
+    private Long durationSeconds;
+
+    @Column(name = "incident_number")
+    private Integer incidentNumber;
+
+    @Column(name = "event_source", length = 64)
+    private String eventSource;
+
+    @Lob
+    @Column(name = "metadata_json", columnDefinition = "TEXT")
+    private String metadataJson;
+
     @PrePersist
     protected void onCreate() {
         if (this.occurredAt == null) {
@@ -105,4 +124,16 @@ public class Violation {
     public void setOccurredAt(LocalDateTime occurredAt) { this.occurredAt = occurredAt; }
     public LocalDateTime getReviewedAt() { return reviewedAt; }
     public void setReviewedAt(LocalDateTime reviewedAt) { this.reviewedAt = reviewedAt; }
+    public LocalDateTime getHiddenAt() { return hiddenAt; }
+    public void setHiddenAt(LocalDateTime hiddenAt) { this.hiddenAt = hiddenAt; }
+    public LocalDateTime getReturnedAt() { return returnedAt; }
+    public void setReturnedAt(LocalDateTime returnedAt) { this.returnedAt = returnedAt; }
+    public Long getDurationSeconds() { return durationSeconds; }
+    public void setDurationSeconds(Long durationSeconds) { this.durationSeconds = durationSeconds; }
+    public Integer getIncidentNumber() { return incidentNumber; }
+    public void setIncidentNumber(Integer incidentNumber) { this.incidentNumber = incidentNumber; }
+    public String getEventSource() { return eventSource; }
+    public void setEventSource(String eventSource) { this.eventSource = eventSource; }
+    public String getMetadataJson() { return metadataJson; }
+    public void setMetadataJson(String metadataJson) { this.metadataJson = metadataJson; }
 }

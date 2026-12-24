@@ -43,10 +43,20 @@ public class AuthDto {
         @NotBlank @Size(min = 6) String newPassword
     ) {}
 
+    public record ActivateStudentAccountRequest(
+        @NotBlank @Email String email,
+        @NotBlank String studentCode,
+        @NotBlank @Size(min = 6) String newPassword
+    ) {}
+
+    public record ChangePasswordRequest(
+        @NotBlank String currentPassword,
+        @NotBlank @Size(min = 6) String newPassword
+    ) {}
+
     public record OfficerInviteRequest(
         @NotBlank String fullName,
         @NotBlank @Email String email,
-        @NotBlank String employeeId,
         @NotBlank String department
     ) {}
 
@@ -55,11 +65,12 @@ public class AuthDto {
         String email,
         String role,
         String fullName,
-        String employeeId,
         String department,
         Long studentId,
         Long adminId,
         Boolean emailVerified,
-        Boolean active
+        Boolean active,
+        String accessToken,
+        Boolean mustChangePassword
     ) {}
 }

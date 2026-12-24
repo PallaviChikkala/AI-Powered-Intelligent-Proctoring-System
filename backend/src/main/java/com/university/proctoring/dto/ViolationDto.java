@@ -83,6 +83,12 @@ public class ViolationDto {
         private String reviewerRemarks;
         private LocalDateTime occurredAt;
         private LocalDateTime reviewedAt;
+        private LocalDateTime hiddenAt;
+        private LocalDateTime returnedAt;
+        private Long durationSeconds;
+        private Integer incidentNumber;
+        private String eventSource;
+        private String metadataJson;
 
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
@@ -122,5 +128,17 @@ public class ViolationDto {
         public void setOccurredAt(LocalDateTime occurredAt) { this.occurredAt = occurredAt; }
         public LocalDateTime getReviewedAt() { return reviewedAt; }
         public void setReviewedAt(LocalDateTime reviewedAt) { this.reviewedAt = reviewedAt; }
+        public LocalDateTime getHiddenAt() { return hiddenAt; }
+        public void setHiddenAt(LocalDateTime hiddenAt) { this.hiddenAt = hiddenAt; }
+        public LocalDateTime getReturnedAt() { return returnedAt; }
+        public void setReturnedAt(LocalDateTime returnedAt) { this.returnedAt = returnedAt; }
+        public Long getDurationSeconds() { return durationSeconds; }
+        public void setDurationSeconds(Long durationSeconds) { this.durationSeconds = durationSeconds; }
+        public Integer getIncidentNumber() { return incidentNumber; }
+        public void setIncidentNumber(Integer incidentNumber) { this.incidentNumber = incidentNumber; }
+        public String getEventSource() { return eventSource; }
+        public void setEventSource(String eventSource) { this.eventSource = eventSource; }
+        public String getMetadataJson() { return metadataJson; }
+        public void setMetadataJson(String metadataJson) { this.metadataJson = metadataJson; }
     }
 }

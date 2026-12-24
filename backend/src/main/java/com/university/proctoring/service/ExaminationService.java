@@ -1,17 +1,21 @@
 package com.university.proctoring.service;
 
 import com.university.proctoring.dto.ExaminationDto;
+import com.university.proctoring.dto.QuestionDto;
 import com.university.proctoring.entity.*;
+import com.university.proctoring.entity.enums.BatchStatus;
 import com.university.proctoring.entity.enums.ExamStatus;
 import com.university.proctoring.entity.enums.NotificationCategory;
 import com.university.proctoring.entity.enums.RecipientType;
 import com.university.proctoring.exception.BadRequestException;
 import com.university.proctoring.exception.ConflictException;
+import com.university.proctoring.exception.ForbiddenException;
 import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,7 +27,11 @@ public class ExaminationService {
     private final ExamAssignmentRepository examAssignmentRepository;
     private final QuestionRepository questionRepository;
     private final StudentRepository studentRepository;
+    private final MasterSheetBatchRepository masterSheetBatchRepository;
+    private final MasterSheetRecordRepository masterSheetRecordRepository;
+    private final ExamAttemptRepository examAttemptRepository;
     private final NotificationService notificationService;
+    private final StudentService studentService;
 
     public ExaminationService(
             ExaminationRepository examinationRepository,
@@ -31,25 +39,69 @@ public class ExaminationService {
             ExamAssignmentRepository examAssignmentRepository,
             QuestionRepository questionRepository,
             StudentRepository studentRepository,
-            NotificationService notificationService
+            MasterSheetBatchRepository masterSheetBatchRepository,
+            MasterSheetRecordRepository masterSheetRecordRepository,
+            ExamAttemptRepository examAttemptRepository,
+            NotificationService notificationService,
+            StudentService studentService
     ) {
         this.examinationRepository = examinationRepository;
         this.examQuestionRepository = examQuestionRepository;
         this.examAssignmentRepository = examAssignmentRepository;
         this.questionRepository = questionRepository;
         this.studentRepository = studentRepository;
+        this.masterSheetBatchRepository = masterSheetBatchRepository;
+        this.masterSheetRecordRepository = masterSheetRecordRepository;
+        this.examAttemptRepository = examAttemptRepository;
         this.notificationService = notificationService;
+        this.studentService = studentService;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<ExaminationDto.Response> listAll() {
         return examinationRepository.findAllByOrderByStartTimeDesc()
-                .stream().map(this::toDto).toList();
+                .stream()
+                .map(this::reconcileStatusIfNeeded)
+                .map(this::toDto)
+                .toList();
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public ExaminationDto.Response getById(Long id) {
-        return toDto(findEntity(id));
+        return toDto(reconcileStatusIfNeeded(findEntity(id)));
+    }
+
+    @Transactional
+    public ExaminationDto.Response getByIdForStudent(Long id, Long studentId) {
+        Examination exam = reconcileStatusIfNeeded(findEntity(id));
+        ExaminationDto.Response dto = toDto(exam);
+        populateStudentAttemptStatus(dto, exam, studentId);
+        return dto;
+    }
+
+    @Transactional
+    public Examination reconcileStatusIfNeeded(Examination exam) {
+        if (exam == null || exam.getStatus() == ExamStatus.DRAFT) {
+            return exam;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        ExamStatus status = exam.getStatus();
+        if (status == ExamStatus.SCHEDULED || status == ExamStatus.PUBLISHED) {
+            if (exam.getEndTime() != null && !now.isBefore(exam.getEndTime())) {
+                exam.setStatus(ExamStatus.COMPLETED);
+                return examinationRepository.save(exam);
+            }
+            if (exam.getStartTime() != null && !now.isBefore(exam.getStartTime())) {
+                exam.setStatus(ExamStatus.ACTIVE);
+                return examinationRepository.save(exam);
+            }
+        } else if (status == ExamStatus.ACTIVE) {
+            if (exam.getEndTime() != null && !now.isBefore(exam.getEndTime())) {
+                exam.setStatus(ExamStatus.COMPLETED);
+                return examinationRepository.save(exam);
+            }
+        }
+        return exam;
     }
 
     public Examination findEntity(Long id) {
@@ -58,22 +110,140 @@ public class ExaminationService {
     }
 
     @Transactional(readOnly = true)
+    public boolean isStudentEligibleForExam(Examination exam, Student student) {
+        if (exam.getStatus() == ExamStatus.DRAFT) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(student.getActive())) {
+            return false;
+        }
+        if (!hasValidMasterSheetAuthorization(student)) {
+            return false;
+        }
+        long assignmentCount = examAssignmentRepository.countByExaminationId(exam.getId());
+        if (assignmentCount > 0) {
+            return examAssignmentRepository.findByExaminationIdAndStudentId(exam.getId(), student.getId())
+                    .map(a -> Boolean.TRUE.equals(a.getEligible()))
+                    .orElse(false);
+        }
+        return "ALL".equalsIgnoreCase(exam.getDepartmentScope())
+                || exam.getDepartmentScope().equalsIgnoreCase(student.getDepartment())
+                || exam.getDepartmentScope().equalsIgnoreCase(student.getBranch());
+    }
+
+    private boolean hasValidMasterSheetAuthorization(Student student) {
+        if (student == null || !Boolean.TRUE.equals(student.getActive())) {
+            return false;
+        }
+        return masterSheetBatchRepository.findFirstByStatusOrderByActivatedAtDescIdDesc(BatchStatus.ACTIVE)
+                .filter(activeBatch -> java.util.Objects.equals(student.getMasterSheetBatchId(), activeBatch.getId()))
+                .flatMap(activeBatch -> masterSheetRecordRepository.findValidRecordInBatchByEmailAndCode(
+                        activeBatch.getId(),
+                        student.getEmail(),
+                        student.getStudentCode()
+                ))
+                .isPresent();
+    }
+
+    @Transactional(readOnly = true)
+    public void assertStudentEligible(Long examinationId, Long studentId) {
+        Examination exam = findEntity(examinationId);
+        Student student = studentRepository.findById(studentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + studentId));
+        if (exam.getStatus() == ExamStatus.DRAFT) {
+            throw new ForbiddenException("This examination has not been published yet.");
+        }
+        if (!Boolean.TRUE.equals(student.getActive()) || !hasValidMasterSheetAuthorization(student)) {
+            throw new ForbiddenException("Access denied. Your student record is not authorized in the currently active Master Sheet.");
+        }
+        if (!isStudentEligibleForExam(exam, student)) {
+            throw new ForbiddenException("You are not eligible for this examination (" + exam.getExamCode() + ").");
+        }
+    }
+
+    @Transactional
     public List<ExaminationDto.Response> listForStudent(Long studentId) {
         Student student = studentRepository.findById(studentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + studentId));
-        List<Examination> all = examinationRepository.findAllByOrderByStartTimeDesc();
-        List<Long> assignedIds = examAssignmentRepository.findByStudentIdAndEligibleTrue(studentId)
-                .stream().map(a -> a.getExamination().getId()).toList();
-
-        return all.stream()
-                .filter(e -> e.getStatus() != ExamStatus.DRAFT)
-                .filter(e -> assignedIds.isEmpty()
-                        ? ("ALL".equalsIgnoreCase(e.getDepartmentScope())
-                           || e.getDepartmentScope().equalsIgnoreCase(student.getDepartment())
-                           || e.getDepartmentScope().equalsIgnoreCase(student.getBranch()))
-                        : (assignedIds.contains(e.getId()) || "ALL".equalsIgnoreCase(e.getDepartmentScope())))
-                .map(this::toDto)
+        if (!Boolean.TRUE.equals(student.getActive()) || !hasValidMasterSheetAuthorization(student)) {
+            return List.of();
+        }
+        return examinationRepository.findAllByOrderByStartTimeDesc().stream()
+                .map(this::reconcileStatusIfNeeded)
+                .filter(e -> isStudentEligibleForExam(e, student))
+                .map(e -> {
+                    ExaminationDto.Response dto = toDto(e);
+                    populateStudentAttemptStatus(dto, e, student.getId());
+                    return dto;
+                })
                 .toList();
+    }
+
+    private void populateStudentAttemptStatus(ExaminationDto.Response dto, Examination exam, Long studentId) {
+        var attemptOpt = examAttemptRepository.findTopByExaminationIdAndStudentIdOrderByAttemptNumberDesc(exam.getId(), studentId);
+        if (attemptOpt.isPresent()) {
+            ExamAttempt a = attemptOpt.get();
+            dto.setAttemptId(a.getId());
+            if (a.getStatus() == com.university.proctoring.entity.enums.AttemptStatus.IN_PROGRESS
+                    && a.getExpiresAt() != null && LocalDateTime.now().isAfter(a.getExpiresAt())) {
+                dto.setAttemptStatus("EXPIRED");
+            } else {
+                dto.setAttemptStatus(a.getStatus().name());
+            }
+            dto.setSubmittedAt(a.getSubmittedAt());
+            dto.setSubmissionReason(a.getSubmissionReason());
+        } else {
+            dto.setAttemptStatus("NOT_STARTED");
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public List<QuestionDto.Response> getQuestionsForExam(Long examId) {
+        findEntity(examId);
+        List<ExamQuestion> eqs = examQuestionRepository.findByExaminationIdWithQuestions(examId);
+        java.util.Map<Long, QuestionDto.Response> ordered = new java.util.LinkedHashMap<>();
+        for (ExamQuestion eq : eqs) {
+            Question q = eq.getQuestion();
+            if (ordered.containsKey(q.getId())) continue;
+            QuestionDto.Response dto = new QuestionDto.Response();
+            dto.setId(q.getId());
+            dto.setSubject(q.getSubject());
+            dto.setTopic(q.getTopic());
+            dto.setDifficulty(q.getDifficulty());
+            dto.setQuestionType(q.getQuestionType());
+            dto.setQuestionText(q.getQuestionText());
+            dto.setExplanation(q.getExplanation());
+            dto.setMarks(eq.getMarksOverride() != null ? eq.getMarksOverride() : q.getMarks());
+            dto.setSourceType(q.getSourceType());
+            dto.setApprovalStatus(q.getApprovalStatus());
+            dto.setCorrectBooleanAnswer(q.getCorrectBooleanAnswer());
+            dto.setExpectedAnswer(q.getExpectedAnswer());
+            dto.setMarkingRubric(q.getMarkingRubric());
+            dto.setKeywords(q.getKeywords());
+            dto.setCreatedByAdminId(q.getCreatedBy() != null ? q.getCreatedBy().getId() : null);
+            dto.setAiJobId(q.getAiJobId());
+            dto.setQuestionOrder(eq.getQuestionOrder());
+            dto.setImageUrl(QuestionService.buildPublicImageUrl(q));
+            dto.setImageOriginalName(q.getImageOriginalName());
+            dto.setAdditionalImageUrls(QuestionService.buildAdditionalImageUrls(q));
+            dto.setSourceQuestionNumber(q.getSourceQuestionNumber());
+            dto.setSourcePageNumbers(q.getSourcePageNumbers());
+            dto.setExtractionConfidence(q.getExtractionConfidence());
+            dto.setExtractionStatus(q.getExtractionStatus());
+            dto.setExtractionNotes(q.getExtractionNotes());
+            dto.setCreatedAt(q.getCreatedAt());
+            dto.setOptions(q.getOptions().stream().map(o -> {
+                QuestionDto.OptionItem oi = new QuestionDto.OptionItem();
+                oi.setId(o.getId());
+                oi.setOptionLabel(o.getOptionLabel());
+                oi.setOptionText(o.getOptionText());
+                oi.setIsCorrect(o.getIsCorrect());
+                oi.setSortOrder(o.getSortOrder());
+                return oi;
+            }).toList());
+            ordered.put(q.getId(), dto);
+        }
+        return new ArrayList<>(ordered.values());
     }
 
     @Transactional
@@ -81,58 +251,148 @@ public class ExaminationService {
         if (examinationRepository.existsByExamCode(req.getExamCode().trim())) {
             throw new ConflictException("Examination code already exists: " + req.getExamCode());
         }
-        validateTimeRange(req);
+        validateConfiguration(req);
         Examination exam = new Examination();
         applyRequest(exam, req);
+        if (exam.getEligibilityFilterJson() == null || exam.getEligibilityFilterJson().isBlank()) {
+            exam.setEligibilityFilterJson("{}");
+        }
         Examination saved = examinationRepository.save(exam);
         syncQuestions(saved, req.getQuestionIds());
-        syncAssignments(saved, req.getEligibleStudentIds());
+        // Always derive eligibility automatically from the latest active master sheet using the filter criteria.
+        List<Long> autoEligibleIds = studentService.filterEligibleEntitiesFromJson(saved.getEligibilityFilterJson())
+                .stream().map(Student::getId).toList();
+        syncAssignments(saved, autoEligibleIds);
         return toDto(saved);
     }
 
     @Transactional
     public ExaminationDto.Response update(Long id, ExaminationDto.CreateOrUpdateRequest req) {
         Examination exam = findEntity(id);
+        if (exam.getStatus() != ExamStatus.DRAFT) {
+            throw new BadRequestException(
+                    "Only DRAFT examinations can be edited. Published/scheduled/ongoing/completed examinations are locked."
+            );
+        }
         if (!exam.getExamCode().equalsIgnoreCase(req.getExamCode().trim())
                 && examinationRepository.existsByExamCode(req.getExamCode().trim())) {
             throw new ConflictException("Examination code already exists: " + req.getExamCode());
         }
-        validateTimeRange(req);
+        validateConfiguration(req);
+        String previousFilterJson = exam.getEligibilityFilterJson();
+        ExamStatus previousStatus = exam.getStatus();
         applyRequest(exam, req);
+        if (exam.getEligibilityFilterJson() == null || exam.getEligibilityFilterJson().isBlank()) {
+            exam.setEligibilityFilterJson(previousFilterJson != null && !previousFilterJson.isBlank() ? previousFilterJson : "{}");
+        }
+        // Preserve lifecycle state driven by the scheduler instead of allowing manual status overrides.
+        exam.setStatus(previousStatus);
         Examination saved = examinationRepository.save(exam);
+        if (previousStatus != ExamStatus.DRAFT) {
+            saved = reconcileStatusIfNeeded(saved);
+        }
         if (req.getQuestionIds() != null) {
             syncQuestions(saved, req.getQuestionIds());
         }
-        if (req.getEligibleStudentIds() != null) {
-            syncAssignments(saved, req.getEligibleStudentIds());
+        boolean isDraft = previousStatus == ExamStatus.DRAFT;
+        boolean filterChanged = !java.util.Objects.equals(previousFilterJson, saved.getEligibilityFilterJson());
+        // Automatically recompute assignments for drafts or when filter criteria are updated;
+        // preserve historical eligibility snapshots for already-published/completed exams when unchanged.
+        if (isDraft || filterChanged) {
+            List<Long> autoEligibleIds = studentService.filterEligibleEntitiesFromJson(saved.getEligibilityFilterJson())
+                    .stream().map(Student::getId).toList();
+            syncAssignments(saved, autoEligibleIds);
         }
         return toDto(saved);
     }
 
     @Transactional
-    public ExaminationDto.Response publish(Long id, boolean activateNow) {
+    public ExaminationDto.Response publish(Long id) {
         Examination exam = findEntity(id);
-        long qCount = examQuestionRepository.countByExaminationId(id);
-        if (qCount == 0) {
+        if (exam.getStatus() == ExamStatus.CLOSED || exam.getStatus() == ExamStatus.COMPLETED || exam.getStatus() == ExamStatus.EXPIRED) {
+            throw new BadRequestException("Cannot publish an already completed or closed examination.");
+        }
+        if (exam.getEndTime().isBefore(exam.getStartTime()) || exam.getEndTime().isEqual(exam.getStartTime())) {
+            throw new BadRequestException("Examination end time must be after start time.");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (!now.isBefore(exam.getEndTime())) {
+            throw new BadRequestException("Cannot publish an examination whose deadline has already passed. Please update the schedule.");
+        }
+        if (exam.getTotalMarks() == null || exam.getTotalMarks() <= 0) {
+            throw new BadRequestException("Total marks must be positive before publishing.");
+        }
+        if (exam.getPassingMarks() != null && exam.getPassingMarks() > exam.getTotalMarks()) {
+            throw new BadRequestException("Passing marks cannot exceed total marks.");
+        }
+        List<ExamQuestion> assignedQuestions = examQuestionRepository.findByExaminationIdWithQuestions(id);
+        if (assignedQuestions.isEmpty()) {
             throw new BadRequestException("Assign at least one question before publishing an examination.");
         }
-        exam.setStatus(activateNow ? ExamStatus.ACTIVE : ExamStatus.SCHEDULED);
+        long unapprovedCount = assignedQuestions.stream()
+                .filter(eq -> eq.getQuestion().getApprovalStatus() != com.university.proctoring.entity.enums.ApprovalStatus.APPROVED)
+                .count();
+        if (unapprovedCount > 0) {
+            throw new BadRequestException(
+                    unapprovedCount + " assigned question(s) are not yet approved. Approve all questions before publishing."
+            );
+        }
+        for (ExamQuestion eq : assignedQuestions) {
+            String validationErr = QuestionService.validateForApproval(eq.getQuestion());
+            if (validationErr != null) {
+                throw new BadRequestException(
+                        "Cannot publish examination because Question #" + eq.getQuestionOrder() + " is invalid: " + validationErr
+                );
+            }
+        }
+
+        // Re-evaluate eligibility strictly against the latest authoritative active master sheet batch at publish time.
+        List<Long> latestEligibleIds = studentService.filterEligibleEntitiesFromJson(exam.getEligibilityFilterJson())
+                .stream().map(Student::getId).toList();
+        syncAssignments(exam, latestEligibleIds);
+
+        List<ExamAssignment> assignments = examAssignmentRepository.findByExaminationId(id).stream()
+                .filter(a -> Boolean.TRUE.equals(a.getEligible()))
+                .toList();
+        if (assignments.isEmpty()) {
+            throw new BadRequestException("No students in the currently active Master Sheet match the eligibility filters.");
+        }
+
+        // Automatically transition strictly by database schedule timestamps vs server time.
+        boolean startedAlready = !now.isBefore(exam.getStartTime());
+        exam.setStatus(startedAlready ? ExamStatus.ACTIVE : ExamStatus.SCHEDULED);
         Examination saved = examinationRepository.save(exam);
-        notificationService.send(
-                RecipientType.ALL,
-                null,
-                "Examination Published: " + saved.getTitle(),
-                "Examination " + saved.getExamCode() + " is now " + saved.getStatus()
-                        + ". Duration: " + saved.getDurationMinutes() + " minutes.",
-                NotificationCategory.EXAM
-        );
+        for (ExamAssignment assignment : assignments) {
+            notificationService.send(
+                    RecipientType.STUDENT,
+                    assignment.getStudent(),
+                    (startedAlready ? "Examination Ongoing: " : "Examination Scheduled: ") + saved.getTitle(),
+                    "Examination " + saved.getExamCode()
+                            + (startedAlready ? " is now open until " + saved.getEndTime() : " is scheduled from " + saved.getStartTime() + " to " + saved.getEndTime())
+                            + ". Duration: " + saved.getDurationMinutes() + " minutes.",
+                    NotificationCategory.EXAM
+            );
+        }
         return toDto(saved);
+    }
+
+    @Transactional
+    public ExaminationDto.Response activate(Long id) {
+        Examination exam = findEntity(id);
+        if (exam.getStatus() != ExamStatus.PUBLISHED && exam.getStatus() != ExamStatus.SCHEDULED) {
+            throw new BadRequestException("Only PUBLISHED or SCHEDULED examinations can transition to ACTIVE.");
+        }
+        exam.setStatus(ExamStatus.ACTIVE);
+        return toDto(examinationRepository.save(exam));
     }
 
     @Transactional
     public ExaminationDto.Response close(Long id) {
         Examination exam = findEntity(id);
-        exam.setStatus(ExamStatus.CLOSED);
+        if (exam.getStatus() == ExamStatus.DRAFT) {
+            throw new BadRequestException("Draft examinations should be deleted rather than closed.");
+        }
+        exam.setStatus(LocalDateTime.now().isAfter(exam.getEndTime()) ? ExamStatus.EXPIRED : ExamStatus.COMPLETED);
         return toDto(examinationRepository.save(exam));
     }
 
@@ -147,15 +407,19 @@ public class ExaminationService {
         examinationRepository.delete(exam);
     }
 
-    private void validateTimeRange(ExaminationDto.CreateOrUpdateRequest req) {
+    private void validateConfiguration(ExaminationDto.CreateOrUpdateRequest req) {
         if (req.getEndTime().isBefore(req.getStartTime()) || req.getEndTime().isEqual(req.getStartTime())) {
             throw new BadRequestException("Examination end time must be after start time.");
+        }
+        if (req.getPassingMarks() != null && req.getTotalMarks() != null && req.getPassingMarks() > req.getTotalMarks()) {
+            throw new BadRequestException("Passing marks cannot exceed total marks.");
         }
     }
 
     private void applyRequest(Examination e, ExaminationDto.CreateOrUpdateRequest req) {
         e.setExamCode(req.getExamCode().trim());
         e.setTitle(req.getTitle().trim());
+        e.setSubject(req.getSubject() != null && !req.getSubject().isBlank() ? req.getSubject().trim() : null);
         e.setDescription(req.getDescription());
         e.setInstructions(req.getInstructions());
         e.setDepartmentScope(req.getDepartmentScope() != null && !req.getDepartmentScope().isBlank()
@@ -170,34 +434,98 @@ public class ExaminationService {
         e.setRequireCamera(Boolean.TRUE.equals(req.getRequireCamera()));
         e.setRequireMicrophone(Boolean.TRUE.equals(req.getRequireMicrophone()));
         e.setRequireScreenShare(Boolean.TRUE.equals(req.getRequireScreenShare()));
+        e.setTabSwitchPolicy(req.getTabSwitchPolicy() != null && !req.getTabSwitchPolicy().isBlank()
+                ? req.getTabSwitchPolicy().trim().toUpperCase() : "WARN");
+        e.setMaxTabSwitches(req.getMaxTabSwitches() != null ? req.getMaxTabSwitches() : 3);
+        e.setBlockOnScreenShareStop(req.getBlockOnScreenShareStop() != null ? req.getBlockOnScreenShareStop() : true);
+        e.setReleaseResultsAutomatically(Boolean.TRUE.equals(req.getReleaseResultsAutomatically()));
+        e.setRequireSafeExamBrowser(Boolean.TRUE.equals(req.getRequireSafeExamBrowser()));
+        e.setEligibilityFilterJson(req.getEligibilityFilterJson());
     }
 
     private void syncQuestions(Examination exam, List<Long> questionIds) {
         if (questionIds == null) return;
-        examQuestionRepository.deleteByExaminationId(exam.getId());
+        // Preserve requested order while deduplicating IDs so the same question is never inserted twice.
+        List<Long> orderedUniqueIds = new ArrayList<>(new java.util.LinkedHashSet<>(
+                questionIds.stream().filter(java.util.Objects::nonNull).toList()
+        ));
+        java.util.Set<Long> desiredIds = new java.util.LinkedHashSet<>(orderedUniqueIds);
+
+        List<ExamQuestion> existing = examQuestionRepository.findByExaminationIdWithQuestions(exam.getId());
+        java.util.Map<Long, ExamQuestion> existingByQId = new java.util.HashMap<>();
+        List<ExamQuestion> toRemove = new ArrayList<>();
+        for (ExamQuestion eq : existing) {
+            Long qId = eq.getQuestion().getId();
+            if (!desiredIds.contains(qId) || existingByQId.containsKey(qId)) {
+                toRemove.add(eq);
+            } else {
+                existingByQId.put(qId, eq);
+            }
+        }
+        if (!toRemove.isEmpty()) {
+            examQuestionRepository.deleteAll(toRemove);
+            examQuestionRepository.flush();
+        }
+
         int order = 1;
-        for (Long qId : questionIds) {
-            Question q = questionRepository.findById(qId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Question not found: " + qId));
-            ExamQuestion eq = new ExamQuestion();
-            eq.setExamination(exam);
-            eq.setQuestion(q);
-            eq.setQuestionOrder(order++);
-            examQuestionRepository.save(eq);
+        for (Long qId : orderedUniqueIds) {
+            ExamQuestion existingEq = existingByQId.get(qId);
+            if (existingEq != null) {
+                if (!java.util.Objects.equals(existingEq.getQuestionOrder(), order)) {
+                    existingEq.setQuestionOrder(order);
+                    examQuestionRepository.save(existingEq);
+                }
+            } else {
+                Question q = questionRepository.findById(qId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Question not found: " + qId));
+                ExamQuestion eq = new ExamQuestion();
+                eq.setExamination(exam);
+                eq.setQuestion(q);
+                eq.setQuestionOrder(order);
+                examQuestionRepository.save(eq);
+            }
+            order++;
         }
     }
 
     private void syncAssignments(Examination exam, List<Long> studentIds) {
         if (studentIds == null) return;
-        examAssignmentRepository.deleteByExaminationId(exam.getId());
-        for (Long sId : studentIds) {
-            Student s = studentRepository.findById(sId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + sId));
-            ExamAssignment ea = new ExamAssignment();
-            ea.setExamination(exam);
-            ea.setStudent(s);
-            ea.setEligible(true);
-            examAssignmentRepository.save(ea);
+        java.util.Set<Long> desiredIds = new java.util.LinkedHashSet<>(
+                studentIds.stream().filter(java.util.Objects::nonNull).toList()
+        );
+
+        List<ExamAssignment> existing = examAssignmentRepository.findByExaminationId(exam.getId());
+        java.util.Map<Long, ExamAssignment> existingBySId = new java.util.HashMap<>();
+        List<ExamAssignment> toRemove = new ArrayList<>();
+        for (ExamAssignment ea : existing) {
+            Long sId = ea.getStudent().getId();
+            if (!desiredIds.contains(sId) || existingBySId.containsKey(sId)) {
+                toRemove.add(ea);
+            } else {
+                existingBySId.put(sId, ea);
+            }
+        }
+        if (!toRemove.isEmpty()) {
+            examAssignmentRepository.deleteAll(toRemove);
+            examAssignmentRepository.flush();
+        }
+
+        for (Long sId : desiredIds) {
+            ExamAssignment existingEa = existingBySId.get(sId);
+            if (existingEa != null) {
+                if (!Boolean.TRUE.equals(existingEa.getEligible())) {
+                    existingEa.setEligible(true);
+                    examAssignmentRepository.save(existingEa);
+                }
+            } else {
+                Student s = studentRepository.findById(sId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + sId));
+                ExamAssignment ea = new ExamAssignment();
+                ea.setExamination(exam);
+                ea.setStudent(s);
+                ea.setEligible(true);
+                examAssignmentRepository.save(ea);
+            }
         }
     }
 
@@ -206,6 +534,7 @@ public class ExaminationService {
         dto.setId(e.getId());
         dto.setExamCode(e.getExamCode());
         dto.setTitle(e.getTitle());
+        dto.setSubject(e.getSubject());
         dto.setDescription(e.getDescription());
         dto.setInstructions(e.getInstructions());
         dto.setDepartmentScope(e.getDepartmentScope());
@@ -219,6 +548,12 @@ public class ExaminationService {
         dto.setRequireCamera(e.getRequireCamera());
         dto.setRequireMicrophone(e.getRequireMicrophone());
         dto.setRequireScreenShare(e.getRequireScreenShare());
+        dto.setTabSwitchPolicy(e.getTabSwitchPolicy());
+        dto.setMaxTabSwitches(e.getMaxTabSwitches());
+        dto.setBlockOnScreenShareStop(e.getBlockOnScreenShareStop());
+        dto.setReleaseResultsAutomatically(e.getReleaseResultsAutomatically());
+        dto.setRequireSafeExamBrowser(e.getRequireSafeExamBrowser());
+        dto.setEligibilityFilterJson(e.getEligibilityFilterJson());
 
         List<ExamQuestion> eqs = examQuestionRepository.findByExaminationIdWithQuestions(e.getId());
         List<Long> qIds = new ArrayList<>();
@@ -237,6 +572,7 @@ public class ExaminationService {
         }
         dto.setEligibleStudentIds(sIds);
         dto.setEligibleStudentCount(sIds.size());
+        dto.setServerNow(LocalDateTime.now());
         return dto;
     }
 }
