@@ -4,13 +4,14 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
-  CreditCard,
   Info,
+  KeyRound,
+  Lock,
+  Mail,
   Mic,
   Monitor,
   RefreshCw,
-  ShieldCheck,
-  Upload
+  ShieldCheck
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
@@ -32,25 +33,34 @@ export default function ExamReadinessPage() {
     cameraActive,
     micActive,
     screenActive,
+    screenShareSessionToken,
+    updateScreenShareSession,
     setCameraStream,
     setMicStream,
     setScreenStream,
-    setScreenActive
+    setScreenActive,
+    stopAllStreams
   } = useProctoringStreams();
 
   const [exam, setExam] = useState(null);
-  const [idVerification, setIdVerification] = useState(null);
+  const [preExamStatus, setPreExamStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
 
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState('');
-  const [uploadingId, setUploadingId] = useState(false);
-  const [idMessage, setIdMessage] = useState('');
+  // Email OTP state
+  const [otpInput, setOtpInput] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpMessage, setOtpMessage] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   const [cameraError, setCameraError] = useState('');
+  const [savingCamera, setSavingCamera] = useState(false);
   const [micError, setMicError] = useState('');
+  const [savingMic, setSavingMic] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [screenError, setScreenError] = useState('');
 
@@ -62,12 +72,14 @@ export default function ExamReadinessPage() {
     if (!selectedStudentId) return;
     setLoading(true);
     try {
-      const [examRes, idRes] = await Promise.all([
+      const [examRes, preRes] = await Promise.all([
         api.get(`/examinations/${examId}`),
-        api.get(`/id-verification/student/${selectedStudentId}/latest`)
+        api.get('/proctoring/pre-exam/status', {
+          params: { examinationId: examId, studentId: selectedStudentId }
+        })
       ]);
       setExam(examRes.data?.data);
-      setIdVerification(idRes.data?.data);
+      setPreExamStatus(preRes.data?.data || null);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -77,7 +89,18 @@ export default function ExamReadinessPage() {
 
   useEffect(() => {
     loadReadinessData();
+    return () => {
+      if (audioLoopRef.current) cancelAnimationFrame(audioLoopRef.current);
+    };
   }, [examId, selectedStudentId]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [resendCooldown]);
 
   useEffect(() => {
     if (cameraVideoRef.current && cameraStreamRef.current) {
@@ -86,60 +109,58 @@ export default function ExamReadinessPage() {
     if (screenVideoRef.current && screenStreamRef.current) {
       screenVideoRef.current.srcObject = screenStreamRef.current;
     }
-    return () => {
-      if (audioLoopRef.current) cancelAnimationFrame(audioLoopRef.current);
-    };
   }, [cameraActive, screenActive]);
 
-  const handleFileSelect = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setSelectedFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
-    setIdMessage('');
+  const handleSendOtp = async () => {
+    if (otpSending || resendCooldown > 0) return;
+    setOtpSending(true);
+    setOtpError('');
+    setOtpMessage('');
+    try {
+      const res = await api.post('/proctoring/pre-exam/otp/send', null, {
+        params: { examinationId: examId }
+      });
+      const data = res.data?.data;
+      setOtpSent(true);
+      setResendCooldown(data?.cooldownSeconds ?? 60);
+      setOtpMessage(
+        data?.message || `An OTP has been sent to ${data?.maskedEmail || preExamStatus?.maskedEmail || 'your registered email'}.`
+      );
+    } catch (err) {
+      setOtpError(err.message || 'Unable to send verification OTP.');
+    } finally {
+      setOtpSending(false);
+    }
   };
 
-  const captureIdFromCamera = () => {
-    if (!cameraVideoRef.current || !cameraActive) {
-      setCameraError('Start camera verification first to capture your college ID photo.');
+  const handleVerifyOtp = async (e) => {
+    e.preventDefault();
+    if (otpVerifying) return;
+    const clean = otpInput.trim();
+    if (!/^\d{6}$/.test(clean)) {
+      setOtpError('Enter the 6-digit numeric OTP sent to your registered email.');
       return;
     }
-    const video = cameraVideoRef.current;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const capturedFile = new File([blob], 'captured-college-id.png', { type: 'image/png' });
-      setSelectedFile(capturedFile);
-      setPreviewUrl(URL.createObjectURL(capturedFile));
-      setIdMessage('Captured image from webcam. Review preview and click Submit ID.');
-    }, 'image/png');
-  };
-
-  const submitIdVerification = async () => {
-    if (!selectedFile) return;
-    setUploadingId(true);
-    setIdMessage('');
-    setError('');
+    setOtpVerifying(true);
+    setOtpError('');
+    setOtpMessage('');
     try {
-      const formData = new FormData();
-      formData.append('file', selectedFile);
-      formData.append('captureMethod', selectedFile.name.includes('captured') ? 'CAMERA' : 'UPLOAD');
-      const res = await api.post(`/id-verification/student/${selectedStudentId}`, formData);
-      setIdVerification(res.data?.data);
-      setSelectedFile(null);
-      setIdMessage('College ID card submitted successfully. Status: ' + res.data?.data?.status);
+      const res = await api.post('/proctoring/pre-exam/otp/verify', null, {
+        params: { examinationId: examId, otp: clean }
+      });
+      setPreExamStatus(res.data?.data || preExamStatus);
+      setOtpInput('');
+      setOtpMessage('Email OTP verified successfully. Step 2 (Camera Test) is now unlocked.');
     } catch (err) {
-      setError(err.message);
+      setOtpError(err.message || 'OTP verification failed.');
     } finally {
-      setUploadingId(false);
+      setOtpVerifying(false);
     }
   };
 
   const verifyCamera = async () => {
     setCameraError('');
+    setSavingCamera(true);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('Browser MediaDevices API is unavailable. Use HTTPS or localhost.');
@@ -149,14 +170,21 @@ export default function ExamReadinessPage() {
       if (cameraVideoRef.current) {
         cameraVideoRef.current.srcObject = stream;
       }
+      const statusRes = await api.post('/proctoring/pre-exam/camera-check', null, {
+        params: { examinationId: examId, passed: true }
+      });
+      setPreExamStatus(statusRes.data?.data || preExamStatus);
     } catch (err) {
       setCameraStream(null);
       setCameraError(err.message || 'Camera permission was denied or no camera device was found.');
+    } finally {
+      setSavingCamera(false);
     }
   };
 
   const verifyMicrophone = async () => {
     setMicError('');
+    setSavingMic(true);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('Browser MediaDevices API is unavailable.');
@@ -181,9 +209,16 @@ export default function ExamReadinessPage() {
         };
         tick();
       }
+
+      const statusRes = await api.post('/proctoring/pre-exam/mic-check', null, {
+        params: { examinationId: examId, passed: true }
+      });
+      setPreExamStatus(statusRes.data?.data || preExamStatus);
     } catch (err) {
       setMicStream(null);
       setMicError(err.message || 'Microphone permission denied or no audio input detected.');
+    } finally {
+      setSavingMic(false);
     }
   };
 
@@ -192,7 +227,7 @@ export default function ExamReadinessPage() {
     try {
       if (!navigator.mediaDevices?.getDisplayMedia) {
         throw new Error(
-          'Screen Capture API (getDisplayMedia) is not supported on this mobile browser or OS. Use a supported desktop browser (Chrome, Edge, Firefox) for exams requiring entire-screen capture.'
+          'Screen Capture API (getDisplayMedia) is not supported on this browser. Use a supported desktop browser (Chrome, Edge, Firefox) for mandatory entire-screen sharing.'
         );
       }
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -200,9 +235,25 @@ export default function ExamReadinessPage() {
         audio: false
       });
       const track = stream.getVideoTracks()[0];
+      const settings = track?.getSettings?.() || {};
+      const ssRes = await api.post('/proctoring/screen-share/start', {
+        examinationId: Number(examId),
+        displaySurface: settings.displaySurface || 'monitor'
+      });
+      const ssData = ssRes.data?.data;
+      if (ssData?.sessionToken) {
+        updateScreenShareSession(ssData.sessionToken, ssData.status || 'ACTIVE');
+      }
       if (track) {
         track.onended = () => {
           setScreenActive(false);
+          updateScreenShareSession(ssData?.sessionToken, 'INTERRUPTED');
+          if (ssData?.sessionToken) {
+            api.post(`/proctoring/screen-share/${ssData.sessionToken}/interrupt`, {
+              reason: 'Screen sharing stopped before examination started.',
+              eventSource: 'READINESS_TRACK_ENDED'
+            }).catch(() => {});
+          }
           setScreenError('Screen sharing was stopped. Re-share your entire screen before entering.');
         };
       }
@@ -210,6 +261,7 @@ export default function ExamReadinessPage() {
       if (screenVideoRef.current) {
         screenVideoRef.current.srcObject = stream;
       }
+      await loadReadinessData();
     } catch (err) {
       setScreenStream(null);
       setScreenError(err.message || 'Screen-sharing permission was cancelled or denied.');
@@ -223,10 +275,11 @@ export default function ExamReadinessPage() {
       const res = await api.post('/exam-attempts/start', {
         examinationId: Number(examId),
         studentId: selectedStudentId,
-        idVerified: idVerification?.status === 'VERIFIED',
+        idVerified: Boolean(preExamStatus?.otpVerified),
         cameraActive,
         microphoneActive: micActive,
         screenShareActive: screenActive,
+        screenShareSessionToken,
         clientBrowserInfo: navigator.userAgent.slice(0, 240)
       });
       const session = res.data?.data;
@@ -239,36 +292,114 @@ export default function ExamReadinessPage() {
   };
 
   if (loading) {
-    return <div className="enterprise-card p-6 text-sm text-ink-muted">Loading examination readiness checks...</div>;
+    return <div className="enterprise-card p-6 text-sm text-ink-muted">Loading mandatory pre-exam verification...</div>;
   }
   if (!exam || !activeStudent) {
     return <div className="enterprise-card p-5 text-danger text-sm">{error || 'Examination or student record unavailable.'}</div>;
   }
 
+  // Never show readiness/media verification for already-submitted or expired exams
+  if (exam.attemptStatus === 'SUBMITTED' || exam.attemptStatus === 'AUTO_SUBMITTED' || exam.attemptStatus === 'EXPIRED') {
+    stopAllStreams();
+    return (
+      <div className="enterprise-card p-8 max-w-lg mx-auto text-center space-y-4">
+        <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
+        <h2 className="text-lg font-semibold text-ink">
+          {exam.attemptStatus === 'EXPIRED' ? 'Examination Expired' : 'Exam Submitted Successfully'}
+        </h2>
+        <p className="text-xs text-ink-muted">
+          Status: <strong>{exam.attemptStatus.replace(/_/g, ' ')}</strong>
+          {exam.submittedAt ? ` • Submitted at: ${new Date(exam.submittedAt).toLocaleString()}` : ''}
+          {exam.submissionReason ? ` • Reason: ${exam.submissionReason}` : ''}
+        </p>
+        <p className="text-xs text-ink-muted">
+          All proctoring and media monitoring for this examination have stopped.
+        </p>
+        <div className="flex justify-center gap-3">
+          <button type="button" onClick={() => navigate('/student/results')} className="btn-primary text-xs">
+            View Results
+          </button>
+          <button type="button" onClick={() => navigate('/student/exams')} className="btn-secondary text-xs">
+            Back to Examinations
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const infoOk = Boolean(activeStudent?.active);
-  const idOk = !exam.requireIdVerification || idVerification?.status === 'VERIFIED';
-  const camOk = !exam.requireCamera || cameraActive;
-  const micOk = !exam.requireMicrophone || micActive;
+  const otpOk = !exam.requireIdVerification || Boolean(preExamStatus?.otpVerified);
+  const camVerifiedPersisted = !exam.requireCamera || Boolean(preExamStatus?.cameraVerified);
+  const camOk = !exam.requireCamera || (cameraActive && camVerifiedPersisted);
+  const micVerifiedPersisted = !exam.requireMicrophone || Boolean(preExamStatus?.micVerified);
+  const micOk = !exam.requireMicrophone || (micActive && micVerifiedPersisted);
   const screenOk = !exam.requireScreenShare || screenActive;
-  const allReady = infoOk && idOk && camOk && micOk && screenOk;
+
+  // Strict sequential unlocking
+  const camUnlocked = infoOk && otpOk;
+  const micUnlocked = camUnlocked && camOk;
+  const screenUnlocked = micUnlocked && micOk;
+  const allReady = screenUnlocked && screenOk;
+
+  const steps = [
+    { num: 1, title: 'Email OTP', done: otpOk, unlocked: true },
+    { num: 2, title: 'Camera Test', done: camOk, unlocked: camUnlocked },
+    { num: 3, title: 'Microphone Test', done: micOk, unlocked: micUnlocked },
+    { num: 4, title: 'Screen Sharing', done: screenOk, unlocked: screenUnlocked },
+    { num: 5, title: 'Start Exam', done: allReady, unlocked: allReady }
+  ];
+
+  const maskedEmail = preExamStatus?.maskedEmail || 'your registered email';
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Mandatory Examination Readiness"
+        eyebrow="Enforced Pre-Exam Sequence"
         title={exam.title}
         description={`Exam Code: ${exam.examCode} • Duration: ${exam.durationMinutes} minutes • Total Marks: ${exam.totalMarks}`}
         actions={<StatusBadge status={exam.status} />}
       />
 
+      {/* Sequential Progress Bar */}
+      <div className="enterprise-card p-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {steps.map((st) => (
+            <div
+              key={st.num}
+              className={`rounded-lg border px-3 py-2.5 text-xs flex items-center gap-2 transition ${
+                st.done
+                  ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                  : st.unlocked
+                  ? 'border-accent bg-surface-alt text-ink'
+                  : 'border-border bg-surface text-ink-muted opacity-65'
+              }`}
+            >
+              {st.done ? (
+                <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+              ) : st.unlocked ? (
+                <span className="w-5 h-5 rounded-full bg-accent text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {st.num}
+                </span>
+              ) : (
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="font-semibold truncate">{st.title}</span>
+            </div>
+          ))}
+        </div>
+        <p className="text-[11px] text-ink-muted mt-2.5">
+          The examination timer does <strong>not</strong> start during verification. Complete each step in order to unlock the exam.
+        </p>
+      </div>
+
       <TiltCard3D className="glass-3d p-4 flex items-center justify-between gap-4 text-xs text-ink-muted" maxTilt={2.5}>
         <div className="flex items-start gap-2.5">
           <Info className="w-4 h-4 text-accent shrink-0 mt-0.5" />
           <div>
-            <p className="font-semibold text-ink">Proctoring Disclosure &amp; Browser Compatibility Notice</p>
+            <p className="font-semibold text-ink">Registered Candidate Identity &amp; Proctoring Notice</p>
             <p className="mt-0.5 leading-relaxed">
-              With your explicit permission, your webcam, microphone, and screen stream are monitored during this examination.
-              Desktop browsers (Chrome, Edge, Firefox) support full camera, microphone, and entire-screen sharing. Mobile browsers support camera and microphone permissions, while OS-level screen sharing varies by mobile browser and OS.
+              Candidate: <strong>{activeStudent.fullName}</strong> (<span className="font-mono">{activeStudent.studentCode}</span>) &bull; {activeStudent.department}.
+              With your explicit permission, your webcam, microphone, and screen stream are continuously monitored throughout the exam.
             </p>
           </div>
         </div>
@@ -279,6 +410,24 @@ export default function ExamReadinessPage() {
         </div>
       </TiltCard3D>
 
+      {exam.requireSafeExamBrowser && (
+        <div className="enterprise-card p-4 border-accent bg-surface-alt flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <p className="font-semibold text-ink">Safe Exam Browser (SEB) Required</p>
+            <p className="text-ink-muted mt-0.5">
+              This examination requires the official Safe Exam Browser client with the exam-specific configuration file.
+            </p>
+          </div>
+          <a
+            href={`/api/seb/config/${exam.id}`}
+            download={`exam-${exam.examCode}.seb`}
+            className="btn-secondary text-xs shrink-0"
+          >
+            Download .seb Configuration
+          </a>
+        </div>
+      )}
+
       {error && (
         <div className="enterprise-card p-3.5 border-danger text-danger text-xs flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -288,95 +437,101 @@ export default function ExamReadinessPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-5">
-          {/* Step 1 */}
-          <div className="enterprise-card p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-semibold text-ink">1. College Student Information Verification</h3>
-              <StatusBadge status={infoOk ? 'VERIFIED' : 'REJECTED'} />
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div><span className="text-ink-muted block">Student ID</span><strong className="font-mono text-ink">{activeStudent.studentCode}</strong></div>
-              <div><span className="text-ink-muted block">Full Name</span><strong className="text-ink">{activeStudent.fullName}</strong></div>
-              <div><span className="text-ink-muted block">Department</span><strong className="text-ink">{activeStudent.department}</strong></div>
-              <div><span className="text-ink-muted block">Academic Year</span><strong className="text-ink">Year {activeStudent.yearOfStudy}</strong></div>
-            </div>
-          </div>
-
-          {/* Step 2 */}
+          {/* Step 1: Email OTP Verification */}
           <div className="enterprise-card p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-ink-muted" />
-                <h3 className="text-sm font-semibold text-ink">2. Student ID Card Verification</h3>
+                <Mail className="w-4 h-4 text-ink-muted" />
+                <h3 className="text-sm font-semibold text-ink">1. Email OTP Identity Verification</h3>
               </div>
               <div className="flex items-center gap-2">
-                <StatusBadge status={idVerification?.status || 'NOT_SUBMITTED'} />
+                <StatusBadge status={otpOk ? 'VERIFIED' : 'PENDING'} label={otpOk ? 'VERIFIED' : 'REQUIRED'} />
                 <button type="button" onClick={loadReadinessData} className="btn-secondary py-1 px-2.5 text-xs min-h-[30px]">
                   <RefreshCw className="w-3.5 h-3.5" /> Refresh
                 </button>
               </div>
             </div>
 
-            {idVerification?.status === 'REJECTED' && (
-              <p className="text-xs text-danger">
-                Rejected: {idVerification.reviewerRemarks || 'Please upload a clearer photo of your official college ID card.'}
-              </p>
-            )}
-            {idVerification?.status === 'PENDING' && (
-              <p className="text-xs text-warning">
-                Your ID card is submitted and awaiting Placement Officer / AI verification approval before entering the exam.
-              </p>
-            )}
+            {otpOk ? (
+              <div className="p-3 rounded-lg border border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Identity verified via one-time passcode sent to <strong>{maskedEmail}</strong>.
+                  {preExamStatus?.otpVerifiedAt ? ` (${new Date(preExamStatus.otpVerifiedAt).toLocaleTimeString()})` : ''}
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <p className="text-ink-muted leading-relaxed">
+                  A 6-digit one-time verification code will be sent exclusively to your Master Sheet email address:{' '}
+                  <strong className="font-mono text-ink">{maskedEmail}</strong>. The code expires in <strong>5 minutes</strong>.
+                </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-              <div className="space-y-3">
-                <label className="block text-xs font-medium text-ink-muted">
-                  Upload or Replace College ID Image (PNG/JPG)
-                </label>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleFileSelect}
-                  className="enterprise-input text-xs"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={captureIdFromCamera} className="btn-secondary text-xs">
-                    <Camera className="w-3.5 h-3.5" /> Capture via Camera
-                  </button>
+                {preExamStatus && preExamStatus.smtpConfigured === false && (
+                  <div className="p-3 rounded-lg border border-amber-400 bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200">
+                    SMTP email credentials (<code>SMTP_USERNAME</code> / <code>SMTP_PASSWORD</code>) are not configured on the backend server yet.
+                    Ask your administrator to configure SMTP before sending examination OTP emails.
+                  </div>
+                )}
+
+                {otpError && <p className="text-danger font-medium">{otpError}</p>}
+                {otpMessage && <p className="text-accent font-medium">{otpMessage}</p>}
+
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={!selectedFile || uploadingId}
-                    onClick={submitIdVerification}
-                    className="btn-primary text-xs"
+                    disabled={otpSending || resendCooldown > 0}
+                    onClick={handleSendOtp}
+                    className="btn-secondary text-xs"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    {uploadingId ? 'Uploading...' : idVerification ? 'Replace & Submit' : 'Submit ID'}
+                    <Mail className="w-3.5 h-3.5" />
+                    {otpSending
+                      ? 'Sending OTP...'
+                      : resendCooldown > 0
+                      ? `Resend OTP (${resendCooldown}s)`
+                      : otpSent
+                      ? 'Resend OTP'
+                      : 'Send Verification OTP'}
                   </button>
                 </div>
-                {idMessage && <p className="text-xs text-accent font-medium">{idMessage}</p>}
-              </div>
 
-              <div className="border border-border rounded bg-surface-alt p-2 flex items-center justify-center min-h-[140px]">
-                {previewUrl ? (
-                  <img src={previewUrl} alt="Selected ID preview" className="max-h-36 object-contain rounded" />
-                ) : idVerification?.idCardImageUrl ? (
-                  <img src={idVerification.idCardImageUrl} alt="Submitted ID card" className="max-h-36 object-contain rounded" />
-                ) : (
-                  <span className="text-xs text-ink-muted">No college ID image uploaded</span>
-                )}
+                <form onSubmit={handleVerifyOtp} className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                  <div className="relative flex-1 max-w-xs">
+                    <KeyRound className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      value={otpInput}
+                      onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Enter 6-digit OTP"
+                      className="enterprise-input pl-9 font-mono tracking-widest text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={otpVerifying || otpInput.length !== 6}
+                    className="btn-primary text-xs"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    {otpVerifying ? 'Verifying...' : 'Verify OTP'}
+                  </button>
+                </form>
               </div>
-            </div>
+            )}
           </div>
 
-          {/* Step 3 */}
-          <div className="enterprise-card p-5 space-y-3">
+          {/* Step 2: Camera Test */}
+          <div className={`enterprise-card p-5 space-y-3 ${!camUnlocked ? 'opacity-60 pointer-events-none' : ''}`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Camera className="w-4 h-4 text-ink-muted" />
-                <h3 className="text-sm font-semibold text-ink">3. Camera Verification</h3>
+                {camUnlocked ? <Camera className="w-4 h-4 text-ink-muted" /> : <Lock className="w-4 h-4 text-ink-muted" />}
+                <h3 className="text-sm font-semibold text-ink">2. Mandatory Camera Test</h3>
               </div>
-              <StatusBadge status={cameraActive ? 'ACTIVE' : 'PENDING'} label={cameraActive ? 'ACTIVE' : 'NOT VERIFIED'} />
+              <StatusBadge status={camOk ? 'ACTIVE' : 'PENDING'} label={camOk ? 'PASSED' : camUnlocked ? 'REQUIRED' : 'LOCKED'} />
             </div>
+            {!camUnlocked && <p className="text-xs text-ink-muted">Complete Step 1 (Email OTP Verification) to unlock the camera test.</p>}
             {cameraError && <p className="text-xs text-danger">{cameraError}</p>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
               <div className="bg-slate-950 rounded overflow-hidden aspect-video flex items-center justify-center border border-border">
@@ -390,50 +545,52 @@ export default function ExamReadinessPage() {
                 {!cameraActive && <span className="text-xs text-slate-400">Camera preview inactive</span>}
               </div>
               <div className="space-y-2.5 text-xs text-ink-muted">
-                <p>Ensure your face is centered and well-lit. Camera verification is mandatory before examination entry.</p>
-                <button type="button" onClick={verifyCamera} className="btn-primary text-xs">
+                <p>Ensure your face is centered, clearly visible, and well-lit. AI monitoring starts only after the exam officially begins.</p>
+                <button type="button" onClick={verifyCamera} disabled={!camUnlocked || savingCamera} className="btn-primary text-xs">
                   <Camera className="w-3.5 h-3.5" />
-                  {cameraActive ? 'Re-verify Camera' : 'Enable & Verify Camera'}
+                  {savingCamera ? 'Checking...' : camOk ? 'Re-verify Camera' : 'Enable & Complete Camera Test'}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Step 4 */}
-          <div className="enterprise-card p-5 space-y-3">
+          {/* Step 3: Microphone Test */}
+          <div className={`enterprise-card p-5 space-y-3 ${!micUnlocked ? 'opacity-60 pointer-events-none' : ''}`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Mic className="w-4 h-4 text-ink-muted" />
-                <h3 className="text-sm font-semibold text-ink">4. Microphone Verification</h3>
+                {micUnlocked ? <Mic className="w-4 h-4 text-ink-muted" /> : <Lock className="w-4 h-4 text-ink-muted" />}
+                <h3 className="text-sm font-semibold text-ink">3. Mandatory Microphone Test</h3>
               </div>
-              <StatusBadge status={micActive ? 'ACTIVE' : 'PENDING'} label={micActive ? 'ACTIVE' : 'NOT VERIFIED'} />
+              <StatusBadge status={micOk ? 'ACTIVE' : 'PENDING'} label={micOk ? 'PASSED' : micUnlocked ? 'REQUIRED' : 'LOCKED'} />
             </div>
+            {!micUnlocked && <p className="text-xs text-ink-muted">Complete Step 2 (Camera Test) to unlock the microphone test.</p>}
             {micError && <p className="text-xs text-danger">{micError}</p>}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex-1 space-y-2">
                 <p className="text-xs text-ink-muted">
-                  Speak normally to test microphone input level. The microphone remains active during proctored sessions.
+                  Speak normally to verify microphone audio input level before proceeding to screen sharing.
                 </p>
                 <div className="w-full h-2.5 bg-surface-alt rounded overflow-hidden border border-border">
                   <div className="h-full bg-accent transition-all duration-75" style={{ width: `${micLevel}%` }} />
                 </div>
               </div>
-              <button type="button" onClick={verifyMicrophone} className="btn-primary text-xs shrink-0">
+              <button type="button" onClick={verifyMicrophone} disabled={!micUnlocked || savingMic} className="btn-primary text-xs shrink-0">
                 <Mic className="w-3.5 h-3.5" />
-                {micActive ? 'Retry Mic Test' : 'Enable & Test Microphone'}
+                {savingMic ? 'Checking...' : micOk ? 'Re-test Microphone' : 'Enable & Complete Mic Test'}
               </button>
             </div>
           </div>
 
-          {/* Step 5 */}
-          <div className="enterprise-card p-5 space-y-3">
+          {/* Step 4: Screen Share */}
+          <div className={`enterprise-card p-5 space-y-3 ${!screenUnlocked ? 'opacity-60 pointer-events-none' : ''}`}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Monitor className="w-4 h-4 text-ink-muted" />
-                <h3 className="text-sm font-semibold text-ink">5. Entire Screen-Sharing Verification</h3>
+                {screenUnlocked ? <Monitor className="w-4 h-4 text-ink-muted" /> : <Lock className="w-4 h-4 text-ink-muted" />}
+                <h3 className="text-sm font-semibold text-ink">4. Mandatory Continuous Screen Sharing</h3>
               </div>
-              <StatusBadge status={screenActive ? 'ACTIVE' : 'PENDING'} label={screenActive ? 'ACTIVE' : 'NOT SHARED'} />
+              <StatusBadge status={screenOk ? 'ACTIVE' : 'PENDING'} label={screenOk ? 'ACTIVE' : screenUnlocked ? 'REQUIRED' : 'LOCKED'} />
             </div>
+            {!screenUnlocked && <p className="text-xs text-ink-muted">Complete Step 3 (Microphone Test) to unlock screen sharing.</p>}
             {screenError && <p className="text-xs text-danger">{screenError}</p>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
               <div className="bg-slate-950 rounded overflow-hidden aspect-video flex items-center justify-center border border-border">
@@ -447,8 +604,8 @@ export default function ExamReadinessPage() {
                 {!screenActive && <span className="text-xs text-slate-400">Screen preview inactive</span>}
               </div>
               <div className="space-y-2.5 text-xs text-ink-muted">
-                <p>Select <strong>Entire Screen</strong> when prompted by your browser. Stopping screen share during the exam generates an automatic alert.</p>
-                <button type="button" onClick={verifyScreenShare} className="btn-primary text-xs">
+                <p>Select <strong>Entire Screen</strong> when prompted. Screen sharing must remain active throughout the entire examination.</p>
+                <button type="button" onClick={verifyScreenShare} disabled={!screenUnlocked} className="btn-primary text-xs">
                   <Monitor className="w-3.5 h-3.5" />
                   {screenActive ? 'Re-share Entire Screen' : 'Share Entire Screen'}
                 </button>
@@ -457,19 +614,18 @@ export default function ExamReadinessPage() {
           </div>
         </div>
 
-        {/* Sticky 3D Readiness Summary */}
+        {/* Sticky Readiness Summary */}
         <div>
           <TiltCard3D className="glass-3d p-5 sticky top-20 space-y-4" maxTilt={3.5}>
             <h3 className="text-sm font-semibold text-ink border-b border-border pb-3">
-              Readiness Checklist Summary
+              Pre-Exam Verification Checklist
             </h3>
             <ul className="space-y-3 text-xs">
               {[
-                { label: 'College Information', ok: infoOk, value: infoOk ? 'Verified' : 'Inactive' },
-                { label: 'Student ID', ok: idOk, value: idVerification?.status || 'Not Submitted' },
-                { label: 'Camera', ok: camOk, value: cameraActive ? 'Active' : 'Inactive' },
-                { label: 'Microphone', ok: micOk, value: micActive ? 'Active' : 'Inactive' },
-                { label: 'Screen Sharing', ok: screenOk, value: screenActive ? 'Active' : 'Inactive' }
+                { label: '1. Email OTP', ok: otpOk, value: otpOk ? 'VERIFIED' : 'REQUIRED' },
+                { label: '2. Camera Test', ok: camOk, value: camOk ? 'PASSED' : camVerifiedPersisted ? 'RECONNECT' : 'REQUIRED' },
+                { label: '3. Microphone Test', ok: micOk, value: micOk ? 'PASSED' : micVerifiedPersisted ? 'RECONNECT' : 'REQUIRED' },
+                { label: '4. Screen Sharing', ok: screenOk, value: screenActive ? 'ACTIVE' : 'REQUIRED' }
               ].map((row) => (
                 <li key={row.label} className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-ink font-medium">
@@ -495,11 +651,11 @@ export default function ExamReadinessPage() {
                 className="btn-primary w-full py-2.5"
               >
                 <ShieldCheck className="w-4 h-4" />
-                {starting ? 'Initializing Session...' : 'Start Examination'}
+                {starting ? 'Starting Server Timer...' : 'Start Examination'}
               </button>
               {!allReady && (
                 <p className="text-[11px] text-ink-muted mt-2 text-center">
-                  All mandatory checks must succeed to unlock the examination.
+                  All mandatory checks must succeed in sequence before the exam timer begins.
                 </p>
               )}
             </div>

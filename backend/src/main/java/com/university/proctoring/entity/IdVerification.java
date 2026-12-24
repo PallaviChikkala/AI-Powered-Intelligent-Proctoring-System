@@ -19,6 +19,10 @@ public class IdVerification {
     @JoinColumn(name = "student_id", nullable = false)
     private Student student;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "examination_id")
+    private Examination examination;
+
     @Column(name = "id_card_image_url", nullable = false, length = 512)
     private String idCardImageUrl;
 
@@ -38,8 +42,14 @@ public class IdVerification {
     @Column(name = "ai_extracted_code", length = 64)
     private String aiExtractedCode;
 
+    @Column(name = "ai_extracted_name", length = 120)
+    private String aiExtractedName;
+
     @Column(name = "ai_match_remarks", length = 500)
     private String aiMatchRemarks;
+
+    @Column(name = "failure_reason", length = 500)
+    private String failureReason;
 
     @Column(name = "reviewer_remarks", length = 500)
     private String reviewerRemarks;
@@ -65,6 +75,8 @@ public class IdVerification {
     public void setId(Long id) { this.id = id; }
     public Student getStudent() { return student; }
     public void setStudent(Student student) { this.student = student; }
+    public Examination getExamination() { return examination; }
+    public void setExamination(Examination examination) { this.examination = examination; }
     public String getIdCardImageUrl() { return idCardImageUrl; }
     public void setIdCardImageUrl(String idCardImageUrl) { this.idCardImageUrl = idCardImageUrl; }
     public String getStorageProvider() { return storageProvider; }
@@ -77,8 +89,12 @@ public class IdVerification {
     public void setAiConfidenceScore(BigDecimal aiConfidenceScore) { this.aiConfidenceScore = aiConfidenceScore; }
     public String getAiExtractedCode() { return aiExtractedCode; }
     public void setAiExtractedCode(String aiExtractedCode) { this.aiExtractedCode = aiExtractedCode; }
+    public String getAiExtractedName() { return aiExtractedName; }
+    public void setAiExtractedName(String aiExtractedName) { this.aiExtractedName = aiExtractedName; }
     public String getAiMatchRemarks() { return aiMatchRemarks; }
     public void setAiMatchRemarks(String aiMatchRemarks) { this.aiMatchRemarks = aiMatchRemarks; }
+    public String getFailureReason() { return failureReason; }
+    public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
     public String getReviewerRemarks() { return reviewerRemarks; }
     public void setReviewerRemarks(String reviewerRemarks) { this.reviewerRemarks = reviewerRemarks; }
     public Admin getReviewedBy() { return reviewedBy; }

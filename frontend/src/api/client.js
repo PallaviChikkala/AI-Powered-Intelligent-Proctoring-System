@@ -2,15 +2,31 @@ import axios from 'axios';
 
 export const api = axios.create({
   baseURL: '/api',
-  timeout: 20000
+  timeout: 20000,
+  withCredentials: true
+});
+
+api.interceptors.request.use((config) => {
+  try {
+    const tabToken = sessionStorage.getItem('uniproctor_tab_token');
+    if (tabToken && !config.headers?.Authorization) {
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${tabToken}`;
+    }
+  } catch {}
+  return config;
 });
 
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    const status = error?.response?.status;
+    const serverMsg = error?.response?.data?.message;
     const message =
-      error?.response?.data?.message ||
-      error?.message ||
+      serverMsg ||
+      (status === 500 && !error?.response?.data
+        ? 'Backend API server is not responding on port 8080. Please start the Spring Boot backend.'
+        : error?.message) ||
       'An unexpected server communication error occurred.';
     return Promise.reject(new Error(message));
   }

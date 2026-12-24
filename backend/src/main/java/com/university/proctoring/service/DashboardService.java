@@ -24,6 +24,7 @@ public class DashboardService {
     private final ResultService resultService;
     private final NotificationService notificationService;
     private final ViolationService violationService;
+    private final MasterSheetAuthorizationService masterSheetAuthorizationService;
 
     public DashboardService(
             StudentRepository studentRepository,
@@ -35,7 +36,8 @@ public class DashboardService {
             ExaminationService examinationService,
             ResultService resultService,
             NotificationService notificationService,
-            ViolationService violationService
+            ViolationService violationService,
+            MasterSheetAuthorizationService masterSheetAuthorizationService
     ) {
         this.studentRepository = studentRepository;
         this.examinationRepository = examinationRepository;
@@ -47,23 +49,29 @@ public class DashboardService {
         this.resultService = resultService;
         this.notificationService = notificationService;
         this.violationService = violationService;
+        this.masterSheetAuthorizationService = masterSheetAuthorizationService;
     }
 
     @Transactional(readOnly = true)
     public DashboardDto.AdminSummary getAdminSummary() {
         DashboardDto.AdminSummary summary = new DashboardDto.AdminSummary();
-        summary.setTotalStudents(studentRepository.count());
+        summary.setTotalStudents(masterSheetAuthorizationService.countAuthorizedActiveStudents());
         summary.setTotalExaminations(examinationRepository.count());
-        summary.setUpcomingExaminations(examinationRepository.countByStatus(ExamStatus.SCHEDULED));
+        summary.setUpcomingExaminations(examinationRepository.countByStatus(ExamStatus.SCHEDULED)
+                + examinationRepository.countByStatus(ExamStatus.PUBLISHED));
         summary.setActiveExaminations(examinationRepository.countByStatus(ExamStatus.ACTIVE));
-        summary.setCompletedExaminations(examinationRepository.countByStatus(ExamStatus.CLOSED));
+        summary.setCompletedExaminations(examinationRepository.countByStatus(ExamStatus.CLOSED)
+                + examinationRepository.countByStatus(ExamStatus.COMPLETED)
+                + examinationRepository.countByStatus(ExamStatus.EXPIRED));
         summary.setTotalAttempts(examAttemptRepository.count());
         summary.setTotalFlaggedIncidents(violationRepository.count());
         summary.setPendingViolationReviews(violationRepository.countByReviewStatus(ReviewStatus.PENDING_REVIEW));
 
         List<ExaminationDto.Response> allExams = examinationService.listAll();
         summary.setUpcomingSchedule(allExams.stream()
-                .filter(e -> e.getStatus() == ExamStatus.SCHEDULED || e.getStatus() == ExamStatus.ACTIVE)
+                .filter(e -> e.getStatus() == ExamStatus.SCHEDULED
+                        || e.getStatus() == ExamStatus.PUBLISHED
+                        || e.getStatus() == ExamStatus.ACTIVE)
                 .limit(5)
                 .toList());
 
@@ -108,8 +116,14 @@ public class DashboardService {
 
         List<ExaminationDto.Response> studentExams = examinationService.listForStudent(studentId);
         summary.setActiveExaminations(studentExams.stream().filter(e -> e.getStatus() == ExamStatus.ACTIVE).toList());
-        summary.setUpcomingExaminations(studentExams.stream().filter(e -> e.getStatus() == ExamStatus.SCHEDULED).toList());
-        summary.setCompletedExaminations(studentExams.stream().filter(e -> e.getStatus() == ExamStatus.CLOSED).toList());
+        summary.setUpcomingExaminations(studentExams.stream()
+                .filter(e -> e.getStatus() == ExamStatus.SCHEDULED || e.getStatus() == ExamStatus.PUBLISHED)
+                .toList());
+        summary.setCompletedExaminations(studentExams.stream()
+                .filter(e -> e.getStatus() == ExamStatus.CLOSED
+                        || e.getStatus() == ExamStatus.COMPLETED
+                        || e.getStatus() == ExamStatus.EXPIRED)
+                .toList());
 
         summary.setRecentResults(resultService.getByStudent(studentId));
         summary.setNotifications(notificationService.getForStudent(studentId));

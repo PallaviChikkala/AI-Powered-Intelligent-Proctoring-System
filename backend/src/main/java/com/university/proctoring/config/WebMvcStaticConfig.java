@@ -16,8 +16,9 @@ public class WebMvcStaticConfig implements WebMvcConfigurer {
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        Path uploadPath = Paths.get(localDir).toAbsolutePath().normalize();
-        registry.addResourceHandler("/uploads/**")
-                .addResourceLocations(uploadPath.toUri().toString());
+        // Only expose non-sensitive assets publicly; ID cards and evidence are served via authenticated endpoints.
+        Path studyMaterialsPath = Paths.get(localDir, "study-materials").toAbsolutePath().normalize();
+        registry.addResourceHandler("/uploads/study-materials/**")
+                .addResourceLocations(studyMaterialsPath.toUri().toString());
     }
 }

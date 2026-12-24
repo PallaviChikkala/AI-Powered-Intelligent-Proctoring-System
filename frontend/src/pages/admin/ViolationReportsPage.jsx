@@ -38,6 +38,8 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   const [reviewItem, setReviewItem] = useState(null);
   const [remarks, setRemarks] = useState('');
   const [screenshotModal, setScreenshotModal] = useState('');
+  const [evidenceThumbs, setEvidenceThumbs] = useState({});
+  const [evidenceError, setEvidenceError] = useState('');
 
   const [reportExamId, setReportExamId] = useState('');
 
@@ -60,7 +62,19 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         api.get('/examinations'),
         api.get('/results', { params: reportExamId ? { examinationId: reportExamId } : {} })
       ]);
-      setViolations(vRes.data?.data || []);
+      const vList = vRes.data?.data || [];
+      setViolations(vList);
+      // Preload authenticated thumbnails for violations that have evidence URLs
+      vList.filter((v) => v.screenshotUrl).forEach((v) => {
+        api.get(`/violations/${v.id}/evidence-image`, { responseType: 'blob' })
+          .then((imgRes) => {
+            const url = URL.createObjectURL(imgRes.data);
+            setEvidenceThumbs((prev) => ({ ...prev, [v.id]: url }));
+          })
+          .catch(() => {
+            setEvidenceThumbs((prev) => ({ ...prev, [v.id]: 'UNAVAILABLE' }));
+          });
+      });
       setStudents(sRes.data?.data || []);
       setExams(eRes.data?.data || []);
       setResults(rRes.data?.data || []);
@@ -73,7 +87,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
     loadData();
     const disconnect = createProctoringSocket({
       onViolation: (incoming) => {
-        setViolations((prev) => [incoming, ...prev]);
+        setViolations((prev) => [incoming, ...prev.filter((item) => item.id !== incoming.id)]);
       }
     });
     return disconnect;
@@ -97,10 +111,16 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   };
 
   const totalCount = results.length;
-  const passCount = results.filter((r) => r.passed).length;
   const avgPct =
     totalCount > 0
-      ? (results.reduce((acc, r) => acc + Number(r.percentage || 0), 0) / totalCount).toFixed(2)
+      ? (
+          results.reduce((acc, r) => {
+            const pct = Number(r.totalMarks) > 0
+              ? (Number(r.obtainedMarks || 0) / Number(r.totalMarks)) * 100
+              : Number(r.percentage || 0);
+            return acc + pct;
+          }, 0) / totalCount
+        ).toFixed(2)
       : '0.00';
   const querySuffix = reportExamId ? `?examinationId=${reportExamId}` : '';
 
@@ -211,7 +231,14 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
             </select>
           </div>
 
-          <div className="enterprise-table-wrap">
+          {evidenceError && (
+        <div className="enterprise-card p-3 text-xs text-danger border-danger flex items-center justify-between">
+          <span>{evidenceError}</span>
+          <button type="button" onClick={() => setEvidenceError('')}><X className="w-4 h-4" /></button>
+        </div>
+      )}
+
+      <div className="enterprise-table-wrap">
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-surface-alt text-[11px] font-semibold uppercase tracking-wider text-ink-muted border-b border-border">
@@ -261,19 +288,48 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
                         <td className="px-4 py-3 text-xs">
                           {v.screenshotUrl ? (
                             <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setScreenshotModal(v.screenshotUrl)}
-                                className="text-accent font-semibold inline-flex items-center gap-1 hover:underline"
-                              >
-                                <Image className="w-3.5 h-3.5" /> View
-                              </button>
+                              {evidenceThumbs[v.id] && evidenceThumbs[v.id] !== 'UNAVAILABLE' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setScreenshotModal(evidenceThumbs[v.id])}
+                                  className="inline-flex items-center gap-2 group"
+                                  title="Click to inspect full-size evidence"
+                                >
+                                  <img
+                                    src={evidenceThumbs[v.id]}
+                                    alt="Evidence thumbnail"
+                                    className="w-12 h-9 object-cover rounded border border-border group-hover:ring-2 group-hover:ring-accent"
+                                  />
+                                  <span className="text-accent font-semibold hover:underline">View</span>
+                                </button>
+                              ) : evidenceThumbs[v.id] === 'UNAVAILABLE' ? (
+                                <span className="text-ink-muted italic">Evidence unavailable</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setEvidenceError('');
+                                    try {
+                                      const imgRes = await api.get(`/violations/${v.id}/evidence-image`, { responseType: 'blob' });
+                                      const url = URL.createObjectURL(imgRes.data);
+                                      setEvidenceThumbs((prev) => ({ ...prev, [v.id]: url }));
+                                      setScreenshotModal(url);
+                                    } catch {
+                                      setEvidenceThumbs((prev) => ({ ...prev, [v.id]: 'UNAVAILABLE' }));
+                                      setEvidenceError(`Evidence unavailable for incident #${v.id}.`);
+                                    }
+                                  }}
+                                  className="text-accent font-semibold inline-flex items-center gap-1 hover:underline"
+                                >
+                                  <Image className="w-3.5 h-3.5" /> View
+                                </button>
+                              )}
                               <button type="button" title="Purge Evidence" onClick={() => purgeScreenshot(v.id)} className="text-danger">
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           ) : (
-                            <span className="text-ink-muted">None</span>
+                            <span className="text-ink-muted italic">No image</span>
                           )}
                         </td>
                         <td className="px-4 py-3"><StatusBadge status={v.reviewStatus} /></td>
@@ -332,16 +388,10 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-border">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-border">
             <div className="p-4 rounded bg-surface-alt border border-border">
               <p className="text-xs font-medium text-ink-muted">Evaluated Submissions</p>
               <p className="text-2xl font-semibold text-ink tabular-nums mt-1">{totalCount}</p>
-            </div>
-            <div className="p-4 rounded bg-surface-alt border border-border">
-              <p className="text-xs font-medium text-ink-muted">Pass Rate</p>
-              <p className="text-2xl font-semibold text-success tabular-nums mt-1">
-                {totalCount > 0 ? `${Math.round((passCount / totalCount) * 100)}%` : '0%'} ({passCount}/{totalCount})
-              </p>
             </div>
             <div className="p-4 rounded bg-surface-alt border border-border">
               <p className="text-xs font-medium text-ink-muted">Average Percentage</p>

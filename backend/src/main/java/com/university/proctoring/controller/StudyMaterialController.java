@@ -26,16 +26,58 @@ public class StudyMaterialController {
         return ApiResponse.ok(studyMaterialService.listAll());
     }
 
+    @GetMapping("/{id}")
+    public ApiResponse<StudyMaterialDto.Response> getById(@PathVariable Long id) {
+        return ApiResponse.ok(studyMaterialService.getById(id));
+    }
+
+    @GetMapping("/ai-health")
+    public ApiResponse<java.util.Map<String, Object>> aiHealth() {
+        return ApiResponse.ok(studyMaterialService.checkAiHealth());
+    }
+
+    @PostMapping(value = "/extract-pdf", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<StudyMaterialDto.Response> extractPdf(
+            @RequestParam(required = false) String title,
+            @RequestParam(required = false) String subject,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.ok("Exact questions extracted from PDF",
+                studyMaterialService.extractPdfQuestionPaper(title, subject, file));
+    }
+
+    @GetMapping("/{id}/pages/{pageNumber}")
+    public org.springframework.http.ResponseEntity<byte[]> renderSourcePdfPage(
+            @PathVariable Long id,
+            @PathVariable int pageNumber,
+            @RequestParam(defaultValue = "150") int dpi
+    ) {
+        byte[] png = studyMaterialService.renderSourcePdfPage(id, pageNumber, dpi);
+        return org.springframework.http.ResponseEntity.ok()
+                .contentType(MediaType.IMAGE_PNG)
+                .body(png);
+    }
+
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<StudyMaterialDto.Response> uploadFile(
             @RequestParam(required = false) String title,
             @RequestParam(required = false) String subject,
-            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "file", required = false) MultipartFile file,
+            @RequestParam(value = "files", required = false) List<MultipartFile> files,
             @RequestParam(defaultValue = "10") Integer quantity,
-            @RequestParam(defaultValue = "MIXED") String difficulty
+            @RequestParam(defaultValue = "MIXED") String difficulty,
+            @RequestParam(required = false) String questionTypes,
+            @RequestParam(defaultValue = "2") Integer marksPerQuestion,
+            @RequestParam(required = false) String topics
     ) {
-        return ApiResponse.ok("Study material uploaded and queued for AI question generation",
-                studyMaterialService.submitFileMaterial(title, subject, file, quantity, difficulty));
+        List<MultipartFile> allFiles = new java.util.ArrayList<>();
+        if (files != null) {
+            allFiles.addAll(files);
+        } else if (file != null) {
+            allFiles.add(file);
+        }
+        return ApiResponse.ok("AI question generation completed from uploaded documents",
+                studyMaterialService.submitBatchMaterial(title, subject, allFiles, quantity, difficulty, questionTypes, marksPerQuestion, topics));
     }
 
     @PostMapping("/google-drive")

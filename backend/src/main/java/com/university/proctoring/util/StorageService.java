@@ -18,7 +18,9 @@ import java.util.UUID;
 public class StorageService {
 
     private static final Set<String> ALLOWED_IMAGE_EXTENSIONS = Set.of("png", "jpg", "jpeg", "webp");
-    private static final Set<String> ALLOWED_DOC_EXTENSIONS = Set.of("pdf", "doc", "docx");
+    private static final Set<String> ALLOWED_IMAGE_CONTENT_TYPES = Set.of("image/png", "image/jpeg", "image/jpg", "image/webp");
+    private static final long MAX_QUESTION_IMAGE_BYTES = 5L * 1024L * 1024L; // 5 MB
+    private static final Set<String> ALLOWED_DOC_EXTENSIONS = Set.of("pdf", "doc", "docx", "txt");
 
     @Value("${app.storage.provider:LOCAL}")
     private String provider;
@@ -33,9 +35,152 @@ public class StorageService {
                 "Only PNG, JPG, JPEG, or WEBP image files are permitted.");
     }
 
+    public StoredFile storeQuestionImage(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BadRequestException("Question image file cannot be empty.");
+        }
+        if (file.getSize() > MAX_QUESTION_IMAGE_BYTES) {
+            throw new BadRequestException("Question image must be 5 MB or smaller.");
+        }
+        String contentType = file.getContentType() != null ? file.getContentType().toLowerCase().trim() : "";
+        if (!contentType.isEmpty() && !ALLOWED_IMAGE_CONTENT_TYPES.contains(contentType)) {
+            throw new BadRequestException("Only PNG, JPG, JPEG, or WEBP image files are permitted.");
+        }
+        try {
+            byte[] bytes = file.getBytes();
+            if (!hasValidImageSignature(bytes)) {
+                throw new BadRequestException("Invalid image content. Only real PNG, JPG, JPEG, or WEBP images are permitted.");
+            }
+        } catch (IOException ex) {
+            throw new BadRequestException("Failed to read uploaded image: " + ex.getMessage());
+        }
+        return storeWithAllowlist(file, "question-images", ALLOWED_IMAGE_EXTENSIONS,
+                "Only PNG, JPG, JPEG, or WEBP image files are permitted.");
+    }
+
+    public StoredFile storeGeneratedQuestionImageBytes(byte[] bytes, String originalFilename) {
+        if (bytes == null || bytes.length == 0) {
+            throw new BadRequestException("Generated diagram image cannot be empty.");
+        }
+        if (bytes.length > MAX_QUESTION_IMAGE_BYTES) {
+            throw new BadRequestException("Generated diagram image exceeds maximum allowed size (5 MB).");
+        }
+        if (!hasValidImageSignature(bytes)) {
+            throw new BadRequestException("Generated diagram content is not a valid PNG, JPG, or WebP image.");
+        }
+        String cleanName = (originalFilename != null && !originalFilename.isBlank())
+                ? originalFilename.replaceAll("[^a-zA-Z0-9._-]", "_")
+                : "ai_diagram.png";
+        String ext = cleanName.contains(".")
+                ? cleanName.substring(cleanName.lastIndexOf('.') + 1).toLowerCase()
+                : "png";
+        if (!ALLOWED_IMAGE_EXTENSIONS.contains(ext)) {
+            ext = "png";
+            cleanName = cleanName + ".png";
+        }
+        String storedName = UUID.randomUUID() + "." + ext;
+        try {
+            Path base = Paths.get(localDir).toAbsolutePath().normalize();
+            Path targetDir = base.resolve("question-images").normalize();
+            Files.createDirectories(targetDir);
+            Path targetFile = targetDir.resolve(storedName).normalize();
+            if (!targetFile.startsWith(targetDir)) {
+                throw new BadRequestException("Invalid storage destination.");
+            }
+            Files.write(targetFile, bytes);
+            String publicUrl = "/uploads/question-images/" + storedName;
+            return new StoredFile(publicUrl, provider, cleanName);
+        } catch (IOException ex) {
+            throw new BadRequestException("Failed to store generated diagram image: " + ex.getMessage());
+        }
+    }
+
+    public String detectImageContentType(Path path) {
+        if (path == null) return "application/octet-stream";
+        String name = path.getFileName() != null ? path.getFileName().toString().toLowerCase() : "";
+        if (name.endsWith(".png")) return "image/png";
+        if (name.endsWith(".webp")) return "image/webp";
+        if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+        return "application/octet-stream";
+    }
+
+    private boolean hasValidImageSignature(byte[] b) {
+        if (b == null || b.length < 12) return false;
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if ((b[0] & 0xFF) == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47
+                && b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A) {
+            return true;
+        }
+        // JPEG: FF D8 FF
+        if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) {
+            return true;
+        }
+        // WebP: RIFF....WEBP
+        return b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
+    }
+
     public StoredFile storeDocument(MultipartFile file, String folder) {
         return storeWithAllowlist(file, folder, ALLOWED_DOC_EXTENSIONS,
-                "Only PDF, DOC, or DOCX study material files are permitted.");
+                "Only PDF, DOC, DOCX, or TXT study material files are permitted.");
+    }
+
+    public StoredFile storeImageBytes(byte[] bytes, String folder, String filenameHint) {
+        if (bytes == null || bytes.length == 0) {
+            return null;
+        }
+        String safeFolder = folder.replaceAll("[^a-zA-Z0-9_-]", "");
+        String cleanHint = (filenameHint != null ? filenameHint : "evidence.jpg")
+                .replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!cleanHint.contains(".")) {
+            cleanHint = cleanHint + ".jpg";
+        }
+        String ext = cleanHint.substring(cleanHint.lastIndexOf('.') + 1).toLowerCase();
+        if (!ALLOWED_IMAGE_EXTENSIONS.contains(ext)) {
+            cleanHint = cleanHint + ".jpg";
+        }
+        String storedName = UUID.randomUUID().toString().substring(0, 8) + "_" + cleanHint;
+        try {
+            Path base = Paths.get(localDir).toAbsolutePath().normalize();
+            Path targetDir = base.resolve(safeFolder).normalize();
+            Files.createDirectories(targetDir);
+            Path targetFile = targetDir.resolve(storedName).normalize();
+            if (!targetFile.startsWith(targetDir)) {
+                return null;
+            }
+            Files.write(targetFile, bytes);
+            String publicUrl = "/uploads/" + safeFolder + "/" + storedName;
+            return new StoredFile(publicUrl, provider, storedName);
+        } catch (IOException ex) {
+            return null;
+        }
+    }
+
+    public Path resolveLocalPath(String url) {
+        if (url == null || !url.startsWith("/uploads/")) {
+            return null;
+        }
+        String relative = url.substring("/uploads/".length()).replace('\\', '/');
+        if (relative.contains("..")) {
+            return null;
+        }
+        // Check configured localDir plus common repo-root/backend fallback directories
+        // so evidence written before path unification remains resolvable.
+        Path[] bases = new Path[] {
+                Paths.get(localDir).toAbsolutePath().normalize(),
+                Paths.get("uploads").toAbsolutePath().normalize(),
+                Paths.get("backend", "uploads").toAbsolutePath().normalize(),
+                Paths.get("..", "uploads").toAbsolutePath().normalize()
+        };
+        for (Path base : bases) {
+            Path target = base.resolve(relative).normalize();
+            if (target.startsWith(base) && Files.exists(target)) {
+                return target;
+            }
+        }
+        Path defaultBase = Paths.get(localDir).toAbsolutePath().normalize();
+        Path fallback = defaultBase.resolve(relative).normalize();
+        return fallback.startsWith(defaultBase) ? fallback : null;
     }
 
     public void deleteLocalFileIfPresent(String url) {

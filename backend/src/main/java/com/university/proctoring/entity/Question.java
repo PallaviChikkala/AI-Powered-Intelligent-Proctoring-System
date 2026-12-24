@@ -78,6 +78,33 @@ public class Question {
     @Column(name = "required_question")
     private Boolean requiredQuestion = true;
 
+    @Column(name = "image_url", length = 512)
+    private String imageUrl;
+
+    @Column(name = "image_original_name", length = 255)
+    private String imageOriginalName;
+
+    @Column(name = "image_storage_provider", length = 40)
+    private String imageStorageProvider = "LOCAL";
+
+    @Column(name = "source_question_number", length = 32)
+    private String sourceQuestionNumber;
+
+    @Column(name = "source_page_numbers", length = 120)
+    private String sourcePageNumbers;
+
+    @Column(name = "extraction_confidence")
+    private Double extractionConfidence;
+
+    @Column(name = "extraction_status", length = 32)
+    private String extractionStatus;
+
+    @Column(name = "extraction_notes", length = 1000)
+    private String extractionNotes;
+
+    @Column(name = "additional_images_json", columnDefinition = "TEXT")
+    private String additionalImagesJson;
+
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "created_by_admin_id")
     private Admin createdBy;
@@ -146,6 +173,24 @@ public class Question {
     public void setConfigJson(String configJson) { this.configJson = configJson; }
     public Boolean getRequiredQuestion() { return requiredQuestion; }
     public void setRequiredQuestion(Boolean requiredQuestion) { this.requiredQuestion = requiredQuestion; }
+    public String getImageUrl() { return imageUrl; }
+    public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+    public String getImageOriginalName() { return imageOriginalName; }
+    public void setImageOriginalName(String imageOriginalName) { this.imageOriginalName = imageOriginalName; }
+    public String getImageStorageProvider() { return imageStorageProvider; }
+    public void setImageStorageProvider(String imageStorageProvider) { this.imageStorageProvider = imageStorageProvider; }
+    public String getSourceQuestionNumber() { return sourceQuestionNumber; }
+    public void setSourceQuestionNumber(String sourceQuestionNumber) { this.sourceQuestionNumber = sourceQuestionNumber; }
+    public String getSourcePageNumbers() { return sourcePageNumbers; }
+    public void setSourcePageNumbers(String sourcePageNumbers) { this.sourcePageNumbers = sourcePageNumbers; }
+    public Double getExtractionConfidence() { return extractionConfidence; }
+    public void setExtractionConfidence(Double extractionConfidence) { this.extractionConfidence = extractionConfidence; }
+    public String getExtractionStatus() { return extractionStatus; }
+    public void setExtractionStatus(String extractionStatus) { this.extractionStatus = extractionStatus; }
+    public String getExtractionNotes() { return extractionNotes; }
+    public void setExtractionNotes(String extractionNotes) { this.extractionNotes = extractionNotes; }
+    public String getAdditionalImagesJson() { return additionalImagesJson; }
+    public void setAdditionalImagesJson(String additionalImagesJson) { this.additionalImagesJson = additionalImagesJson; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }

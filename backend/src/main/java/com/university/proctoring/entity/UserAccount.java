@@ -43,6 +43,12 @@ public class UserAccount {
     @Column(nullable = false)
     private Boolean active = false;
 
+    @Column(name = "password_setup_required", nullable = false)
+    private Boolean passwordSetupRequired = false;
+
+    @Column(name = "must_change_password", nullable = false)
+    private Boolean mustChangePassword = false;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -83,6 +89,10 @@ public class UserAccount {
     public void setEmailVerified(Boolean emailVerified) { this.emailVerified = emailVerified; }
     public Boolean getActive() { return active; }
     public void setActive(Boolean active) { this.active = active; }
+    public Boolean getPasswordSetupRequired() { return passwordSetupRequired; }
+    public void setPasswordSetupRequired(Boolean passwordSetupRequired) { this.passwordSetupRequired = passwordSetupRequired; }
+    public Boolean getMustChangePassword() { return mustChangePassword; }
+    public void setMustChangePassword(Boolean mustChangePassword) { this.mustChangePassword = mustChangePassword; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
 }

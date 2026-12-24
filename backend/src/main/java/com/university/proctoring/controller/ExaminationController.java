@@ -2,7 +2,9 @@ package com.university.proctoring.controller;
 
 import com.university.proctoring.dto.ApiResponse;
 import com.university.proctoring.dto.ExaminationDto;
+import com.university.proctoring.dto.QuestionDto;
 import com.university.proctoring.security.RequiredRole;
+import com.university.proctoring.security.SecurityUtils;
 import com.university.proctoring.service.ExaminationService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -24,19 +26,35 @@ public class ExaminationController {
     @GetMapping
     @RequiredRole({"ROLE_PLACEMENT_OFFICER", "ROLE_STUDENT"})
     public ApiResponse<List<ExaminationDto.Response>> listAll() {
+        if (SecurityUtils.isStudent()) {
+            Long studentId = SecurityUtils.resolveAuthorizedStudentId(null);
+            return ApiResponse.ok(examinationService.listForStudent(studentId));
+        }
         return ApiResponse.ok(examinationService.listAll());
     }
 
     @GetMapping("/student/{studentId}")
-    @RequiredRole({"ROLE_STUDENT"})
+    @RequiredRole({"ROLE_STUDENT", "ROLE_PLACEMENT_OFFICER"})
     public ApiResponse<List<ExaminationDto.Response>> listForStudent(@PathVariable Long studentId) {
-        return ApiResponse.ok(examinationService.listForStudent(studentId));
+        Long authorizedId = SecurityUtils.resolveAuthorizedStudentId(studentId);
+        return ApiResponse.ok(examinationService.listForStudent(authorizedId));
     }
 
     @GetMapping("/{id}")
     @RequiredRole({"ROLE_PLACEMENT_OFFICER", "ROLE_STUDENT"})
     public ApiResponse<ExaminationDto.Response> getById(@PathVariable Long id) {
+        if (SecurityUtils.isStudent()) {
+            Long studentId = SecurityUtils.resolveAuthorizedStudentId(null);
+            examinationService.assertStudentEligible(id, studentId);
+            return ApiResponse.ok(examinationService.getByIdForStudent(id, studentId));
+        }
         return ApiResponse.ok(examinationService.getById(id));
+    }
+
+    @GetMapping("/{id}/questions")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<List<QuestionDto.Response>> getExamQuestions(@PathVariable Long id) {
+        return ApiResponse.ok(examinationService.getQuestionsForExam(id));
     }
 
     @PostMapping
@@ -59,17 +77,8 @@ public class ExaminationController {
 
     @PostMapping("/{id}/publish")
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
-    public ApiResponse<ExaminationDto.Response> publish(
-            @PathVariable Long id,
-            @RequestParam(defaultValue = "true") boolean activateNow
-    ) {
-        return ApiResponse.ok("Examination published", examinationService.publish(id, activateNow));
-    }
-
-    @PostMapping("/{id}/close")
-    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
-    public ApiResponse<ExaminationDto.Response> close(@PathVariable Long id) {
-        return ApiResponse.ok("Examination closed", examinationService.close(id));
+    public ApiResponse<ExaminationDto.Response> publish(@PathVariable Long id) {
+        return ApiResponse.ok("Examination published and scheduled automatically", examinationService.publish(id));
     }
 
     @DeleteMapping("/{id}")

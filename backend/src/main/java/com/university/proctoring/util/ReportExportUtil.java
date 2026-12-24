@@ -26,7 +26,7 @@ public final class ReportExportUtil {
 
     public static byte[] resultsToCsv(List<ResultDto.Response> results) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Result ID,Student Code,Student Name,Department,Branch,Exam Code,Examination Title,Total Questions,Answered,Correct,Obtained Marks,Total Marks,Percentage,Status,Evaluated At\n");
+        sb.append("Result ID,Student Code,Student Name,Department,Branch,Exam Code,Examination Title,Total Questions,Answered,Correct,Obtained Marks,Total Marks,Percentage,Evaluated At\n");
         for (ResultDto.Response r : results) {
             sb.append(r.getId()).append(',')
               .append(csvEscape(r.getStudentCode())).append(',')
@@ -41,7 +41,6 @@ public final class ReportExportUtil {
               .append(r.getObtainedMarks()).append(',')
               .append(r.getTotalMarks()).append(',')
               .append(r.getPercentage()).append(',')
-              .append(Boolean.TRUE.equals(r.getPassed()) ? "PASS" : "FAIL").append(',')
               .append(r.getEvaluatedAt() != null ? csvEscape(r.getEvaluatedAt().format(DT_FORMAT)) : "")
               .append('\n');
         }
@@ -67,11 +66,11 @@ public final class ReportExportUtil {
         subtitle.setSpacingAfter(14);
         document.add(subtitle);
 
-        PdfPTable table = new PdfPTable(8);
+        PdfPTable table = new PdfPTable(7);
         table.setWidthPercentage(100);
-        table.setWidths(new float[]{1.3f, 2.0f, 1.8f, 2.5f, 1.1f, 1.1f, 1.0f, 1.0f});
+        table.setWidths(new float[]{1.3f, 2.1f, 1.9f, 2.8f, 1.2f, 1.2f, 1.3f});
 
-        String[] headers = {"Student ID", "Student Name", "Department", "Examination", "Score", "Percent", "Outcome", "Evaluated"};
+        String[] headers = {"Student ID", "Student Name", "Department", "Examination", "Marks Obtained", "Percentage", "Evaluated"};
         for (String h : headers) {
             PdfPCell cell = new PdfPCell(new Phrase(h, cellHeaderFont));
             cell.setBackgroundColor(new Color(20, 45, 78));
@@ -87,7 +86,6 @@ public final class ReportExportUtil {
             addCell(table, safe(r.getExaminationTitle()), cellFont);
             addCell(table, r.getObtainedMarks() + " / " + r.getTotalMarks(), cellFont);
             addCell(table, r.getPercentage() + "%", cellFont);
-            addCell(table, Boolean.TRUE.equals(r.getPassed()) ? "PASS" : "FAIL", cellFont);
             addCell(table, r.getEvaluatedAt() != null ? r.getEvaluatedAt().format(DT_FORMAT) : "-", cellFont);
         }
 

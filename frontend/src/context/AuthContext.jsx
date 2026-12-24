@@ -3,6 +3,13 @@ import { api } from '../api/client';
 
 const AuthContext = createContext(null);
 
+function saveTabToken(token) {
+  try {
+    if (token) sessionStorage.setItem('uniproctor_tab_token', token);
+    else sessionStorage.removeItem('uniproctor_tab_token');
+  } catch {}
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -24,17 +31,26 @@ export function AuthProvider({ children }) {
 
   const loginStudent = async (payload) => {
     const res = await api.post('/auth/student/login', payload, { withCredentials: true });
-    setUser(res.data?.data || null);
-    return res.data?.data;
+    const profile = res.data?.data || null;
+    if (profile?.accessToken) {
+      saveTabToken(profile.accessToken);
+    }
+    setUser(profile);
+    return profile;
   };
 
   const loginOfficer = async (payload) => {
     const res = await api.post('/auth/officer/login', payload, { withCredentials: true });
-    setUser(res.data?.data || null);
-    return res.data?.data;
+    const profile = res.data?.data || null;
+    if (profile?.accessToken) {
+      saveTabToken(profile.accessToken);
+    }
+    setUser(profile);
+    return profile;
   };
 
   const logout = async () => {
+    saveTabToken(null);
     try {
       await api.post('/auth/logout', {}, { withCredentials: true });
     } finally {

@@ -28,6 +28,10 @@ public class HealthController {
         Map<String, Object> info = new LinkedHashMap<>();
         info.put("status", "UP");
         info.put("aiEngineConfigured", aiEngineClient.isConfigured());
+        info.put("aiServiceUrl", aiEngineClient.getAiBaseUrl());
+        Map<String, Object> aiHealth = aiEngineClient.checkHealth();
+        info.put("aiServiceUp", Boolean.TRUE.equals(aiHealth.get("up")));
+        info.put("aiHealth", aiHealth);
         try (Connection conn = dataSource.getConnection()) {
             info.put("database", conn.getMetaData().getDatabaseProductName());
             info.put("databaseConnected", !conn.isClosed());

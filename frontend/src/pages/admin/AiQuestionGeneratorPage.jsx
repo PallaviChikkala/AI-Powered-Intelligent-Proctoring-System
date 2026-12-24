@@ -1,142 +1,661 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { CheckCircle2, Code2, Edit3, FileUp, Link as LinkIcon, Sparkles, Trash2, X } from 'lucide-react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Activity,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Code2,
+  Edit3,
+  Eye,
+  FileUp,
+  ImagePlus,
+  Link as LinkIcon,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Trash2,
+  X
+} from 'lucide-react';
 import { api } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
+import QuestionImage from '../../components/QuestionImage';
+import { validateQuestionImageFile } from '../../components/admin/ExamQuestionsEditor';
+import PdfExtractionPanel from '../../components/admin/PdfExtractionPanel';
 import TiltCard3D from '../../components/3d/TiltCard3D';
 import Scene3DBanner from '../../components/3d/Scene3DBanner';
 
 const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
 
+function isQuestionValidForApproval(q) {
+  if (!q || !q.questionText || !q.questionText.trim()) return false;
+  const marks = Number(q.marks);
+  if (!Number.isFinite(marks) || marks < 1 || marks > 100) return false;
+  const type = q.questionType || 'MCQ';
+  if (['SHORT_ANSWER', 'PARAGRAPH', 'THEORY'].includes(type)) return true;
+  if (type === 'TRUE_FALSE') {
+    if (q.correctBooleanAnswer === true || q.correctBooleanAnswer === false) return true;
+    return Array.isArray(q.options) && q.options.some((o) => Boolean(o.isCorrect));
+  }
+  const opts = Array.isArray(q.options) ? q.options.filter((o) => o.optionText && o.optionText.trim()) : [];
+  return opts.length >= 2 && opts.some((o) => Boolean(o.isCorrect));
+}
+
+const ACTIVE_JOB_STORAGE_KEY = 'ai_generator_active_job_id';
+
 export default function AiQuestionGeneratorPage() {
-  const [jobs, setJobs] = useState([]);
-  const [drafts, setDrafts] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const navigate = useNavigate();
+  const [workflowMode, setWorkflowMode] = useState('EXTRACT'); // EXTRACT (Mode A primary) | GENERATE (Mode B existing)
+  const [activeJob, setActiveJob] = useState(null);
+  const [sessionQuestions, setSessionQuestions] = useState([]);
+  const [allApprovedQuestions, setAllApprovedQuestions] = useState([]);
+  const [publishScope, setPublishScope] = useState('SESSION'); // SESSION | ALL
+  const [showApprovedList, setShowApprovedList] = useState(false);
+
+  const [draftExams, setDraftExams] = useState([]);
+  const [selectedExamId, setSelectedExamId] = useState('');
+  const [aiHealth, setAiHealth] = useState({ checked: false, up: false, url: '', error: '' });
+  const [checkingHealth, setCheckingHealth] = useState(false);
+
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
   const [mode, setMode] = useState('FILE');
   const [title, setTitle] = useState('');
-  const [subject, setSubject] = useState('Data Structures & Algorithms');
-  const [quantity, setQuantity] = useState(10);
+  const [subject, setSubject] = useState('');
+  const [topics, setTopics] = useState('');
+  const [quantity, setQuantity] = useState(6);
+  const [marksPerQuestion, setMarksPerQuestion] = useState(2);
+  const [selectedTypes, setSelectedTypes] = useState(['MCQ', 'CHECKBOXES', 'TRUE_FALSE', 'SHORT_ANSWER']);
   const [difficulty, setDifficulty] = useState('MEDIUM');
-  const [file, setFile] = useState(null);
+  const [files, setFiles] = useState([]);
   const [driveUrl, setDriveUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const [busyId, setBusyId] = useState(null); // tracks regenerating / image action per question
+  const [approvingAll, setApprovingAll] = useState(false);
+  const [publishingExam, setPublishingExam] = useState(false);
   const [editingDraft, setEditingDraft] = useState(null);
+  const [previewQuestion, setPreviewQuestion] = useState(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  const fileInputRef = useRef(null);
+  const cardFileInputRef = useRef(null);
+  const cardTargetIdRef = useRef(null);
+  const modalFileInputRef = useRef(null);
+
+  const checkAiHealth = async () => {
+    setCheckingHealth(true);
     try {
-      const [smRes, qRes] = await Promise.all([
-        api.get('/study-materials'),
-        api.get('/questions', { params: { sourceType: 'AI_GENERATED', approvalStatus: 'DRAFT' } })
+      const res = await api.get('/study-materials/ai-health');
+      const data = res.data?.data || {};
+      const statusUpper = String(data.status || '').toUpperCase();
+      const isUp = Boolean(data.up) || statusUpper === 'UP';
+      setAiHealth({
+        checked: true,
+        up: isUp,
+        url: data.url || '',
+        questionGeneratorReady: Boolean(data.questionGeneratorReady),
+        ocrAvailable: Boolean(data.ocrAvailable),
+        error: isUp ? '' : data.error || 'AI service reported unavailable'
+      });
+    } catch (err) {
+      const status = err?.response?.status;
+      const hint =
+        status === 404
+          ? 'Backend endpoint /api/study-materials/ai-health returned 404. Restart the Spring Boot backend with the latest build.'
+          : err.message;
+      setAiHealth({ checked: true, up: false, url: '', questionGeneratorReady: false, ocrAvailable: false, error: hint });
+    } finally {
+      setCheckingHealth(false);
+    }
+  };
+
+  const loadData = async (overrideJobId, options = {}) => {
+    const { skipJobRefetch = false } = options;
+    try {
+      const targetJobId =
+        overrideJobId !== undefined
+          ? overrideJobId
+          : activeJob?.id || sessionStorage.getItem(ACTIVE_JOB_STORAGE_KEY);
+
+      const [approvedRes, examRes] = await Promise.all([
+        api.get('/questions', { params: { sourceType: 'AI_GENERATED', approvalStatus: 'APPROVED' } }),
+        api.get('/examinations')
       ]);
-      setJobs(smRes.data?.data || []);
-      setDrafts(qRes.data?.data || []);
+      const approvedList = (approvedRes.data?.data || []).filter((q) => q.approvalStatus === 'APPROVED');
+      setAllApprovedQuestions(approvedList);
+
+      const drafts = (examRes.data?.data || []).filter((e) => e.status === 'DRAFT');
+      setDraftExams(drafts);
+      if (selectedExamId && !drafts.some((d) => String(d.id) === String(selectedExamId))) {
+        setSelectedExamId('');
+      }
+
+      if (targetJobId && !skipJobRefetch) {
+        try {
+          const jobRes = await api.get(`/study-materials/${targetJobId}`);
+          const job = jobRes.data?.data;
+          if (job) {
+            setActiveJob({
+              id: job.id,
+              title: job.title,
+              originalFilename: job.originalFilename,
+              subject: job.subject,
+              externalJobReference: job.externalJobReference,
+              createdAt: job.createdAt
+            });
+            setSessionQuestions((job.draftQuestions || []).filter((q) => q.approvalStatus !== 'REJECTED'));
+            sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, String(job.id));
+          }
+        } catch (jobErr) {
+          const status = jobErr?.response?.status;
+          const msg = String(jobErr?.message || '');
+          // Only clear the saved session ID if that specific study material job truly no longer exists.
+          if (status === 404 && /study material job not found/i.test(msg)) {
+            sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+            setActiveJob(null);
+            setSessionQuestions([]);
+          } else {
+            setError(
+              `Unable to retrieve questions for generation job #${targetJobId}: ${msg}` +
+                (status === 404 ? ' (Restart the Spring Boot backend with the latest build.)' : '')
+            );
+          }
+        }
+      }
     } catch (err) {
       setError(err.message);
-    } finally {
-      setLoading(false);
     }
   };
 
   useEffect(() => {
+    checkAiHealth();
     loadData();
   }, []);
 
+  const handleFileChange = (e) => {
+    const picked = Array.from(e.target.files || []);
+    if (picked.length === 0) {
+      setFiles([]);
+      return;
+    }
+    const allowedExts = ['.pdf', '.docx', '.txt'];
+    const invalid = picked.find((f) => !allowedExts.some((ext) => f.name.toLowerCase().endsWith(ext)));
+    if (invalid) {
+      setError(`Unsupported file "${invalid.name}". Please upload PDF, DOCX, or TXT files only.`);
+      e.target.value = '';
+      setFiles([]);
+      return;
+    }
+    setError('');
+    setFiles(picked);
+  };
+
+  const handleClearSession = () => {
+    sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+    setActiveJob(null);
+    setSessionQuestions([]);
+    setShowApprovedList(false);
+    setMessage('');
+    setError('');
+  };
+
   const handleSubmitSource = async (e) => {
     e.preventDefault();
-    setSubmitting(true);
     setError('');
     setMessage('');
+
+    const trimmedSubject = subject.trim();
+    const qtyNum = Number(quantity);
+    const marksNum = Number(marksPerQuestion);
+
+    if (mode === 'FILE' && (!files || files.length === 0)) {
+      setError('Please select at least one PDF, DOCX, or TXT file before generating questions.');
+      return;
+    }
+    if (mode === 'DRIVE' && (!driveUrl.trim() || !driveUrl.trim().startsWith('http'))) {
+      setError('Please enter a valid Google Drive share URL starting with http/https.');
+      return;
+    }
+    if (!Number.isFinite(qtyNum) || qtyNum < 1 || qtyNum > 50) {
+      setError('Quantity must be between 1 and 50.');
+      return;
+    }
+    if (!Number.isFinite(marksNum) || marksNum < 1 || marksNum > 20) {
+      setError('Marks per question must be between 1 and 20.');
+      return;
+    }
+
+    const effectiveSubject =
+      trimmedSubject ||
+      (mode === 'FILE' && files[0]?.name
+        ? files[0].name.replace(/\.(pdf|docx|txt)$/i, '').replace(/[_-]+/g, ' ').trim()
+        : 'General Assessment');
+
+    setSubmitting(true);
+    // Immediately clear previous session's questions so stale content can never appear alongside a new upload.
+    sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
+    setActiveJob(null);
+    setSessionQuestions([]);
+    setShowApprovedList(false);
+    setPublishScope('SESSION');
+
     try {
+      let newJobId = null;
       if (mode === 'FILE') {
-        if (!file) throw new Error('Please choose a PDF, DOC, or DOCX file.');
         const fd = new FormData();
-        fd.append('title', title || file.name);
-        fd.append('subject', subject);
-        fd.append('file', file);
-        fd.append('quantity', String(quantity));
+        fd.append('title', title.trim() || files.map((f) => f.name).join(', '));
+        fd.append('subject', effectiveSubject);
+        files.forEach((f) => fd.append('files', f));
+        fd.append('quantity', String(qtyNum));
         fd.append('difficulty', difficulty);
-        await api.post('/study-materials/upload', fd);
-        setFile(null);
+        fd.append('marksPerQuestion', String(marksNum));
+        if (selectedTypes.length > 0) fd.append('questionTypes', selectedTypes.join(','));
+        if (topics.trim()) fd.append('topics', topics.trim());
+
+        const res = await api.post('/study-materials/upload', fd);
+        const createdJob = res.data?.data;
+        newJobId = createdJob?.id || null;
+        const generated = (createdJob?.draftQuestions || []).filter((q) => q.approvalStatus !== 'REJECTED');
+        const imgCount = generated.filter((q) => Boolean(q.imageUrl)).length;
+
+        if (newJobId) {
+          sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, String(newJobId));
+          setActiveJob({
+            id: createdJob.id,
+            title: createdJob.title,
+            originalFilename: createdJob.originalFilename,
+            subject: createdJob.subject,
+            externalJobReference: createdJob.externalJobReference,
+            createdAt: createdJob.createdAt
+          });
+          setSessionQuestions(generated);
+        }
+
+        setFiles([]);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        setMessage(
+          `Generated ${generated.length} draft question(s) from "${createdJob?.originalFilename || files.map((f) => f.name).join(', ')}"` +
+            (imgCount > 0 ? ` with ${imgCount} technical diagram(s)` : '') +
+            '. Review, edit, and approve them below.'
+        );
       } else {
-        await api.post('/study-materials/google-drive', {
-          title: title || 'Google Drive Study Resource',
-          subject,
-          googleDriveUrl: driveUrl,
-          requestedQuantity: Number(quantity),
+        const res = await api.post('/study-materials/google-drive', {
+          title: title.trim() || 'Google Drive Study Resource',
+          subject: effectiveSubject,
+          googleDriveUrl: driveUrl.trim(),
+          requestedQuantity: qtyNum,
           targetDifficulty: difficulty
         });
+        const createdJob = res.data?.data;
+        newJobId = createdJob?.id || null;
+        if (newJobId) {
+          sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, String(newJobId));
+          setActiveJob({
+            id: createdJob.id,
+            title: createdJob.title,
+            originalFilename: createdJob.originalFilename,
+            subject: createdJob.subject,
+            externalJobReference: createdJob.externalJobReference,
+            createdAt: createdJob.createdAt
+          });
+          setSessionQuestions(createdJob.draftQuestions || []);
+        }
         setDriveUrl('');
+        setMessage('Google Drive resource submitted for AI Question Generation.');
       }
       setTitle('');
-      setMessage('Resource submitted and queued for external AI Question Generation module.');
-      await loadData();
+      await loadData(newJobId, { skipJobRefetch: true });
+      await checkAiHealth();
     } catch (err) {
       setError(err.message);
+      await checkAiHealth();
     } finally {
       setSubmitting(false);
     }
   };
 
   const approveDraft = async (id) => {
-    await api.patch(`/questions/${id}/approval?status=APPROVED`);
-    setMessage('Question approved and added to the active Question Bank.');
-    await loadData();
+    setError('');
+    setMessage('');
+    setBusyId(`approve-${id}`);
+    try {
+      await api.patch(`/questions/${id}/approval?status=APPROVED`);
+      setMessage('Question approved and moved to Approved Questions Ready to Publish.');
+      await loadData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const approveAllDrafts = async () => {
+    const draftIds = sessionQuestions.filter((q) => q.approvalStatus === 'DRAFT').map((q) => q.id);
+    if (draftIds.length === 0) return;
+    setError('');
+    setMessage('');
+    setApprovingAll(true);
+    try {
+      const res = await api.post('/questions/approve-all', { questionIds: draftIds });
+      const data = res.data?.data || {};
+      const approvedCount = data.approvedCount ?? 0;
+      const invalidCount = data.invalidCount ?? 0;
+      const skippedCount = data.skippedAlreadyApprovedCount ?? 0;
+      let msg = `Approved ${approvedCount} question(s).`;
+      if (skippedCount > 0) msg += ` ${skippedCount} already approved.`;
+      if (invalidCount > 0) {
+        setError(`${invalidCount} invalid/incomplete question(s) were skipped. Edit them before approval.`);
+      }
+      setMessage(msg);
+      await loadData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setApprovingAll(false);
+    }
   };
 
   const deleteDraft = async (id) => {
-    await api.delete(`/questions/${id}`);
-    await loadData();
+    if (!window.confirm('Delete this question?')) return;
+    setError('');
+    try {
+      await api.delete(`/questions/${id}`);
+      await loadData();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const regenerateDraft = async (id) => {
+    setError('');
+    setMessage('');
+    setBusyId(`regen-${id}`);
+    try {
+      await api.post(`/questions/${id}/regenerate`);
+      setMessage('Regenerated a distinct replacement for the selected question.');
+      await loadData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const regenerateImage = async (id) => {
+    setError('');
+    setMessage('');
+    setBusyId(`img-${id}`);
+    try {
+      const res = await api.post(`/questions/${id}/regenerate-image`);
+      const updated = res.data?.data;
+      setMessage('Diagram image regenerated and attached to the question.');
+      await loadData();
+      if (editingDraft?.id === id && updated) {
+        setEditingDraft(updated);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const uploadImageForQuestion = async (id, file) => {
+    const err = validateQuestionImageFile(file);
+    if (err) {
+      setError(err);
+      return;
+    }
+    setError('');
+    setMessage('');
+    setBusyId(`img-${id}`);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await api.post(`/questions/${id}/image`, fd);
+      const updated = res.data?.data;
+      setMessage('Image uploaded and attached to the question.');
+      await loadData();
+      if (editingDraft?.id === id && updated) {
+        setEditingDraft(updated);
+      }
+    } catch (uploadErr) {
+      setError(uploadErr.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const removeImageForQuestion = async (id) => {
+    setError('');
+    setMessage('');
+    setBusyId(`img-${id}`);
+    try {
+      const res = await api.delete(`/questions/${id}/image`);
+      const updated = res.data?.data;
+      setMessage('Image removed from question.');
+      await loadData();
+      if (editingDraft?.id === id && updated) {
+        setEditingDraft(updated);
+      }
+    } catch (remErr) {
+      setError(remErr.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const pendingDrafts = sessionQuestions.filter((q) => q.approvalStatus === 'DRAFT');
+  const sessionApproved = sessionQuestions.filter((q) => q.approvalStatus === 'APPROVED');
+  // Never silently fall back to historical approved questions when the current upload has none.
+  const publishableApproved = publishScope === 'SESSION' ? sessionApproved : allApprovedQuestions;
+
+  const handlePublishLinkedExam = async () => {
+    if (!selectedExamId) {
+      setError('Select a Draft Examination to publish.');
+      return;
+    }
+    if (pendingDrafts.length > 0) {
+      setError('Approve all pending questions before publishing the examination.');
+      return;
+    }
+    if (publishableApproved.length === 0) {
+      setError('At least one approved question is required before publishing.');
+      return;
+    }
+    const targetExam = draftExams.find((e) => String(e.id) === String(selectedExamId));
+    if (!targetExam) {
+      setError('Selected examination is no longer a draft.');
+      return;
+    }
+
+    setError('');
+    setMessage('');
+    setPublishingExam(true);
+    try {
+      const totalMarks = publishableApproved.reduce((acc, q) => acc + (Number(q.marks) || 0), 0);
+      const payload = {
+        examCode: targetExam.examCode,
+        title: targetExam.title,
+        description: targetExam.description || '',
+        instructions: targetExam.instructions || '',
+        departmentScope: targetExam.departmentScope || 'ALL',
+        durationMinutes: targetExam.durationMinutes,
+        totalMarks: Math.max(1, totalMarks),
+        passingMarks: Math.min(Number(targetExam.passingMarks) || 0, Math.max(1, totalMarks)),
+        startTime: targetExam.startTime,
+        endTime: targetExam.endTime,
+        status: 'DRAFT',
+        requireIdVerification: targetExam.requireIdVerification,
+        requireCamera: targetExam.requireCamera,
+        requireMicrophone: targetExam.requireMicrophone,
+        requireScreenShare: targetExam.requireScreenShare,
+        subject: targetExam.subject || activeJob?.subject || subject || 'General Assessment',
+        tabSwitchPolicy: targetExam.tabSwitchPolicy || 'WARN',
+        maxTabSwitches: targetExam.maxTabSwitches ?? 3,
+        blockOnScreenShareStop: targetExam.blockOnScreenShareStop ?? true,
+        releaseResultsAutomatically: Boolean(targetExam.releaseResultsAutomatically),
+        eligibilityFilterJson: targetExam.eligibilityFilterJson || '{}',
+        questionIds: publishableApproved.map((q) => q.id)
+      };
+      await api.put(`/examinations/${targetExam.id}`, payload);
+      const pubRes = await api.post(`/examinations/${targetExam.id}/publish`);
+      const nextStatus = pubRes.data?.data?.status;
+      setMessage(
+        `Examination ${targetExam.examCode} published with ${publishableApproved.length} approved question(s) (${nextStatus === 'ACTIVE' ? 'Ongoing' : 'Scheduled'}). Automatic scheduling is active.`
+      );
+      setSelectedExamId('');
+      await loadData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPublishingExam(false);
+    }
+  };
+
+  const toggleType = (type) => {
+    setSelectedTypes((prev) =>
+      prev.includes(type) ? prev.filter((t) => t !== type) : [...prev, type]
+    );
   };
 
   const saveEditedDraft = async (e) => {
     e.preventDefault();
-    await api.put(`/questions/${editingDraft.id}`, editingDraft);
-    setEditingDraft(null);
-    await loadData();
+    setError('');
+    try {
+      await api.put(`/questions/${editingDraft.id}`, editingDraft);
+      setEditingDraft(null);
+      setMessage('Question changes saved.');
+      await loadData();
+    } catch (err) {
+      setError(err.message);
+    }
   };
+
+  const draftCount = pendingDrafts.length;
+  const approvedCount = publishableApproved.length;
+  const canPublish = Boolean(selectedExamId) && draftCount === 0 && approvedCount > 0;
 
   return (
     <div className="space-y-6">
+      <input
+        ref={cardFileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          const targetId = cardTargetIdRef.current;
+          e.target.value = '';
+          if (f && targetId) uploadImageForQuestion(targetId, f);
+        }}
+      />
+
       <PageHeader
         eyebrow="AI Integration Pipeline"
         title="AI Question Generator"
-        description="Upload study materials or link Google Drive resources for the external Deep Learning engine, then review, edit, and approve generated MCQs."
+        description="Generate questions and technical diagrams from study materials, review & edit images, approve all questions, and publish scheduled examinations."
       />
 
       <Scene3DBanner
         scene="admin-ai"
         badge="3D AI Neural Engine"
-        title="Intelligent Question Generation"
-        subtitle="Upload PDF/DOCX study materials or Google Drive links to synthesize difficulty-calibrated MCQs."
+        title="Intelligent Question & Diagram Generation"
+        subtitle="Synthesize difficulty-calibrated questions with automatic circuit, logic gate, physics, math, and CS diagrams."
       />
 
-      <TiltCard3D className="glass-3d p-4 flex items-center justify-between gap-4 text-xs text-ink-muted" maxTilt={3}>
+      {/* Live AI Microservice Health Bar */}
+      <TiltCard3D className="glass-3d p-4 flex flex-wrap items-center justify-between gap-4 text-xs" maxTilt={2}>
         <div className="flex items-start gap-3">
-          <Code2 className="w-5 h-5 text-accent shrink-0 mt-0.5" />
+          <Activity className={`w-5 h-5 shrink-0 mt-0.5 ${aiHealth.up ? 'text-success' : 'text-danger'}`} />
           <div>
-            <p className="font-semibold text-sm text-ink">External AI Module Integration Point</p>
-            <p className="mt-1 leading-relaxed">
-              Outbound jobs dispatch to <code>AI_ENGINE_BASE_URL</code> when configured. Generated questions received via{' '}
-              <code>POST /api/integration/ai/question-generation/callback</code> are staged below for officer review before entering active examinations.
+            <p className="font-semibold text-sm text-ink flex items-center gap-2">
+              FastAPI AI Microservice
+              <StatusBadge
+                status={aiHealth.up ? 'VERIFIED' : 'REJECTED'}
+                label={aiHealth.checked ? (aiHealth.up ? 'Available' : 'Unavailable') : 'Checking...'}
+              />
+            </p>
+            <p className="text-ink-muted mt-0.5">
+              Endpoint: <code>{aiHealth.url || 'AI_ENGINE_BASE_URL'}</code>
+              {aiHealth.up && aiHealth.checked && (
+                <span className="ml-2 text-success font-medium">
+                  {aiHealth.questionGeneratorReady ? '• Generator Ready' : ''}
+                  {aiHealth.ocrAvailable ? ' • OCR Ready' : ''}
+                </span>
+              )}
+              {!aiHealth.up && aiHealth.checked && (
+                <span className="block text-danger mt-0.5">
+                  {aiHealth.error || (
+                    <>Start the Python AI service (<code>start_all.ps1</code> or <code>uvicorn AI.api:app --port 8000</code>) to enable generation &amp; regeneration.</>
+                  )}
+                </span>
+              )}
             </p>
           </div>
         </div>
-        <div className="hidden md:block w-20 h-20 shrink-0">
-          <Suspense fallback={null}>
-            <FeatureScene3D variant="ai-brain" className="w-20 h-20" />
-          </Suspense>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={checkAiHealth} disabled={checkingHealth} className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]">
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
+            Check Status
+          </button>
+          <div className="hidden md:block w-16 h-16 shrink-0">
+            <Suspense fallback={null}>
+              <FeatureScene3D variant="ai-brain" className="w-16 h-16" />
+            </Suspense>
+          </div>
         </div>
       </TiltCard3D>
 
+      {/* Primary Workflow Mode Switcher: Mode A (Extract Exact PDF) vs Mode B (Generate New Questions) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => setWorkflowMode('EXTRACT')}
+          className={`p-4 rounded-xl border-2 text-left transition ${
+            workflowMode === 'EXTRACT'
+              ? 'border-primary bg-primary/5 shadow-md'
+              : 'border-border bg-surface hover:border-primary/40'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-ink">Mode A: Extract Existing Questions from PDF</span>
+            <span className="px-2 py-0.5 rounded bg-primary/15 text-primary text-[10px] font-bold uppercase">Primary</span>
+          </div>
+          <p className="text-xs text-ink-muted mt-1">
+            Upload a question-paper PDF to extract exact verbatim questions, options, and real embedded/vector diagrams. Select ranges or individual questions.
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => setWorkflowMode('GENERATE')}
+          className={`p-4 rounded-xl border-2 text-left transition ${
+            workflowMode === 'GENERATE'
+              ? 'border-accent bg-accent/5 shadow-md'
+              : 'border-border bg-surface hover:border-accent/40'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-ink">Mode B: Generate New Questions from Study Material</span>
+            <span className="px-2 py-0.5 rounded bg-surface-alt border border-border text-ink-muted text-[10px] font-bold uppercase">AI Generator</span>
+          </div>
+          <p className="text-xs text-ink-muted mt-1">
+            Upload notes or textbooks (PDF, DOCX, TXT) to generate new placement questions and diagrams automatically.
+          </p>
+        </button>
+      </div>
+
+      {workflowMode === 'EXTRACT' ? (
+        <PdfExtractionPanel aiHealth={aiHealth} onHealthRefresh={checkAiHealth} />
+      ) : (
+        <>
       {error && <div className="enterprise-card p-3 text-xs text-danger border-danger">{error}</div>}
       {message && <div className="enterprise-card p-3 text-xs text-success border-emerald-300">{message}</div>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="max-w-3xl">
         <form onSubmit={handleSubmitSource} className="enterprise-card p-5 space-y-4 text-sm">
           <div className="flex items-center justify-between border-b border-border pb-3">
             <h3 className="font-semibold text-sm text-ink flex items-center gap-2">
@@ -149,7 +668,7 @@ export default function AiQuestionGeneratorPage() {
                 onClick={() => setMode('FILE')}
                 className={`px-3 py-1 font-medium ${mode === 'FILE' ? 'bg-primary text-white' : 'bg-surface-alt text-ink'}`}
               >
-                PDF / DOCX
+                PDF / DOCX / TXT
               </button>
               <button
                 type="button"
@@ -166,19 +685,58 @@ export default function AiQuestionGeneratorPage() {
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Operating Systems Placement Notes"
+              placeholder="e.g., Electrical Circuits / Digital Logic / DSA Notes"
               className="enterprise-input mt-1"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="text-xs font-medium text-ink-muted">Subject *</label>
-              <input required value={subject} onChange={(e) => setSubject(e.target.value)} className="enterprise-input mt-1" />
+              <label className="text-xs font-medium text-ink-muted">Subject (Optional — defaults to filename)</label>
+              <input
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="e.g., Electrical Engineering"
+                className="enterprise-input mt-1"
+              />
             </div>
             <div>
               <label className="text-xs font-medium text-ink-muted">Quantity *</label>
-              <input type="number" min="1" max="100" required value={quantity} onChange={(e) => setQuantity(e.target.value)} className="enterprise-input mt-1" />
+              <input type="number" min="1" max="50" required value={quantity} onChange={(e) => setQuantity(e.target.value)} className="enterprise-input mt-1" />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-ink-muted">Marks / Question *</label>
+              <input type="number" min="1" max="20" required value={marksPerQuestion} onChange={(e) => setMarksPerQuestion(e.target.value)} className="enterprise-input mt-1" />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-ink-muted">Topics / Chapters (Optional comma-separated)</label>
+            <input value={topics} onChange={(e) => setTopics(e.target.value)} placeholder="e.g., Kirchhoff's Law, Logic Gates, Trees, Free-Body Diagrams" className="enterprise-input mt-1" />
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-ink-muted block mb-1.5">Question Types</label>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {[
+                ['MCQ', 'MCQ'],
+                ['CHECKBOXES', 'Multiple Select'],
+                ['TRUE_FALSE', 'True / False'],
+                ['SHORT_ANSWER', 'Short Answer'],
+                ['PARAGRAPH', 'Long Answer']
+              ].map(([id, label]) => {
+                const active = selectedTypes.includes(id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => toggleType(id)}
+                    className={`px-2.5 py-1 rounded border font-medium ${active ? 'bg-primary text-white border-primary' : 'bg-surface-alt text-ink border-border'}`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -213,20 +771,31 @@ export default function AiQuestionGeneratorPage() {
 
           {mode === 'FILE' ? (
             <div>
-              <label className="text-xs font-medium text-ink-muted">Upload Document (PDF, DOC, DOCX) *</label>
+              <label className="text-xs font-medium text-ink-muted">Upload Documents (PDF, DOCX, TXT — Multi-file supported) *</label>
               <input
+                ref={fileInputRef}
                 type="file"
-                accept=".pdf,.doc,.docx"
-                onChange={(e) => setFile(e.target.files?.[0])}
+                multiple
+                accept=".pdf,.docx,.txt"
+                onChange={handleFileChange}
                 className="enterprise-input mt-1 text-xs"
               />
+              {files.length > 0 && (
+                <p className="text-xs text-success mt-1.5 font-medium">
+                  Ready to generate from: {files.map((f) => f.name).join(', ')}
+                </p>
+              )}
+              {files.length === 0 && (
+                <p className="text-[11px] text-ink-muted mt-1">
+                  Select a PDF, DOCX, or TXT file to generate questions strictly from that document.
+                </p>
+              )}
             </div>
           ) : (
             <div>
               <label className="text-xs font-medium text-ink-muted">Google Drive Share URL *</label>
               <input
                 type="url"
-                required
                 value={driveUrl}
                 onChange={(e) => setDriveUrl(e.target.value)}
                 placeholder="https://drive.google.com/file/d/..."
@@ -235,92 +804,381 @@ export default function AiQuestionGeneratorPage() {
             </div>
           )}
 
+          {aiHealth.checked && !aiHealth.up && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50/70 dark:bg-amber-950/30 p-2.5 text-xs text-amber-800 dark:text-amber-300">
+              AI microservice is currently unreachable. You can still click Generate Questions to test connection, or start <code>start_all.ps1</code> first.
+            </div>
+          )}
+
           <button type="submit" disabled={submitting} className="btn-primary w-full">
             {mode === 'FILE' ? <FileUp className="w-4 h-4" /> : <LinkIcon className="w-4 h-4" />}
-            {submitting ? 'Submitting...' : 'Queue AI Question Generation Job'}
+            {submitting ? 'Extracting Document & Generating Questions...' : 'Generate Questions'}
           </button>
         </form>
-
-        <div className="enterprise-card overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-border">
-            <h3 className="font-semibold text-sm text-ink">Submitted Material Jobs ({jobs.length})</h3>
-          </div>
-          <div className="divide-y divide-border max-h-[360px] overflow-y-auto">
-            {loading ? (
-              <p className="p-5 text-sm text-ink-muted">Loading jobs...</p>
-            ) : jobs.length === 0 ? (
-              <p className="p-5 text-sm text-ink-muted">No study materials submitted yet.</p>
-            ) : (
-              jobs.map((job) => (
-                <div key={job.id} className="p-4 flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-sm text-ink">{job.title}</p>
-                    <p className="text-xs text-ink-muted">
-                      {job.subject} &bull; {job.sourceType} &bull; {job.requestedQuantity} Qs ({job.targetDifficulty})
-                    </p>
-                    <p className="text-[11px] font-mono text-ink-muted mt-0.5">Ref: {job.externalJobReference}</p>
-                  </div>
-                  <StatusBadge status={job.aiJobStatus} />
-                </div>
-              ))
-            )}
-          </div>
-        </div>
       </div>
 
+      {/* Pending Review Section (strictly scoped to the active generation job's DRAFT questions) */}
       <div className="enterprise-card overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-border">
-          <h3 className="font-semibold text-sm text-ink">AI-Generated Draft Questions Pending Approval ({drafts.length})</h3>
-          <p className="text-xs text-ink-muted">Preview, edit, or delete drafts before approving them into the official Question Bank.</p>
-        </div>
-        <div className="divide-y divide-border">
-          {drafts.length === 0 ? (
-            <p className="p-6 text-sm text-ink-muted">
-              No pending AI drafts. New questions pushed to <code>/api/integration/ai/question-generation/callback</code> appear here automatically.
+        <div className="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-sm text-ink flex flex-wrap items-center gap-2">
+              <span>AI-Generated Questions Review ({draftCount} pending review)</span>
+              {activeJob && (
+                <span className="px-2 py-0.5 rounded bg-primary/10 text-primary text-[11px] font-medium">
+                  Source: {activeJob.originalFilename || activeJob.title}
+                </span>
+              )}
+            </h3>
+            <p className="text-xs text-ink-muted">
+              Only unapproved draft questions from your current upload appear here. Approved questions are removed from pending review and saved to MySQL.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeJob && (
+              <button
+                type="button"
+                onClick={handleClearSession}
+                className="btn-secondary text-xs py-1.5 px-3 min-h-[34px]"
+              >
+                Clear View
+              </button>
+            )}
+            {draftCount > 0 ? (
+              <button
+                type="button"
+                onClick={approveAllDrafts}
+                disabled={approvingAll}
+                className="btn-primary text-xs py-1.5 px-3 min-h-[34px]"
+              >
+                <CheckCheck className="w-4 h-4" />
+                {approvingAll ? 'Approving...' : `Approve All Questions (${draftCount})`}
+              </button>
+            ) : sessionApproved.length > 0 ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
+                <CheckCircle2 className="w-4 h-4" />
+                All Questions Approved ({sessionApproved.length})
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="divide-y divide-border">
+          {submitting ? (
+            <div className="p-6 text-sm text-ink-muted flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-primary" />
+              Extracting text from your uploaded document and generating fresh questions...
+            </div>
+          ) : pendingDrafts.length === 0 ? (
+            <div className="p-6 text-sm text-ink-muted">
+              {sessionApproved.length > 0 ? (
+                <p>
+                  All <strong>{sessionApproved.length}</strong> question(s) generated from{' '}
+                  <strong>{activeJob?.originalFilename || activeJob?.title}</strong> have been approved and moved to{' '}
+                  <strong>Approved Questions Ready to Publish</strong> below.
+                </p>
+              ) : (
+                <p>
+                  No pending draft questions awaiting review. Upload a PDF, DOCX, or TXT document above to start a new generation session.
+                </p>
+              )}
+            </div>
           ) : (
-            drafts.map((q) => (
-              <div key={q.id} className="p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-medium text-ink">{q.subject} &bull; {q.topic}</span>
-                    <StatusBadge status={q.difficulty} />
-                    <StatusBadge status="PENDING_REVIEW" label="DRAFT" />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setEditingDraft(q)} className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]">
-                      <Edit3 className="w-3.5 h-3.5" /> Edit
-                    </button>
-                    <button type="button" onClick={() => approveDraft(q.id)} className="btn-primary text-xs py-1 px-2.5 min-h-[30px]">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Approve to Bank
-                    </button>
-                    <button type="button" onClick={() => deleteDraft(q.id)} className="p-1.5 rounded hover:bg-surface-alt">
-                      <Trash2 className="w-4 h-4 text-danger" />
-                    </button>
-                  </div>
-                </div>
-                <p className="text-sm font-medium text-ink">{q.questionText}</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  {q.options.map((o) => (
-                    <div
-                      key={o.optionLabel}
-                      className={`p-2 rounded border ${o.isCorrect ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
-                    >
-                      {o.optionLabel}. {o.optionText}
+            pendingDrafts.map((q) => {
+              const valid = isQuestionValidForApproval(q);
+              const isBusy = busyId === `regen-${q.id}` || busyId === `img-${q.id}` || busyId === `approve-${q.id}`;
+              return (
+                <div key={q.id} className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-medium text-ink">{q.subject} &bull; {q.topic}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-surface-alt border border-border text-[11px] font-medium">
+                        {q.questionType || 'MCQ'} &bull; {q.marks}m
+                      </span>
+                      <StatusBadge status={q.difficulty} />
+                      <StatusBadge status="PENDING_REVIEW" label="DRAFT" />
+                      {!valid && (
+                        <StatusBadge status="REJECTED" label="INVALID" />
+                      )}
                     </div>
-                  ))}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => regenerateDraft(q.id)}
+                        className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busyId === `regen-${q.id}` ? 'animate-spin' : ''}`} />
+                        Regenerate
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          cardTargetIdRef.current = q.id;
+                          cardFileInputRef.current?.click();
+                        }}
+                        className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        {q.imageUrl ? 'Replace Image' : 'Add Image'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => regenerateImage(q.id)}
+                        className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${busyId === `img-${q.id}` ? 'animate-spin' : ''}`} />
+                        {q.imageUrl ? 'Regenerate Image' : 'Generate Diagram'}
+                      </button>
+                      {q.imageUrl && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => removeImageForQuestion(q.id)}
+                          className="btn-secondary text-xs py-1 px-2.5 min-h-[30px] text-danger border-danger/40"
+                        >
+                          <Trash2 className="w-3 h-3" /> Remove Image
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewQuestion(q)}
+                        className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingDraft(JSON.parse(JSON.stringify(q)))}
+                        className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || !valid}
+                        onClick={() => approveDraft(q.id)}
+                        className="btn-primary text-xs py-1 px-2.5 min-h-[30px]"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteDraft(q.id)}
+                        title="Delete question"
+                        className="p-1.5 rounded hover:bg-red-500/10"
+                      >
+                        <Trash2 className="w-4 h-4 text-danger" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="text-sm font-medium text-ink whitespace-pre-wrap">{q.questionText}</p>
+
+                  {q.imageUrl && (
+                    <div>
+                      <QuestionImage
+                        key={`${q.id}-${q.imageUrl}`}
+                        src={q.imageUrl}
+                        alt={`Diagram for question ${q.id}`}
+                        caption={q.imageOriginalName || 'AI-generated diagram'}
+                        maxHeightClass="max-h-60"
+                      />
+                    </div>
+                  )}
+
+                  {q.options?.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {q.options.map((o, oi) => (
+                        <div
+                          key={o.id || `${o.optionLabel}-${oi}`}
+                          className={`p-2 rounded border ${o.isCorrect ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
+                        >
+                          {o.optionLabel}. {o.optionText}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(q.questionType === 'SHORT_ANSWER' || q.questionType === 'PARAGRAPH') && q.expectedAnswer && (
+                    <p className="text-xs text-ink-muted bg-surface-alt/60 rounded p-2">
+                      <strong>Expected Answer / Key:</strong> {q.expectedAnswer}
+                    </p>
+                  )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
 
+      {/* Separate Approved Questions & Publish Panel */}
+      <div className="enterprise-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-semibold text-sm text-ink">
+              Approved Questions Ready to Publish ({approvedCount})
+            </h3>
+            <p className="text-xs text-ink-muted">
+              Approved questions stay safely persisted in the database and can be assigned to any draft examination.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="inline-flex rounded border border-border overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setPublishScope('SESSION')}
+                className={`px-2.5 py-1 font-medium ${publishScope === 'SESSION' ? 'bg-primary text-white' : 'bg-surface-alt text-ink'}`}
+              >
+                Current Upload ({sessionApproved.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPublishScope('ALL')}
+                className={`px-2.5 py-1 font-medium ${publishScope === 'ALL' ? 'bg-primary text-white' : 'bg-surface-alt text-ink'}`}
+              >
+                All Historical ({allApprovedQuestions.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowApprovedList((v) => !v)}
+              className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+            >
+              {showApprovedList ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {showApprovedList ? 'Hide Approved' : 'View Approved'}
+            </button>
+          </div>
+        </div>
+
+        <div className="px-5 py-3 bg-surface-alt/50 border-b border-border flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+            <label className="font-semibold text-ink whitespace-nowrap">Publish to Draft Exam:</label>
+            <select
+              value={selectedExamId}
+              onChange={(e) => setSelectedExamId(e.target.value)}
+              className="enterprise-input max-w-sm text-xs py-1.5"
+            >
+              <option value="">-- Select a Draft Examination --</option>
+              {draftExams.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.examCode} — {e.title} ({new Date(e.startTime).toLocaleString()})
+                </option>
+              ))}
+            </select>
+            {draftExams.length === 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/admin/examinations')}
+                className="text-accent font-semibold hover:underline"
+              >
+                Create Draft Exam &rarr;
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handlePublishLinkedExam}
+            disabled={!canPublish || publishingExam}
+            title={!selectedExamId ? 'Select a draft exam' : draftCount > 0 ? 'Approve all pending questions first' : approvedCount === 0 ? 'No approved questions selected' : 'Publish examination for automatic scheduling'}
+            className="btn-primary text-xs py-1.5 px-3.5 min-h-[34px]"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {publishingExam ? 'Publishing...' : `Publish Examination (${approvedCount})`}
+          </button>
+        </div>
+
+        {showApprovedList && (
+          <div className="divide-y divide-border">
+            {publishableApproved.length === 0 ? (
+              <p className="p-5 text-xs text-ink-muted">No approved questions in this view yet.</p>
+            ) : (
+              publishableApproved.map((q) => (
+                <div key={q.id} className="p-4 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-ink">{q.subject} &bull; {q.topic}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-surface-alt border border-border text-[11px]">
+                        {q.questionType || 'MCQ'} &bull; {q.marks}m
+                      </span>
+                      <StatusBadge status="APPROVED" label="APPROVED" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewQuestion(q)}
+                      className="btn-secondary text-xs py-1 px-2 min-h-[28px]"
+                    >
+                      <Eye className="w-3 h-3" /> Preview
+                    </button>
+                  </div>
+                  <p className="text-sm font-medium text-ink whitespace-pre-wrap">{q.questionText}</p>
+                  {q.imageUrl && (
+                    <QuestionImage
+                      key={`${q.id}-${q.imageUrl}`}
+                      src={q.imageUrl}
+                      alt={`Approved diagram ${q.id}`}
+                      caption={q.imageOriginalName || ''}
+                      maxHeightClass="max-h-48"
+                    />
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Preview Modal */}
+      {previewQuestion && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewQuestion(null)}
+        >
+          <div className="enterprise-card max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-border pb-2.5">
+              <h3 className="font-semibold text-base text-ink">Question Preview</h3>
+              <button type="button" onClick={() => setPreviewQuestion(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-ink">{previewQuestion.subject} &bull; {previewQuestion.topic}</span>
+              <StatusBadge status={previewQuestion.difficulty} />
+              <span className="font-semibold text-accent">{previewQuestion.marks} Marks</span>
+            </div>
+            <p className="text-sm font-medium text-ink whitespace-pre-wrap leading-relaxed">{previewQuestion.questionText}</p>
+            {previewQuestion.imageUrl && (
+              <QuestionImage
+                src={previewQuestion.imageUrl}
+                alt="Question preview diagram"
+                caption={previewQuestion.imageOriginalName || ''}
+                maxHeightClass="max-h-72"
+              />
+            )}
+            {previewQuestion.options?.length > 0 && (
+              <div className="space-y-1.5 text-xs">
+                {previewQuestion.options.map((o, oi) => (
+                  <div
+                    key={oi}
+                    className={`p-2.5 rounded-lg border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
+                  >
+                    {o.optionLabel}. {o.optionText}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setPreviewQuestion(null)} className="btn-secondary text-xs">Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Modal */}
       {editingDraft && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="enterprise-card max-w-xl w-full p-6 space-y-4">
+          <div className="enterprise-card max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-2">
-              <h3 className="font-semibold text-base text-ink">Edit AI Draft Question</h3>
+              <h3 className="font-semibold text-base text-ink">Edit AI Question</h3>
               <button type="button" onClick={() => setEditingDraft(null)}><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={saveEditedDraft} className="space-y-3 text-sm">
@@ -328,30 +1186,145 @@ export default function AiQuestionGeneratorPage() {
                 <label className="text-xs font-medium text-ink-muted">Question Text</label>
                 <textarea
                   rows={3}
+                  required
                   value={editingDraft.questionText}
                   onChange={(e) => setEditingDraft({ ...editingDraft, questionText: e.target.value })}
                   className="enterprise-input mt-1"
                 />
               </div>
-              <div>
-                <label className="text-xs font-medium text-ink-muted">Difficulty</label>
-                <select
-                  value={editingDraft.difficulty}
-                  onChange={(e) => setEditingDraft({ ...editingDraft, difficulty: e.target.value })}
-                  className="enterprise-input mt-1"
-                >
-                  <option value="EASY">Easy</option>
-                  <option value="MEDIUM">Medium</option>
-                  <option value="HARD">Hard</option>
-                </select>
+
+              {/* Image controls inside edit modal */}
+              <div className="rounded-lg border border-dashed border-border p-3 bg-surface-alt/40 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-ink">Question Image / Diagram</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      ref={modalFileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) uploadImageForQuestion(editingDraft.id, f);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => modalFileInputRef.current?.click()}
+                      className="btn-secondary text-xs py-1 px-2.5 min-h-[28px]"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" /> {editingDraft.imageUrl ? 'Replace Image' : 'Add Image'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => regenerateImage(editingDraft.id)}
+                      className="btn-secondary text-xs py-1 px-2.5 min-h-[28px]"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> Regenerate Image
+                    </button>
+                    {editingDraft.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => removeImageForQuestion(editingDraft.id)}
+                        className="btn-secondary text-xs py-1 px-2.5 min-h-[28px] text-danger border-danger/40"
+                      >
+                        <Trash2 className="w-3 h-3" /> Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {editingDraft.imageUrl && (
+                  <QuestionImage
+                    key={`${editingDraft.id}-${editingDraft.imageUrl}`}
+                    src={editingDraft.imageUrl}
+                    alt="Question diagram preview"
+                    caption={editingDraft.imageOriginalName || ''}
+                    maxHeightClass="max-h-48"
+                  />
+                )}
               </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-ink-muted">Difficulty</label>
+                  <select
+                    value={editingDraft.difficulty}
+                    onChange={(e) => setEditingDraft({ ...editingDraft, difficulty: e.target.value })}
+                    className="enterprise-input mt-1"
+                  >
+                    <option value="EASY">Easy</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="HARD">Hard</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-ink-muted">Marks</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    required
+                    value={editingDraft.marks}
+                    onChange={(e) => setEditingDraft({ ...editingDraft, marks: Number(e.target.value) })}
+                    className="enterprise-input mt-1"
+                  />
+                </div>
+              </div>
+              {editingDraft.options?.length > 0 && (
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-ink-muted">Options (mark correct answer(s))</label>
+                  {editingDraft.options.map((opt, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <input
+                        type={editingDraft.questionType === 'CHECKBOXES' ? 'checkbox' : 'radio'}
+                        name="edit-ai-correct"
+                        checked={Boolean(opt.isCorrect)}
+                        onChange={(e) => {
+                          const next = editingDraft.options.map((o, i) => {
+                            if (editingDraft.questionType === 'CHECKBOXES') {
+                              return i === idx ? { ...o, isCorrect: e.target.checked } : o;
+                            }
+                            return { ...o, isCorrect: i === idx };
+                          });
+                          setEditingDraft({ ...editingDraft, options: next });
+                        }}
+                      />
+                      <span className="text-xs font-bold w-6">{opt.optionLabel}</span>
+                      <input
+                        value={opt.optionText}
+                        onChange={(e) => {
+                          const next = editingDraft.options.map((o, i) =>
+                            i === idx ? { ...o, optionText: e.target.value } : o
+                          );
+                          setEditingDraft({ ...editingDraft, options: next });
+                        }}
+                        className="enterprise-input text-xs flex-1"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+              {(editingDraft.questionType === 'SHORT_ANSWER' || editingDraft.questionType === 'PARAGRAPH') && (
+                <div>
+                  <label className="text-xs font-medium text-ink-muted">Expected Answer / Rubric</label>
+                  <textarea
+                    rows={2}
+                    value={editingDraft.expectedAnswer || ''}
+                    onChange={(e) => setEditingDraft({ ...editingDraft, expectedAnswer: e.target.value })}
+                    className="enterprise-input mt-1"
+                  />
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEditingDraft(null)} className="btn-secondary">Cancel</button>
-                <button type="submit" className="btn-primary">Save Draft</button>
+                <button type="submit" className="btn-primary">Save Changes</button>
               </div>
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

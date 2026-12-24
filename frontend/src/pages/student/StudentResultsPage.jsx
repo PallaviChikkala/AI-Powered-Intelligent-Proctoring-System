@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
-import { Award, BarChart3, CheckCircle2, Printer, TrendingUp } from 'lucide-react';
+import { Award, BarChart3, Printer, TrendingUp } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
@@ -12,6 +12,20 @@ import SectionReveal3D from '../../components/3d/SectionReveal3D';
 import Scene3DBanner from '../../components/3d/Scene3DBanner';
 
 const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+
+function computePercentage(obtained, total, fallback = 0) {
+  const tot = Number(total);
+  if (Number.isFinite(tot) && tot > 0) {
+    return Number(((Number(obtained || 0) / tot) * 100).toFixed(2));
+  }
+  const fb = Number(fallback);
+  return Number.isFinite(fb) ? Number(fb.toFixed(2)) : 0;
+}
+
+function formatPct(value) {
+  const num = Number(value || 0);
+  return Number.isInteger(num) ? `${num}%` : `${num.toFixed(2).replace(/\.?0+$/, '')}%`;
+}
 
 export default function StudentResultsPage() {
   const { selectedStudentId } = usePortal();
@@ -29,21 +43,22 @@ export default function StudentResultsPage() {
   }, [selectedStudentId]);
 
   const published = useMemo(
-    () => results.filter((r) => r.publicationStatus === 'PUBLISHED'),
+    () =>
+      results
+        .filter((r) => r.publicationStatus === 'PUBLISHED')
+        .map((r) => ({ ...r, computedPercentage: computePercentage(r.obtainedMarks, r.totalMarks, r.percentage) })),
     [results]
   );
 
   const avgPct = useMemo(() => {
     if (published.length === 0) return 0;
-    return Math.round(published.reduce((sum, r) => sum + Number(r.percentage || 0), 0) / published.length);
+    return Math.round(published.reduce((sum, r) => sum + r.computedPercentage, 0) / published.length);
   }, [published]);
 
   const highestPct = useMemo(() => {
     if (published.length === 0) return 0;
-    return Math.round(Math.max(...published.map((r) => Number(r.percentage || 0))));
+    return Math.round(Math.max(...published.map((r) => r.computedPercentage)));
   }, [published]);
-
-  const passedCount = useMemo(() => published.filter((r) => r.passed).length, [published]);
 
   return (
     <div className="space-y-6">
@@ -62,7 +77,7 @@ export default function StudentResultsPage() {
         scene="student-results"
         badge="3D Performance Studio"
         title="Academic Score & Achievement"
-        subtitle="Visualizing your published placement scores, accuracy, and pass status."
+        subtitle="Visualizing your published marks obtained and percentage scores."
       />
 
       {/* 3D Summary KPIs + 3D Analytics Visual */}
@@ -84,9 +99,8 @@ export default function StudentResultsPage() {
           </div>
         </TiltCard3D>
 
-        <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <StatCard3D label="Total Results" value={results.length} icon={Award} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Passed" value={passedCount} icon={CheckCircle2} tone="text-success bg-emerald-500/10" />
           <StatCard3D label="Average Score" value={avgPct} suffix="%" icon={TrendingUp} tone="text-secondary bg-secondary/10" />
           <StatCard3D label="Highest Score" value={highestPct} suffix="%" icon={BarChart3} tone="text-accent bg-accent/10" />
         </div>
@@ -105,7 +119,7 @@ export default function StudentResultsPage() {
                   <XAxis dataKey="examCode" tick={{ fontSize: 11 }} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
                   <Tooltip />
-                  <Bar dataKey="percentage" name="Score (%)" fill={activeColors.primary} radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="computedPercentage" name="Percentage (%)" fill={activeColors.primary} radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -128,6 +142,7 @@ export default function StudentResultsPage() {
         <SectionReveal3D className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {results.map((r) => {
             const isPublished = r.publicationStatus === 'PUBLISHED';
+            const pct = computePercentage(r.obtainedMarks, r.totalMarks, r.percentage);
             return (
               <TiltCard3D key={r.id} className="p-5 space-y-3.5" maxTilt={5}>
                 <div className="flex items-start justify-between gap-2">
@@ -139,27 +154,20 @@ export default function StudentResultsPage() {
                   </div>
                   <div className="flex items-center gap-1.5">
                     <StatusBadge status={r.publicationStatus} />
-                    {isPublished ? (
-                      <StatusBadge status={r.passed ? 'PASS' : 'FAIL'} />
-                    ) : (
-                      <StatusBadge status="PENDING" />
-                    )}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 p-3 rounded-xl bg-surface-alt/70 border border-border text-xs tabular-nums">
+                <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-surface-alt/70 border border-border text-xs tabular-nums">
                   <div>
-                    <span className="text-[10px] uppercase text-ink-muted block">Answered</span>
-                    <strong className="text-ink">{r.answeredQuestions}/{r.totalQuestions}</strong>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase text-ink-muted block">Correct</span>
-                    <strong className="text-ink">{r.correctAnswers}</strong>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase text-ink-muted block">Marks</span>
-                    <strong className="text-ink">
+                    <span className="text-[10px] uppercase text-ink-muted block">Marks Obtained</span>
+                    <strong className="text-ink text-sm">
                       {isPublished ? `${r.obtainedMarks}/${r.totalMarks}` : 'Withheld'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-ink-muted block">Percentage</span>
+                    <strong className="text-ink text-sm">
+                      {isPublished ? formatPct(pct) : 'Pending'}
                     </strong>
                   </div>
                 </div>
@@ -167,15 +175,15 @@ export default function StudentResultsPage() {
                 {isPublished && (
                   <div>
                     <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="text-ink-muted">Overall Percentage</span>
-                      <span className="font-bold text-ink tabular-nums">{r.percentage}%</span>
+                      <span className="text-ink-muted">Percentage</span>
+                      <span className="font-bold text-ink tabular-nums">{formatPct(pct)}</span>
                     </div>
                     <div className="w-full h-2 rounded-full bg-surface-alt border border-border overflow-hidden">
                       <div
                         className="h-full transition-all duration-500"
                         style={{
-                          width: `${Math.min(100, Number(r.percentage || 0))}%`,
-                          backgroundColor: r.passed ? activeColors.secondary : activeColors.accent
+                          width: `${Math.min(100, Math.max(0, pct))}%`,
+                          backgroundColor: activeColors.primary
                         }}
                       />
                     </div>

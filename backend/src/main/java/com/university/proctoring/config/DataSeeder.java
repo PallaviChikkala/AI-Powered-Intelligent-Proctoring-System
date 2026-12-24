@@ -5,6 +5,7 @@ import com.university.proctoring.entity.enums.*;
 import com.university.proctoring.repository.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,6 +19,12 @@ public class DataSeeder implements CommandLineRunner {
     @Value("${app.seed.enabled:true}")
     private boolean seedEnabled;
 
+    @Value("${app.seed.officer-password:Officer@123}")
+    private String seedOfficerPassword;
+
+    @Value("${app.seed.student-password:Student@123}")
+    private String seedStudentPassword;
+
     private final AdminRepository adminRepository;
     private final StudentRepository studentRepository;
     private final QuestionRepository questionRepository;
@@ -30,6 +37,10 @@ public class DataSeeder implements CommandLineRunner {
     private final ViolationRepository violationRepository;
     private final NotificationRepository notificationRepository;
     private final StudyMaterialRepository studyMaterialRepository;
+    private final MasterSheetBatchRepository masterSheetBatchRepository;
+    private final MasterSheetRecordRepository masterSheetRecordRepository;
+    private final UserAccountRepository userAccountRepository;
+    private final PasswordEncoder passwordEncoder;
 
     public DataSeeder(
             AdminRepository adminRepository,
@@ -43,7 +54,11 @@ public class DataSeeder implements CommandLineRunner {
             ExamResultRepository examResultRepository,
             ViolationRepository violationRepository,
             NotificationRepository notificationRepository,
-            StudyMaterialRepository studyMaterialRepository
+            StudyMaterialRepository studyMaterialRepository,
+            MasterSheetBatchRepository masterSheetBatchRepository,
+            MasterSheetRecordRepository masterSheetRecordRepository,
+            UserAccountRepository userAccountRepository,
+            PasswordEncoder passwordEncoder
     ) {
         this.adminRepository = adminRepository;
         this.studentRepository = studentRepository;
@@ -57,28 +72,38 @@ public class DataSeeder implements CommandLineRunner {
         this.violationRepository = violationRepository;
         this.notificationRepository = notificationRepository;
         this.studyMaterialRepository = studyMaterialRepository;
+        this.masterSheetBatchRepository = masterSheetBatchRepository;
+        this.masterSheetRecordRepository = masterSheetRecordRepository;
+        this.userAccountRepository = userAccountRepository;
+        this.passwordEncoder = passwordEncoder;
     }
 
     @Override
     @Transactional
     public void run(String... args) {
-        if (!seedEnabled || studentRepository.count() > 0) {
+        if (!seedEnabled) {
+            return;
+        }
+        if (studentRepository.count() > 0) {
+            ensureExistingAccountsSeeded();
             return;
         }
 
         Admin officer = new Admin();
         officer.setEmployeeCode("PO-2026-01");
-        officer.setFullName("Dr. Rajeshwar Rao");
-        officer.setEmail("rajeshwar.rao@university.edu");
+        officer.setFullName("Placement Officer");
+        officer.setEmail("tap@nitandhra.ac.in");
         officer.setDesignation("Chief Placement Officer");
         officer.setDepartment("Training & Placement Cell");
         officer = adminRepository.save(officer);
 
-        Student s1 = createStudent("UNI2026CS001", "Aarav Sharma", "aarav.sharma@student.university.edu", "+91-9845011223", "Engineering", "Computer Science & Engineering", 4, "8.92");
-        Student s2 = createStudent("UNI2026CS002", "Diya Nair", "diya.nair@student.university.edu", "+91-9845022334", "Engineering", "Computer Science & Engineering", 4, "9.15");
-        Student s3 = createStudent("UNI2026EC003", "Rohan Verma", "rohan.verma@student.university.edu", "+91-9845033445", "Engineering", "Electronics & Communication", 4, "8.34");
-        Student s4 = createStudent("UNI2026IT004", "Sneha Iyer", "sneha.iyer@student.university.edu", "+91-9845044556", "Engineering", "Information Technology", 3, "8.67");
-        Student s5 = createStudent("UNI2026ME005", "Vikramaditya Joshi", "vikram.joshi@student.university.edu", "+91-9845055667", "Engineering", "Mechanical Engineering", 4, "7.95");
+        Student s1 = createStudent("UNI2026CS001", "Aarav Sharma", "aarav.sharma@student.university.edu", "+91-9845011223", "Engineering", "Computer Science & Engineering", 4, "8.92", "Male", false);
+        Student s2 = createStudent("UNI2026CS002", "Diya Nair", "diya.nair@student.university.edu", "+91-9845022334", "Engineering", "Computer Science & Engineering", 4, "9.15", "Female", false);
+        Student s3 = createStudent("UNI2026EC003", "Rohan Verma", "rohan.verma@student.university.edu", "+91-9845033445", "Engineering", "Electronics & Communication", 4, "8.34", "Male", true);
+        Student s4 = createStudent("UNI2026IT004", "Sneha Iyer", "sneha.iyer@student.university.edu", "+91-9845044556", "Engineering", "Information Technology", 3, "8.67", "Female", false);
+        Student s5 = createStudent("UNI2026ME005", "Vikramaditya Joshi", "vikram.joshi@student.university.edu", "+91-9845055667", "Engineering", "Mechanical Engineering", 4, "7.95", "Male", false);
+
+        seedAuthAndMasterSheet(officer, List.of(s1, s2, s3, s4, s5));
 
         // Pre-verify Diya Nair so both verified and pending/unverified flows can be tested immediately
         IdVerification v2 = new IdVerification();
@@ -174,6 +199,13 @@ public class DataSeeder implements CommandLineRunner {
             eq.setQuestionOrder(i + 1);
             examQuestionRepository.save(eq);
         }
+        for (Student st : List.of(s1, s2, s3, s4, s5)) {
+            ExamAssignment ea = new ExamAssignment();
+            ea.setExamination(upcomingExam);
+            ea.setStudent(st);
+            ea.setEligible(true);
+            examAssignmentRepository.save(ea);
+        }
 
         // Closed Completed Examination with Results & Violations
         Examination closedExam = new Examination();
@@ -190,6 +222,13 @@ public class DataSeeder implements CommandLineRunner {
         closedExam.setStatus(ExamStatus.CLOSED);
         closedExam.setCreatedBy(officer);
         closedExam = examinationRepository.save(closedExam);
+        for (Student st : List.of(s1, s2, s3, s4, s5)) {
+            ExamAssignment ea = new ExamAssignment();
+            ea.setExamination(closedExam);
+            ea.setStudent(st);
+            ea.setEligible(true);
+            examAssignmentRepository.save(ea);
+        }
 
         ExamAttempt completedAttempt1 = new ExamAttempt();
         completedAttempt1.setExamination(closedExam);
@@ -294,7 +333,7 @@ public class DataSeeder implements CommandLineRunner {
         notificationRepository.save(n1);
     }
 
-    private Student createStudent(String code, String name, String email, String phone, String dept, String branch, int year, String cgpa) {
+    private Student createStudent(String code, String name, String email, String phone, String dept, String branch, int year, String cgpa, String gender, boolean pwd) {
         Student s = new Student();
         s.setStudentCode(code);
         s.setFullName(name);
@@ -304,8 +343,196 @@ public class DataSeeder implements CommandLineRunner {
         s.setBranch(branch);
         s.setYearOfStudy(year);
         s.setCgpa(new BigDecimal(cgpa));
+        s.setGender(gender);
+        s.setPwd(pwd);
         s.setActive(true);
         return studentRepository.save(s);
+    }
+
+    private void seedAuthAndMasterSheet(Admin officer, List<Student> students) {
+        MasterSheetBatch batch = new MasterSheetBatch();
+        batch.setBatchName("2026 Placement Cohort (Seeded)");
+        batch.setOriginalFilename("seeded_master_cohort_2026.xlsx");
+        batch.setStatus(BatchStatus.ACTIVE);
+        batch.setTotalRows(students.size());
+        batch.setValidRows(students.size());
+        batch.setSavedRows(students.size());
+        batch.setFailedRows(0);
+        batch.setDuplicateRows(0);
+        batch.setInvalidRows(0);
+        batch.setUploadedByAdminId(officer.getId());
+        batch.setUploadedByEmail(officer.getEmail());
+        batch.setActivatedAt(LocalDateTime.now());
+        batch = masterSheetBatchRepository.save(batch);
+
+        int rowNum = 2;
+        for (Student s : students) {
+            s.setMasterSheetBatchId(batch.getId());
+            studentRepository.save(s);
+
+            MasterSheetRecord rec = new MasterSheetRecord();
+            rec.setBatch(batch);
+            rec.setRowNumber(rowNum++);
+            rec.setFullName(s.getFullName());
+            rec.setStudentCode(s.getStudentCode());
+            rec.setEmail(s.getEmail());
+            rec.setPhone(s.getPhone());
+            rec.setDepartment(s.getDepartment());
+            rec.setBranch(s.getBranch());
+            rec.setYearOfStudy(s.getYearOfStudy());
+            rec.setCgpa(s.getCgpa());
+            rec.setGender(s.getGender());
+            rec.setPwd(s.getPwd());
+            rec.setValidationStatus(MasterSheetValidationStatus.VALID);
+            rec.setValidationMessage("Validated");
+            rec.setLinkedStudentId(s.getId());
+            masterSheetRecordRepository.save(rec);
+
+            if (!userAccountRepository.existsByEmailIgnoreCase(s.getEmail())) {
+                UserAccount stuAcc = new UserAccount();
+                stuAcc.setEmail(s.getEmail());
+                stuAcc.setPasswordHash(passwordEncoder.encode(seedStudentPassword));
+                stuAcc.setRole("STUDENT");
+                stuAcc.setFullName(s.getFullName());
+                stuAcc.setDepartment(s.getDepartment());
+                stuAcc.setStudentId(s.getId());
+                stuAcc.setEmailVerified(true);
+                stuAcc.setActive(true);
+                userAccountRepository.save(stuAcc);
+            }
+        }
+
+        syncOfficerUserAccount(officer);
+    }
+
+    private void syncOfficerUserAccount(Admin officer) {
+        final Admin targetOfficer = officer;
+        userAccountRepository.findByAdminId(targetOfficer.getId())
+            .or(() -> userAccountRepository.findByEmailIgnoreCase(targetOfficer.getEmail()))
+            .ifPresentOrElse(existing -> {
+                String targetEmail = targetOfficer.getEmail().trim().toLowerCase();
+                boolean emailChanged = existing.getEmail() == null || !existing.getEmail().equalsIgnoreCase(targetEmail);
+                boolean emailAvailable = !emailChanged || !userAccountRepository.existsByEmailIgnoreCase(targetEmail);
+                boolean dirty = false;
+                if (emailAvailable && emailChanged) {
+                    existing.setEmail(targetEmail);
+                    dirty = true;
+                }
+                if (existing.getAdminId() == null) {
+                    existing.setAdminId(targetOfficer.getId());
+                    dirty = true;
+                }
+                if (targetOfficer.getFullName() != null && !targetOfficer.getFullName().equals(existing.getFullName())) {
+                    existing.setFullName(targetOfficer.getFullName());
+                    dirty = true;
+                }
+                if (targetOfficer.getDepartment() != null && !targetOfficer.getDepartment().equals(existing.getDepartment())) {
+                    existing.setDepartment(targetOfficer.getDepartment());
+                    dirty = true;
+                }
+                if (dirty) {
+                    userAccountRepository.save(existing);
+                }
+            }, () -> {
+                UserAccount offAcc = new UserAccount();
+                offAcc.setEmail(targetOfficer.getEmail().trim().toLowerCase());
+                offAcc.setPasswordHash(passwordEncoder.encode(seedOfficerPassword));
+                offAcc.setRole("OFFICER");
+                offAcc.setFullName(targetOfficer.getFullName());
+                offAcc.setEmployeeId(targetOfficer.getEmployeeCode());
+                offAcc.setDepartment(targetOfficer.getDepartment());
+                offAcc.setAdminId(targetOfficer.getId());
+                offAcc.setEmailVerified(true);
+                offAcc.setActive(Boolean.TRUE.equals(targetOfficer.getActive()));
+                userAccountRepository.save(offAcc);
+            });
+    }
+
+    private void ensureExistingAccountsSeeded() {
+        List<Student> existingStudents = studentRepository.findAll();
+        Admin officer = adminRepository.findAllByOrderByIdAsc().stream().findFirst().orElseGet(() -> {
+            Admin a = new Admin();
+            a.setEmployeeCode("PO-2026-01");
+            a.setFullName("Placement Officer");
+            a.setEmail("tap@nitandhra.ac.in");
+            a.setDesignation("Chief Placement Officer");
+            a.setDepartment("Training & Placement Cell");
+            return adminRepository.save(a);
+        });
+
+        MasterSheetBatch activeBatch = masterSheetBatchRepository
+                .findFirstByStatusOrderByActivatedAtDesc(BatchStatus.ACTIVE)
+                .orElse(null);
+
+        if (activeBatch == null && !existingStudents.isEmpty()) {
+            seedAuthAndMasterSheet(officer, existingStudents);
+            return;
+        }
+
+        for (Student s : existingStudents) {
+            if (!userAccountRepository.existsByStudentId(s.getId())
+                    && !userAccountRepository.existsByEmailIgnoreCase(s.getEmail())) {
+                String normEmail = s.getEmail().trim().toLowerCase();
+                String initialPass = normEmail.contains("@")
+                        ? normEmail.substring(0, normEmail.indexOf('@'))
+                        : seedStudentPassword;
+                UserAccount stuAcc = new UserAccount();
+                stuAcc.setEmail(normEmail);
+                stuAcc.setPasswordHash(passwordEncoder.encode(initialPass));
+                stuAcc.setRole("STUDENT");
+                stuAcc.setFullName(s.getFullName());
+                stuAcc.setDepartment(s.getDepartment());
+                stuAcc.setStudentId(s.getId());
+                stuAcc.setEmailVerified(true);
+                stuAcc.setActive(Boolean.TRUE.equals(s.getActive()));
+                stuAcc.setMustChangePassword(true);
+                userAccountRepository.save(stuAcc);
+            }
+        }
+        // Repair any valid MasterSheetRecord rows in the active batch lacking a linked account
+        if (activeBatch != null) {
+            for (MasterSheetRecord rec : masterSheetRecordRepository.findByBatchIdOrderByRowNumberAsc(activeBatch.getId())) {
+                if (rec.getValidationStatus() != MasterSheetValidationStatus.VALID || rec.getEmail() == null) {
+                    continue;
+                }
+                String normEmail = rec.getEmail().trim().toLowerCase();
+                Student s = studentRepository.findByStudentCodeIgnoreCase(rec.getStudentCode())
+                        .or(() -> studentRepository.findByEmailIgnoreCase(normEmail))
+                        .orElseGet(() -> {
+                            Student ns = new Student();
+                            ns.setStudentCode(rec.getStudentCode());
+                            ns.setFullName(rec.getFullName());
+                            ns.setEmail(normEmail);
+                            ns.setDepartment(rec.getDepartment());
+                            ns.setBranch(rec.getBranch());
+                            ns.setYearOfStudy(rec.getYearOfStudy() != null ? rec.getYearOfStudy() : 4);
+                            ns.setCgpa(rec.getCgpa());
+                            ns.setGender(rec.getGender() != null ? rec.getGender() : "Unspecified");
+                            ns.setPwd(Boolean.TRUE.equals(rec.getPwd()));
+                            ns.setMasterSheetBatchId(activeBatch.getId());
+                            ns.setActive(true);
+                            return studentRepository.save(ns);
+                        });
+                if (!userAccountRepository.existsByStudentId(s.getId())
+                        && !userAccountRepository.existsByEmailIgnoreCase(normEmail)) {
+                    String initialPass = normEmail.contains("@")
+                            ? normEmail.substring(0, normEmail.indexOf('@'))
+                            : seedStudentPassword;
+                    UserAccount acc = new UserAccount();
+                    acc.setEmail(normEmail);
+                    acc.setPasswordHash(passwordEncoder.encode(initialPass));
+                    acc.setRole("STUDENT");
+                    acc.setFullName(s.getFullName());
+                    acc.setDepartment(s.getDepartment());
+                    acc.setStudentId(s.getId());
+                    acc.setEmailVerified(true);
+                    acc.setActive(true);
+                    acc.setMustChangePassword(true);
+                    userAccountRepository.save(acc);
+                }
+            }
+        }
+        syncOfficerUserAccount(officer);
     }
 
     private Question createQuestion(

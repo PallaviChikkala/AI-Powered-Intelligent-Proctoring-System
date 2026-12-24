@@ -153,6 +153,8 @@ class SupportingEvidenceMonitor:
         face_count: int = 1,
         screenshot_capture_fn: Optional[Callable[[str], Optional[str]]] = None,
         annotated_capture_fn: Optional[Callable[[Sequence[DetectedObject]], Optional[str]]] = None,
+        priority_tile_index: Optional[int] = None,
+        priority_crop_box: Optional[tuple] = None,
     ) -> Dict[str, object]:
         """Return supporting evidence dict; never flags cheating on its own."""
         face_count = max(0, int(face_count))
@@ -173,16 +175,22 @@ class SupportingEvidenceMonitor:
                     )
 
                 self.last_persons = self.person_detector.filter_persons(full_objects)
-                priority_tile = (
+                internal_priority_tile = (
                     self._active_phone_tile_index
                     if self._phone_active
                     else self._pending_phone_tile_index
+                )
+                effective_priority_tile = (
+                    priority_tile_index
+                    if priority_tile_index is not None
+                    else internal_priority_tile
                 )
                 candidate_phones = self.phone_detector.detect(
                     rgb_frame,
                     timestamp_ms=timestamp_ms,
                     precomputed_full_frame=full_objects,
-                    priority_tile_index=priority_tile,
+                    priority_tile_index=effective_priority_tile,
+                    priority_crop_box=priority_crop_box,
                 )
                 inference_duration_ms = round((time.perf_counter() - t_inf_start) * 1000.0, 2)
 
@@ -329,10 +337,16 @@ class SupportingEvidenceMonitor:
                         (obj.label, round(float(obj.score), 4)) for obj in full_objects
                     ],
                     "raw_phone_confidences_before_filter": raw_scores,
+                    "full_frame_evaluated": phone_diag.get("full_frame_evaluated", True),
+                    "full_frame_source": phone_diag.get("full_frame_source", "precomputed"),
                     "full_frame_detections": phone_diag.get("full_frame_detections", 0),
                     "crop_detections": phone_diag.get("crop_detections", 0),
                     "crops_evaluated": phone_diag.get("crops_evaluated", 0),
                     "evaluated_crops": phone_diag.get("evaluated_crops", []),
+                    "rejected_candidates": phone_diag.get("rejected_candidates", []),
+                    "filtered_candidates": phone_diag.get("filtered_candidates", []),
+                    "priority_tile_index": phone_diag.get("priority_tile_index"),
+                    "priority_crop_box": phone_diag.get("priority_crop_box"),
                     "detection_methods": phone_diag.get("detection_methods", []),
                     "early_exit": phone_diag.get("early_exit", False),
                     "pending_confirm_count": self._pending_phone_count,
@@ -358,7 +372,7 @@ class SupportingEvidenceMonitor:
                         f"phone_detected={len(self.last_phones) > 0}"
                     )
 
-                if self.verbose_logging or self.last_phones:
+                if self.verbose_logging:
                     print(
                         f"[PHONE EVIDENCE] detected={len(self.last_phones) > 0}, "
                         f"count={len(self.last_phones)} | diag={self.last_diagnostics}"

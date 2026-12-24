@@ -38,7 +38,7 @@ const CAPABILITIES = [
     tone: 'text-secondary bg-secondary/10'
   },
   {
-    title: 'AI Question Bank & Generator',
+    title: 'AI Question Generator & Diagrams',
     desc: 'Upload PDF/DOCX study materials or Google Drive links to generate Easy, Medium, and Hard MCQs with officer approval.',
     icon: Sparkles,
     tone: 'text-accent bg-accent/10'

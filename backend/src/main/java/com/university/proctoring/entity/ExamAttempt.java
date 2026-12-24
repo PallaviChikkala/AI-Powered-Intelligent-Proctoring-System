@@ -66,6 +66,39 @@ public class ExamAttempt {
     @Column(name = "client_browser_info", length = 255)
     private String clientBrowserInfo;
 
+    @Column(name = "tab_switch_count", nullable = false)
+    private Integer tabSwitchCount = 0;
+
+    @Column(name = "screen_share_interruption_count", nullable = false)
+    private Integer screenShareInterruptionCount = 0;
+
+    @Column(name = "submission_reason", length = 48)
+    private String submissionReason;
+
+    @Column(name = "live_face_count")
+    private Integer liveFaceCount = 0;
+
+    @Column(name = "live_face_status", length = 32)
+    private String liveFaceStatus = "UNKNOWN";
+
+    @Column(name = "live_phone_detected", nullable = false)
+    private Boolean livePhoneDetected = false;
+
+    @Column(name = "live_additional_person_detected", nullable = false)
+    private Boolean liveAdditionalPersonDetected = false;
+
+    @Column(name = "live_gaze_direction", length = 32)
+    private String liveGazeDirection = "UNKNOWN";
+
+    @Column(name = "live_head_pose_direction", length = 32)
+    private String liveHeadPoseDirection = "UNKNOWN";
+
+    @Column(name = "ai_service_status", length = 32)
+    private String aiServiceStatus = "INITIALIZING";
+
+    @Column(name = "ai_last_analyzed_at")
+    private LocalDateTime aiLastAnalyzedAt;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public Examination getExamination() { return examination; }
@@ -98,4 +131,26 @@ public class ExamAttempt {
     public void setLastHeartbeatAt(LocalDateTime lastHeartbeatAt) { this.lastHeartbeatAt = lastHeartbeatAt; }
     public String getClientBrowserInfo() { return clientBrowserInfo; }
     public void setClientBrowserInfo(String clientBrowserInfo) { this.clientBrowserInfo = clientBrowserInfo; }
+    public Integer getTabSwitchCount() { return tabSwitchCount; }
+    public void setTabSwitchCount(Integer tabSwitchCount) { this.tabSwitchCount = tabSwitchCount; }
+    public Integer getScreenShareInterruptionCount() { return screenShareInterruptionCount; }
+    public void setScreenShareInterruptionCount(Integer screenShareInterruptionCount) { this.screenShareInterruptionCount = screenShareInterruptionCount; }
+    public String getSubmissionReason() { return submissionReason; }
+    public void setSubmissionReason(String submissionReason) { this.submissionReason = submissionReason; }
+    public Integer getLiveFaceCount() { return liveFaceCount; }
+    public void setLiveFaceCount(Integer liveFaceCount) { this.liveFaceCount = liveFaceCount; }
+    public String getLiveFaceStatus() { return liveFaceStatus; }
+    public void setLiveFaceStatus(String liveFaceStatus) { this.liveFaceStatus = liveFaceStatus; }
+    public Boolean getLivePhoneDetected() { return livePhoneDetected; }
+    public void setLivePhoneDetected(Boolean livePhoneDetected) { this.livePhoneDetected = livePhoneDetected; }
+    public Boolean getLiveAdditionalPersonDetected() { return liveAdditionalPersonDetected; }
+    public void setLiveAdditionalPersonDetected(Boolean liveAdditionalPersonDetected) { this.liveAdditionalPersonDetected = liveAdditionalPersonDetected; }
+    public String getLiveGazeDirection() { return liveGazeDirection; }
+    public void setLiveGazeDirection(String liveGazeDirection) { this.liveGazeDirection = liveGazeDirection; }
+    public String getLiveHeadPoseDirection() { return liveHeadPoseDirection; }
+    public void setLiveHeadPoseDirection(String liveHeadPoseDirection) { this.liveHeadPoseDirection = liveHeadPoseDirection; }
+    public String getAiServiceStatus() { return aiServiceStatus; }
+    public void setAiServiceStatus(String aiServiceStatus) { this.aiServiceStatus = aiServiceStatus; }
+    public LocalDateTime getAiLastAnalyzedAt() { return aiLastAnalyzedAt; }
+    public void setAiLastAnalyzedAt(LocalDateTime aiLastAnalyzedAt) { this.aiLastAnalyzedAt = aiLastAnalyzedAt; }
 }

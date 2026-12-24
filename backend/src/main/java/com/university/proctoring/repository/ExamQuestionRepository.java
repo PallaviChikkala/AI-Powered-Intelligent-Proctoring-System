@@ -10,6 +10,11 @@ public interface ExamQuestionRepository extends JpaRepository<ExamQuestion, Long
     @Query("SELECT eq FROM ExamQuestion eq JOIN FETCH eq.question q LEFT JOIN FETCH q.options WHERE eq.examination.id = :examId ORDER BY eq.questionOrder ASC")
     List<ExamQuestion> findByExaminationIdWithQuestions(@Param("examId") Long examId);
 
+    @Query("SELECT eq FROM ExamQuestion eq JOIN FETCH eq.examination e WHERE eq.question.id = :questionId")
+    List<ExamQuestion> findByQuestionIdWithExamination(@Param("questionId") Long questionId);
+
     void deleteByExaminationId(Long examId);
-    long countByExaminationId(Long examId);
+    void deleteByQuestionId(Long questionId);
+    long countByExaminationId(Long examinationId);
+    boolean existsByExaminationIdAndQuestionId(Long examinationId, Long questionId);
 }

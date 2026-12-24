@@ -5,6 +5,7 @@ proof of cheating. Gracefully disables itself if no local EfficientDet .tflite
 model file is present, introducing zero extra dependencies or downloads.
 """
 
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 import time
@@ -91,6 +92,70 @@ def compute_containment(box_a: Tuple[int, int, int, int], box_b: Tuple[int, int,
     if min_area <= 0:
         return 0.0
     return inter / float(min_area)
+
+
+def expand_bbox_to_crop(
+    bbox: Optional[Tuple[int, int, int, int]],
+    frame_width: int,
+    frame_height: int,
+    pad_scale: float = 2.6,
+    min_crop_size: int = 200,
+) -> Optional[Tuple[int, int, int, int]]:
+    """Build a bounded tracking ROI crop centered on a suspected/confirmed phone box."""
+    if bbox is None or len(bbox) != 4 or frame_width <= 0 or frame_height <= 0:
+        return None
+    x1, y1, x2, y2 = (int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3]))
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+    cx = (x1 + x2) * 0.5
+    cy = (y1 + y2) * 0.5
+
+    target_w = min(frame_width, max(int(round(bw * pad_scale)), min_crop_size))
+    target_h = min(frame_height, max(int(round(bh * pad_scale)), min_crop_size))
+    # Keep crop roughly balanced so slim vertical/tilted phones get surrounding hand context
+    side = min(max(frame_width, frame_height), max(target_w, target_h))
+    crop_w = min(frame_width, side)
+    crop_h = min(frame_height, side)
+
+    rx1 = int(round(cx - crop_w * 0.5))
+    ry1 = int(round(cy - crop_h * 0.5))
+    rx1 = max(0, min(frame_width - crop_w, rx1))
+    ry1 = max(0, min(frame_height - crop_h, ry1))
+    return (rx1, ry1, rx1 + crop_w, ry1 + crop_h)
+
+
+def is_spatially_associated(
+    box_a: Tuple[int, int, int, int],
+    box_b: Tuple[int, int, int, int],
+    iou_threshold: float = 0.12,
+    containment_threshold: float = 0.50,
+    max_center_dist_ratio: float = 0.75,
+) -> Tuple[bool, str]:
+    """Check whether two phone detections likely refer to the same physical phone."""
+    iou = compute_iou(box_a, box_b)
+    if iou >= iou_threshold:
+        return True, f"iou={iou:.3f}"
+
+    containment = compute_containment(box_a, box_b)
+    if containment >= containment_threshold:
+        return True, f"containment={containment:.3f}"
+
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    aw, ah = max(1, ax2 - ax1), max(1, ay2 - ay1)
+    bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+    area_a, area_b = aw * ah, bw * bh
+    area_ratio = max(area_a, area_b) / float(max(1, min(area_a, area_b)))
+    if area_ratio <= 5.0:
+        acx, acy = (ax1 + ax2) * 0.5, (ay1 + ay2) * 0.5
+        bcx, bcy = (bx1 + bx2) * 0.5, (by1 + by2) * 0.5
+        dist = math.hypot(acx - bcx, acy - bcy)
+        ref_diag = max(math.hypot(aw, ah), math.hypot(bw, bh))
+        ratio = dist / float(max(1.0, ref_diag))
+        if ratio <= max_center_dist_ratio:
+            return True, f"center_dist_ratio={ratio:.3f}"
+
+    return False, f"iou={iou:.3f},containment={containment:.3f}"
 
 
 def apply_nms(
@@ -320,22 +385,31 @@ class PhoneDetector:
     def status_message(self) -> str:
         return self._shared.status_message
 
+    def _box_rejection_reason(
+        self,
+        bbox: Tuple[int, int, int, int],
+        frame_shape: Optional[Tuple[int, int]] = None,
+    ) -> Optional[str]:
+        x1, y1, x2, y2 = bbox
+        w = x2 - x1
+        h = y2 - y1
+        if w <= 0 or h <= 0:
+            return "invalid_bounds"
+        if w < self.min_box_size_px or h < self.min_box_size_px:
+            return f"box_too_small({w}x{h}<{self.min_box_size_px}px)"
+        if frame_shape is not None:
+            frame_h, frame_w = frame_shape
+            frame_area = frame_h * frame_w
+            if frame_area > 0 and ((w * h) / float(frame_area)) > self.max_area_ratio:
+                return f"box_area_too_large({(w * h) / float(frame_area):.2f}>{self.max_area_ratio:.2f})"
+        return None
+
     def _is_valid_phone_box(
         self,
         bbox: Tuple[int, int, int, int],
         frame_shape: Optional[Tuple[int, int]] = None,
     ) -> bool:
-        x1, y1, x2, y2 = bbox
-        w = x2 - x1
-        h = y2 - y1
-        if w < self.min_box_size_px or h < self.min_box_size_px:
-            return False
-        if frame_shape is not None:
-            frame_h, frame_w = frame_shape
-            frame_area = frame_h * frame_w
-            if frame_area > 0 and ((w * h) / float(frame_area)) > self.max_area_ratio:
-                return False
-        return True
+        return self._box_rejection_reason(bbox, frame_shape=frame_shape) is None
 
     def filter_phones(
         self,
@@ -359,6 +433,8 @@ class PhoneDetector:
         raw_scores_out: Optional[List[Tuple[str, float]]] = None,
         crop_index: Optional[int] = None,
         crop_diag_out: Optional[List[Dict[str, object]]] = None,
+        rejected_out: Optional[List[Dict[str, object]]] = None,
+        detection_method: str = "crop",
     ) -> List[DetectedObject]:
         """Run shared detector on a resized crop and map boxes back to original frame."""
         frame_h, frame_w = rgb_frame.shape[:2]
@@ -387,25 +463,50 @@ class PhoneDetector:
             score_val = round(float(obj.score), 4)
             crop_raw_scores.append(score_val)
             if raw_scores_out is not None:
-                raw_scores_out.append(("crop", score_val))
-            if obj.score < self.score_threshold:
-                continue
+                raw_scores_out.append((detection_method, score_val))
             bx1, by1, bx2, by2 = obj.bbox
             ox1 = max(0, min(frame_w, cx1 + int(round(bx1 * scale_x))))
             oy1 = max(0, min(frame_h, cy1 + int(round(by1 * scale_y))))
             ox2 = max(0, min(frame_w, cx1 + int(round(bx2 * scale_x))))
             oy2 = max(0, min(frame_h, cy1 + int(round(by2 * scale_y))))
-            if ox2 <= ox1 or oy2 <= oy1:
-                continue
             mapped_box = (ox1, oy1, ox2, oy2)
-            if not self._is_valid_phone_box(mapped_box, frame_shape=(frame_h, frame_w)):
+            if obj.score < self.score_threshold:
+                if rejected_out is not None:
+                    rejected_out.append({
+                        "source": detection_method,
+                        "crop_index": crop_index,
+                        "score": score_val,
+                        "bbox": mapped_box,
+                        "reason": f"below_score_threshold({score_val:.4f}<{self.score_threshold:.4f})",
+                    })
+                continue
+            if ox2 <= ox1 or oy2 <= oy1:
+                if rejected_out is not None:
+                    rejected_out.append({
+                        "source": detection_method,
+                        "crop_index": crop_index,
+                        "score": score_val,
+                        "bbox": mapped_box,
+                        "reason": "invalid_bounds",
+                    })
+                continue
+            reject_reason = self._box_rejection_reason(mapped_box, frame_shape=(frame_h, frame_w))
+            if reject_reason is not None:
+                if rejected_out is not None:
+                    rejected_out.append({
+                        "source": detection_method,
+                        "crop_index": crop_index,
+                        "score": score_val,
+                        "bbox": mapped_box,
+                        "reason": reject_reason,
+                    })
                 continue
             mapped.append(
                 DetectedObject(
                     label=obj.label,
                     score=obj.score,
                     bbox=mapped_box,
-                    detection_method="crop",
+                    detection_method=detection_method,
                     crop_index=crop_index,
                 )
             )
@@ -413,6 +514,7 @@ class PhoneDetector:
             crop_diag_out.append(
                 {
                     "crop_index": crop_index,
+                    "method": detection_method,
                     "crop_box": crop_box,
                     "raw_phone_scores": crop_raw_scores,
                     "mapped_count": len(mapped),
@@ -426,34 +528,57 @@ class PhoneDetector:
         timestamp_ms: Optional[int] = None,
         precomputed_full_frame: Optional[Sequence[DetectedObject]] = None,
         priority_tile_index: Optional[int] = None,
+        priority_crop_box: Optional[Tuple[int, int, int, int]] = None,
     ) -> List[DetectedObject]:
-        """Detect cell phones in an RGB frame using full-frame + multi-scale crops."""
+        """Detect cell phones in an RGB frame using full-frame + multi-scale/tracking crops."""
         if not self._shared.available or rgb_frame is None or rgb_frame.size == 0:
             self.last_diagnostics = {}
             return []
 
         t0 = time.perf_counter()
         frame_h, frame_w = rgb_frame.shape[:2]
+        full_frame_source = "precomputed" if precomputed_full_frame is not None else "computed"
         full_objects = (
             list(precomputed_full_frame)
             if precomputed_full_frame is not None
             else self._shared.detect(rgb_frame, timestamp_ms=timestamp_ms)
         )
-        raw_phone_scores: List[Tuple[str, float]] = [
-            ("full-frame", round(float(obj.score), 4))
-            for obj in full_objects
-            if obj.label in self.PHONE_LABELS
-        ]
+        raw_phone_scores: List[Tuple[str, float]] = []
+        rejected_candidates: List[Dict[str, object]] = []
+        full_candidates: List[DetectedObject] = []
 
-        full_candidates: List[DetectedObject] = [
-            DetectedObject(
-                label=obj.label,
-                score=obj.score,
-                bbox=obj.bbox,
-                detection_method=obj.detection_method or "full-frame",
+        for obj in full_objects:
+            if obj.label not in self.PHONE_LABELS:
+                continue
+            score_val = round(float(obj.score), 4)
+            raw_phone_scores.append(("full-frame", score_val))
+            if obj.score < self.score_threshold:
+                rejected_candidates.append({
+                    "source": "full-frame",
+                    "crop_index": None,
+                    "score": score_val,
+                    "bbox": obj.bbox,
+                    "reason": f"below_score_threshold({score_val:.4f}<{self.score_threshold:.4f})",
+                })
+                continue
+            reject_reason = self._box_rejection_reason(obj.bbox, frame_shape=(frame_h, frame_w))
+            if reject_reason is not None:
+                rejected_candidates.append({
+                    "source": "full-frame",
+                    "crop_index": None,
+                    "score": score_val,
+                    "bbox": obj.bbox,
+                    "reason": reject_reason,
+                })
+                continue
+            full_candidates.append(
+                DetectedObject(
+                    label=obj.label,
+                    score=obj.score,
+                    bbox=obj.bbox,
+                    detection_method=obj.detection_method or "full-frame",
+                )
             )
-            for obj in self.filter_phones(full_objects, frame_shape=(frame_h, frame_w))
-        ]
 
         crop_candidates: List[DetectedObject] = []
         evaluated_crops_diag: List[Dict[str, object]] = []
@@ -470,6 +595,32 @@ class PhoneDetector:
                 include_center_crop=self.include_center_crop,
                 include_edge_crops=self.include_edge_crops,
             )
+
+            # Optional tracking ROI crop centered on previously suspected/confirmed bbox
+            valid_tracking_box: Optional[Tuple[int, int, int, int]] = None
+            if priority_crop_box is not None and len(priority_crop_box) == 4:
+                tx1 = max(0, min(frame_w, int(priority_crop_box[0])))
+                ty1 = max(0, min(frame_h, int(priority_crop_box[1])))
+                tx2 = max(0, min(frame_w, int(priority_crop_box[2])))
+                ty2 = max(0, min(frame_h, int(priority_crop_box[3])))
+                if tx2 > tx1 and ty2 > ty1:
+                    valid_tracking_box = (tx1, ty1, tx2, ty2)
+
+            if valid_tracking_box is not None:
+                crop_candidates.extend(
+                    self._detect_on_crop(
+                        rgb_frame,
+                        valid_tracking_box,
+                        timestamp_ms=timestamp_ms,
+                        raw_scores_out=raw_phone_scores,
+                        crop_index=-1,
+                        crop_diag_out=evaluated_crops_diag,
+                        rejected_out=rejected_candidates,
+                        detection_method="crop",
+                    )
+                )
+                crops_evaluated += 1
+
             if tiles:
                 if self.crops_per_cycle is not None and self.crops_per_cycle < len(tiles):
                     selected: List[Tuple[int, Tuple[int, int, int, int]]] = []
@@ -478,8 +629,10 @@ class PhoneDetector:
                         priority_tile_index is not None
                         and 0 <= priority_tile_index < len(tiles)
                     ):
-                        selected.append((priority_tile_index, tiles[priority_tile_index]))
-                        used_indices.add(priority_tile_index)
+                        p_box = tiles[priority_tile_index]
+                        if valid_tracking_box is None or compute_iou(valid_tracking_box, p_box) < 0.85:
+                            selected.append((priority_tile_index, p_box))
+                            used_indices.add(priority_tile_index)
 
                     steps = 0
                     while len(selected) < self.crops_per_cycle and steps < len(tiles):
@@ -487,11 +640,18 @@ class PhoneDetector:
                         self._tile_cursor = (self._tile_cursor + 1) % len(tiles)
                         steps += 1
                         if idx not in used_indices:
-                            selected.append((idx, tiles[idx]))
+                            t_box = tiles[idx]
+                            if valid_tracking_box is not None and compute_iou(valid_tracking_box, t_box) >= 0.85:
+                                continue
+                            selected.append((idx, t_box))
                             used_indices.add(idx)
                 else:
-                    selected = list(enumerate(tiles))
-                crops_evaluated = len(selected)
+                    selected = [
+                        (idx, t_box)
+                        for idx, t_box in enumerate(tiles)
+                        if valid_tracking_box is None or compute_iou(valid_tracking_box, t_box) < 0.85
+                    ]
+                crops_evaluated += len(selected)
                 for tile_idx, tile_box in selected:
                     crop_candidates.extend(
                         self._detect_on_crop(
@@ -501,6 +661,8 @@ class PhoneDetector:
                             raw_scores_out=raw_phone_scores,
                             crop_index=tile_idx,
                             crop_diag_out=evaluated_crops_diag,
+                            rejected_out=rejected_candidates,
+                            detection_method="crop",
                         )
                     )
 
@@ -510,11 +672,25 @@ class PhoneDetector:
             containment_threshold=self.containment_threshold,
         )
         self.last_diagnostics = {
+            "full_frame_evaluated": True,
+            "full_frame_source": full_frame_source,
             "raw_phone_confidences_before_filter": raw_phone_scores,
+            "rejected_candidates": rejected_candidates,
+            "filtered_candidates": [
+                {
+                    "score": round(float(obj.score), 4),
+                    "bbox": obj.bbox,
+                    "method": obj.detection_method,
+                    "crop_index": obj.crop_index,
+                }
+                for obj in merged
+            ],
             "full_frame_detections": len(full_candidates),
             "crop_detections": len(crop_candidates),
             "crops_evaluated": crops_evaluated,
             "evaluated_crops": evaluated_crops_diag,
+            "priority_tile_index": priority_tile_index,
+            "priority_crop_box": priority_crop_box,
             "early_exit": early_exit,
             "merged_detections": len(merged),
             "detection_methods": sorted({obj.detection_method for obj in merged}),

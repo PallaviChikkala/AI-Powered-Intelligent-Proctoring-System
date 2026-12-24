@@ -1,9 +1,13 @@
 package com.university.proctoring.dto;
 
+import com.university.proctoring.entity.enums.AnswerEvaluationStatus;
 import com.university.proctoring.entity.enums.AttemptStatus;
 import com.university.proctoring.entity.enums.PublicationStatus;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 public class ResultDto {
 
@@ -25,7 +29,6 @@ public class ResultDto {
         private Integer obtainedMarks;
         private Integer totalMarks;
         private BigDecimal percentage;
-        private Boolean passed;
         private PublicationStatus publicationStatus;
         private LocalDateTime publishedAt;
         private LocalDateTime evaluatedAt;
@@ -64,8 +67,6 @@ public class ResultDto {
         public void setTotalMarks(Integer totalMarks) { this.totalMarks = totalMarks; }
         public BigDecimal getPercentage() { return percentage; }
         public void setPercentage(BigDecimal percentage) { this.percentage = percentage; }
-        public Boolean getPassed() { return passed; }
-        public void setPassed(Boolean passed) { this.passed = passed; }
         public PublicationStatus getPublicationStatus() { return publicationStatus; }
         public void setPublicationStatus(PublicationStatus publicationStatus) { this.publicationStatus = publicationStatus; }
         public LocalDateTime getPublishedAt() { return publishedAt; }
@@ -73,4 +74,66 @@ public class ResultDto {
         public LocalDateTime getEvaluatedAt() { return evaluatedAt; }
         public void setEvaluatedAt(LocalDateTime evaluatedAt) { this.evaluatedAt = evaluatedAt; }
     }
+
+    public record AnswerDetailView(
+        Long answerId,
+        Long questionId,
+        String questionText,
+        String questionType,
+        Integer maxMarks,
+        String selectedOptionText,
+        String submittedTextAnswer,
+        Boolean submittedBooleanAnswer,
+        String expectedAnswer,
+        String markingRubric,
+        Integer marksAwarded,
+        AnswerEvaluationStatus evaluationStatus,
+        String evaluatorRemarks
+    ) {}
+
+    public record SubjectiveGradeRequest(
+        @NotNull @Min(0) Integer marksAwarded,
+        String evaluatorRemarks
+    ) {}
+
+    public record OfficerStudentExamRow(
+        Long studentId,
+        String studentCode,
+        String fullName,
+        String email,
+        String branch,
+        BigDecimal cgpa,
+        String gender,
+        Boolean pwd,
+        String idVerificationStatus,
+        Long attemptId,
+        String attendanceStatus,
+        LocalDateTime startedAt,
+        LocalDateTime submittedAt,
+        String submissionReason,
+        Integer screenShareInterruptions,
+        Integer tabSwitchCount,
+        Integer totalViolations,
+        Integer obtainedMarks,
+        Integer totalMarks,
+        BigDecimal percentage,
+        PublicationStatus publicationStatus,
+        Integer subjectivePendingCount
+    ) {}
+
+    public record OfficerExamReportResponse(
+        Long examinationId,
+        String examCode,
+        String title,
+        String status,
+        Integer totalMarks,
+        Integer passingMarks,
+        Boolean releaseResultsAutomatically,
+        int eligibleCount,
+        int startedCount,
+        int submittedCount,
+        int autoSubmittedCount,
+        int notAttendedCount,
+        List<OfficerStudentExamRow> rows
+    ) {}
 }
