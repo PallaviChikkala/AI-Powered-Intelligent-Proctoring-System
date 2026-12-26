@@ -5,6 +5,7 @@ import com.university.proctoring.dto.ExamAttemptDto;
 import com.university.proctoring.dto.ResultDto;
 import com.university.proctoring.security.RequiredRole;
 import com.university.proctoring.service.ExamAttemptService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,17 +16,21 @@ import java.util.Map;
 public class ExamAttemptController {
 
     private final ExamAttemptService examAttemptService;
+    private final SebController sebController;
 
-    public ExamAttemptController(ExamAttemptService examAttemptService) {
+    public ExamAttemptController(ExamAttemptService examAttemptService, SebController sebController) {
         this.examAttemptService = examAttemptService;
+        this.sebController = sebController;
     }
 
     @PostMapping("/start")
     @RequiredRole({"ROLE_STUDENT"})
     public ApiResponse<ExamAttemptDto.AttemptSessionResponse> start(
-            @Valid @RequestBody ExamAttemptDto.StartRequest req
+            @Valid @RequestBody ExamAttemptDto.StartRequest req,
+            HttpServletRequest request
     ) {
-        return ApiResponse.ok("Examination session initialized", examAttemptService.startOrResume(req));
+        boolean sebVerified = sebController.isRequestSebVerified(request);
+        return ApiResponse.ok("Examination session initialized", examAttemptService.startOrResume(req, sebVerified));
     }
 
     @GetMapping("/{attemptId}")

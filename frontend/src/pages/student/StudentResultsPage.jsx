@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, BarChart3, Printer, TrendingUp } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api } from '../../api/client';
@@ -6,12 +6,7 @@ import { usePortal } from '../../context/PortalContext';
 import { useTheme } from '../../context/ThemeContext';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+import StatCard from '../../components/StatCard';
 
 function computePercentage(obtained, total, fallback = 0) {
   const tot = Number(total);
@@ -65,7 +60,7 @@ export default function StudentResultsPage() {
       <PageHeader
         eyebrow="Academic Transcript"
         title="Examination Results"
-        description="Official marks, accuracy breakdown, and 3D performance analytics for your placement assessments."
+        description="Official marks, accuracy breakdown, and performance analytics for your placement assessments."
         actions={
           <button type="button" onClick={() => window.print()} className="btn-secondary text-xs">
             <Printer className="w-3.5 h-3.5" /> Print Transcript
@@ -73,43 +68,16 @@ export default function StudentResultsPage() {
         }
       />
 
-      <Scene3DBanner
-        scene="student-results"
-        badge="3D Performance Studio"
-        title="Academic Score & Achievement"
-        subtitle="Visualizing your published marks obtained and percentage scores."
-      />
-
-      {/* 3D Summary KPIs + 3D Analytics Visual */}
-      <SectionReveal3D className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <TiltCard3D className="lg:col-span-4 glass-3d p-5 flex items-center justify-between gap-4" maxTilt={4}>
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
-              Performance Summary
-            </p>
-            <h3 className="text-base font-bold text-ink mt-1">Assessment Analytics</h3>
-            <p className="text-xs text-ink-muted mt-1">
-              {published.length} published out of {results.length} recorded assessments.
-            </p>
-          </div>
-          <div className="w-20 h-20 shrink-0">
-            <Suspense fallback={null}>
-              <FeatureScene3D variant="analytics-orb" className="w-20 h-20" />
-            </Suspense>
-          </div>
-        </TiltCard3D>
-
-        <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <StatCard3D label="Total Results" value={results.length} icon={Award} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Average Score" value={avgPct} suffix="%" icon={TrendingUp} tone="text-secondary bg-secondary/10" />
-          <StatCard3D label="Highest Score" value={highestPct} suffix="%" icon={BarChart3} tone="text-accent bg-accent/10" />
-        </div>
-      </SectionReveal3D>
+      {/* Summary KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <StatCard label="Total Results" value={results.length} icon={Award} tone="text-primary bg-primary/10" />
+        <StatCard label="Average Score" value={avgPct} suffix="%" icon={TrendingUp} tone="text-secondary bg-secondary/10" />
+        <StatCard label="Highest Score" value={highestPct} suffix="%" icon={BarChart3} tone="text-accent bg-accent/10" />
+      </div>
 
       {/* Performance Chart */}
       {published.length > 0 && (
-        <SectionReveal3D>
-          <TiltCard3D className="p-5" maxTilt={2}>
+        <div className="enterprise-card p-5">
             <h3 className="text-sm font-semibold text-ink mb-1">Score Distribution (%)</h3>
             <p className="text-xs text-ink-muted mb-4">Published examination percentage breakdown</p>
             <div className="h-56">
@@ -123,11 +91,10 @@ export default function StudentResultsPage() {
                 </BarChart>
               </ResponsiveContainer>
             </div>
-          </TiltCard3D>
-        </SectionReveal3D>
+        </div>
       )}
 
-      {/* 3D Result Cards */}
+      {/* Result Cards */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[1, 2].map((i) => (
@@ -135,16 +102,16 @@ export default function StudentResultsPage() {
           ))}
         </div>
       ) : results.length === 0 ? (
-        <TiltCard3D className="p-10 text-center text-sm text-ink-muted" maxTilt={2}>
+        <div className="enterprise-card p-10 text-center text-sm text-ink-muted">
           No examination results found.
-        </TiltCard3D>
+        </div>
       ) : (
-        <SectionReveal3D className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {results.map((r) => {
             const isPublished = r.publicationStatus === 'PUBLISHED';
             const pct = computePercentage(r.obtainedMarks, r.totalMarks, r.percentage);
             return (
-              <TiltCard3D key={r.id} className="p-5 space-y-3.5" maxTilt={5}>
+              <div key={r.id} className="enterprise-card p-5 space-y-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-primary/10 text-primary">
@@ -189,10 +156,10 @@ export default function StudentResultsPage() {
                     </div>
                   </div>
                 )}
-              </TiltCard3D>
+              </div>
             );
           })}
-        </SectionReveal3D>
+        </div>
       )}
     </div>
   );

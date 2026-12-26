@@ -3,6 +3,7 @@ package com.university.proctoring.service;
 import com.university.proctoring.dto.ExaminationDto;
 import com.university.proctoring.dto.QuestionDto;
 import com.university.proctoring.entity.*;
+import com.university.proctoring.entity.enums.AttemptStatus;
 import com.university.proctoring.entity.enums.BatchStatus;
 import com.university.proctoring.entity.enums.ExamStatus;
 import com.university.proctoring.entity.enums.NotificationCategory;
@@ -12,6 +13,7 @@ import com.university.proctoring.exception.ConflictException;
 import com.university.proctoring.exception.ForbiddenException;
 import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.repository.*;
+import com.university.proctoring.util.StorageService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,6 +32,13 @@ public class ExaminationService {
     private final MasterSheetBatchRepository masterSheetBatchRepository;
     private final MasterSheetRecordRepository masterSheetRecordRepository;
     private final ExamAttemptRepository examAttemptRepository;
+    private final ExamResultRepository examResultRepository;
+    private final StudentAnswerRepository studentAnswerRepository;
+    private final ViolationRepository violationRepository;
+    private final ScreenShareSessionRepository screenShareSessionRepository;
+    private final IdVerificationRepository idVerificationRepository;
+    private final PreExamCheckStateRepository preExamCheckStateRepository;
+    private final StorageService storageService;
     private final NotificationService notificationService;
     private final StudentService studentService;
 
@@ -42,6 +51,13 @@ public class ExaminationService {
             MasterSheetBatchRepository masterSheetBatchRepository,
             MasterSheetRecordRepository masterSheetRecordRepository,
             ExamAttemptRepository examAttemptRepository,
+            ExamResultRepository examResultRepository,
+            StudentAnswerRepository studentAnswerRepository,
+            ViolationRepository violationRepository,
+            ScreenShareSessionRepository screenShareSessionRepository,
+            IdVerificationRepository idVerificationRepository,
+            PreExamCheckStateRepository preExamCheckStateRepository,
+            StorageService storageService,
             NotificationService notificationService,
             StudentService studentService
     ) {
@@ -53,6 +69,13 @@ public class ExaminationService {
         this.masterSheetBatchRepository = masterSheetBatchRepository;
         this.masterSheetRecordRepository = masterSheetRecordRepository;
         this.examAttemptRepository = examAttemptRepository;
+        this.examResultRepository = examResultRepository;
+        this.studentAnswerRepository = studentAnswerRepository;
+        this.violationRepository = violationRepository;
+        this.screenShareSessionRepository = screenShareSessionRepository;
+        this.idVerificationRepository = idVerificationRepository;
+        this.preExamCheckStateRepository = preExamCheckStateRepository;
+        this.storageService = storageService;
         this.notificationService = notificationService;
         this.studentService = studentService;
     }
@@ -398,13 +421,105 @@ public class ExaminationService {
 
     @Transactional
     public void deleteDraft(Long id) {
-        Examination exam = findEntity(id);
-        if (exam.getStatus() != ExamStatus.DRAFT) {
-            throw new BadRequestException("Only DRAFT examinations can be deleted. Close published examinations instead.");
+        deleteExamination(id);
+    }
+
+    @Transactional
+    public java.util.Map<String, Object> deleteExamination(Long id) {
+        Examination exam = reconcileStatusIfNeeded(findEntity(id));
+        boolean hasActiveAttempts = examAttemptRepository.existsByExaminationIdAndStatus(id, AttemptStatus.IN_PROGRESS);
+        if (exam.getStatus() == ExamStatus.ACTIVE || hasActiveAttempts) {
+            throw new ConflictException(
+                    "Cannot delete examination '" + exam.getTitle() + "' (" + exam.getExamCode()
+                            + ") while it is actively in progress."
+            );
         }
-        examQuestionRepository.deleteByExaminationId(id);
-        examAssignmentRepository.deleteByExaminationId(id);
+        int deletedEvidenceFiles = deleteExaminationCascadeInternal(exam);
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("deletedExaminationId", id);
+        result.put("examCode", exam.getExamCode());
+        result.put("title", exam.getTitle());
+        result.put("deletedEvidenceFiles", deletedEvidenceFiles);
+        return result;
+    }
+
+    @Transactional
+    public java.util.Map<String, Object> deleteAllExaminations(String confirmToken) {
+        if (!"DELETE_ALL".equals(confirmToken)) {
+            throw new BadRequestException("Explicit confirmation token 'DELETE_ALL' is required to delete all examinations.");
+        }
+        List<Examination> allExams = new ArrayList<>(examinationRepository.findAllByOrderByStartTimeDesc());
+        int deletedCount = 0;
+        int deletedEvidenceFiles = 0;
+        List<String> deletedCodes = new ArrayList<>();
+        List<String> skippedActive = new ArrayList<>();
+
+        for (Examination exam : allExams) {
+            Examination current = reconcileStatusIfNeeded(exam);
+            boolean hasActiveAttempts = examAttemptRepository.existsByExaminationIdAndStatus(current.getId(), AttemptStatus.IN_PROGRESS);
+            if (current.getStatus() == ExamStatus.ACTIVE || hasActiveAttempts) {
+                skippedActive.add(current.getExamCode() + " — " + current.getTitle());
+                continue;
+            }
+            deletedEvidenceFiles += deleteExaminationCascadeInternal(current);
+            deletedCodes.add(current.getExamCode());
+            deletedCount++;
+        }
+
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("deletedCount", deletedCount);
+        result.put("skippedActiveCount", skippedActive.size());
+        result.put("deletedExams", deletedCodes);
+        result.put("skippedExams", skippedActive);
+        result.put("deletedEvidenceFiles", deletedEvidenceFiles);
+        return result;
+    }
+
+    private int deleteExaminationCascadeInternal(Examination exam) {
+        Long examId = exam.getId();
+        List<ExamAttempt> attempts = examAttemptRepository.findByExaminationIdOrderByStartedAtDesc(examId);
+        List<Long> attemptIds = attempts.stream().map(ExamAttempt::getId).toList();
+
+        // Collect all evidence files referenced by violations linked to this exam or its attempts
+        java.util.Set<String> evidenceUrls = new java.util.LinkedHashSet<>();
+        for (Violation v : violationRepository.findByExaminationId(examId)) {
+            if (v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank()) {
+                evidenceUrls.add(v.getScreenshotUrl());
+            }
+        }
+        if (!attemptIds.isEmpty()) {
+            for (Violation v : violationRepository.findByAttemptIdIn(attemptIds)) {
+                if (v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank()) {
+                    evidenceUrls.add(v.getScreenshotUrl());
+                }
+            }
+        }
+
+        // Delete dependent rows strictly in FK-safe order; never touch students, master sheets, admins, or questions
+        if (!attemptIds.isEmpty()) {
+            violationRepository.deleteByAttemptIdIn(attemptIds);
+            studentAnswerRepository.deleteByAttemptIdIn(attemptIds);
+            examResultRepository.deleteByAttemptIdIn(attemptIds);
+            screenShareSessionRepository.deleteByAttemptIdIn(attemptIds);
+        }
+        violationRepository.deleteByExaminationId(examId);
+        examResultRepository.deleteByExaminationId(examId);
+        screenShareSessionRepository.deleteByExaminationId(examId);
+        examAttemptRepository.deleteByExaminationId(examId);
+        idVerificationRepository.deleteByExaminationId(examId);
+        preExamCheckStateRepository.deleteByExaminationId(examId);
+        examQuestionRepository.deleteByExaminationId(examId);
+        examAssignmentRepository.deleteByExaminationId(examId);
         examinationRepository.delete(exam);
+        examinationRepository.flush();
+
+        int deletedFiles = 0;
+        for (String url : evidenceUrls) {
+            if (storageService.deleteLocalFileIfPresent(url)) {
+                deletedFiles++;
+            }
+        }
+        return deletedFiles;
     }
 
     private void validateConfiguration(ExaminationDto.CreateOrUpdateRequest req) {

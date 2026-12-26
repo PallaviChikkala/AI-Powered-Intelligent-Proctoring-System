@@ -1,12 +1,26 @@
 import { Client } from '@stomp/stompjs';
 import SockJS from 'sockjs-client';
 
-export function createProctoringSocket({ onMonitoring, onViolation, onNotification, onStatusChange }) {
+export function createProctoringSocket({
+  attemptId,
+  onAttemptAlert,
+  onMonitoring,
+  onViolation,
+  onNotification,
+  onStatusChange
+}) {
   const client = new Client({
     webSocketFactory: () => new SockJS('/ws-proctoring'),
-    reconnectDelay: 5000,
+    reconnectDelay: 2000,
     onConnect: () => {
       onStatusChange?.('CONNECTED');
+      if (attemptId && onAttemptAlert) {
+        client.subscribe(`/topic/attempts/${attemptId}/alerts`, (msg) => {
+          try {
+            onAttemptAlert(JSON.parse(msg.body));
+          } catch {}
+        });
+      }
       if (onMonitoring) {
         client.subscribe('/topic/monitoring', (msg) => {
           try {

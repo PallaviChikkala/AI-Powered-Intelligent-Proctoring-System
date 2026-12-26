@@ -83,6 +83,9 @@ public class Violation {
     @Column(name = "event_source", length = 64)
     private String eventSource;
 
+    @Column(name = "external_event_id", length = 96, unique = true)
+    private String externalEventId;
+
     @Lob
     @Column(name = "metadata_json", columnDefinition = "TEXT")
     private String metadataJson;
@@ -134,6 +137,8 @@ public class Violation {
     public void setIncidentNumber(Integer incidentNumber) { this.incidentNumber = incidentNumber; }
     public String getEventSource() { return eventSource; }
     public void setEventSource(String eventSource) { this.eventSource = eventSource; }
+    public String getExternalEventId() { return externalEventId; }
+    public void setExternalEventId(String externalEventId) { this.externalEventId = externalEventId; }
     public String getMetadataJson() { return metadataJson; }
     public void setMetadataJson(String metadataJson) { this.metadataJson = metadataJson; }
 }

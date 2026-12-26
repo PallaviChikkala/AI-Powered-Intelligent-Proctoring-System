@@ -1,5 +1,6 @@
 package com.university.proctoring.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.university.proctoring.dto.ExamAttemptDto;
 import com.university.proctoring.dto.ResultDto;
 import com.university.proctoring.entity.*;
@@ -11,6 +12,7 @@ import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.integration.AiEngineClient;
 import com.university.proctoring.repository.*;
 import com.university.proctoring.security.SecurityUtils;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -26,6 +28,9 @@ import java.util.stream.Collectors;
 @Service
 public class ExamAttemptService {
 
+    @Value("${app.proctoring.max-warnings:5}")
+    private int maxWarnings = 5;
+
     private final ExamAttemptRepository attemptRepository;
     private final ExaminationRepository examinationRepository;
     private final StudentRepository studentRepository;
@@ -37,11 +42,13 @@ public class ExamAttemptService {
     private final StudentAnswerRepository studentAnswerRepository;
     private final ExamResultRepository examResultRepository;
     private final ScreenShareSessionRepository screenShareSessionRepository;
+    private final ViolationRepository violationRepository;
     private final ExaminationService examinationService;
     private final ViolationService violationService;
     private final NotificationService notificationService;
     private final SimpMessagingTemplate messagingTemplate;
     private final AiEngineClient aiEngineClient;
+    private final ObjectMapper objectMapper;
 
     public ExamAttemptService(
             ExamAttemptRepository attemptRepository,
@@ -55,11 +62,13 @@ public class ExamAttemptService {
             StudentAnswerRepository studentAnswerRepository,
             ExamResultRepository examResultRepository,
             ScreenShareSessionRepository screenShareSessionRepository,
+            ViolationRepository violationRepository,
             ExaminationService examinationService,
             ViolationService violationService,
             NotificationService notificationService,
             SimpMessagingTemplate messagingTemplate,
-            AiEngineClient aiEngineClient
+            AiEngineClient aiEngineClient,
+            ObjectMapper objectMapper
     ) {
         this.attemptRepository = attemptRepository;
         this.examinationRepository = examinationRepository;
@@ -72,20 +81,33 @@ public class ExamAttemptService {
         this.studentAnswerRepository = studentAnswerRepository;
         this.examResultRepository = examResultRepository;
         this.screenShareSessionRepository = screenShareSessionRepository;
+        this.violationRepository = violationRepository;
         this.examinationService = examinationService;
         this.violationService = violationService;
         this.notificationService = notificationService;
         this.messagingTemplate = messagingTemplate;
         this.aiEngineClient = aiEngineClient;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional(noRollbackFor = ConflictException.class)
     public ExamAttemptDto.AttemptSessionResponse startOrResume(ExamAttemptDto.StartRequest req) {
+        return startOrResume(req, false);
+    }
+
+    @Transactional(noRollbackFor = ConflictException.class)
+    public ExamAttemptDto.AttemptSessionResponse startOrResume(ExamAttemptDto.StartRequest req, boolean sebVerified) {
         Long authorizedStudentId = SecurityUtils.resolveAuthorizedStudentId(req.getStudentId());
         Examination exam = examinationRepository.findById(req.getExaminationId())
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + req.getExaminationId()));
         Student student = studentRepository.findById(authorizedStudentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + authorizedStudentId));
+
+        if (Boolean.TRUE.equals(exam.getRequireSafeExamBrowser()) && !sebVerified) {
+            throw new ForbiddenException(
+                    "Safe Exam Browser (SEB) verification failed. Download and launch this examination using the official .seb configuration file."
+            );
+        }
 
         examinationService.reconcileStatusIfNeeded(exam);
         if (!Boolean.TRUE.equals(student.getActive())) {
@@ -125,6 +147,17 @@ public class ExamAttemptService {
                 existing.setCameraActive(Boolean.TRUE.equals(req.getCameraActive()));
                 existing.setMicrophoneActive(Boolean.TRUE.equals(req.getMicrophoneActive()));
                 existing.setScreenShareActive(Boolean.TRUE.equals(req.getScreenShareActive()));
+                existing.setSebVerified(Boolean.TRUE.equals(existing.getSebVerified()) || sebVerified);
+                if (sebVerified) {
+                    existing.setSebMode("SEB_VERIFIED");
+                }
+                if (req.getBatteryPercent() != null) {
+                    int pct = Math.max(0, Math.min(100, req.getBatteryPercent()));
+                    if (existing.getBatteryStartPercent() == null) existing.setBatteryStartPercent(pct);
+                    existing.setBatteryLastPercent(pct);
+                }
+                if (req.getBatteryCharging() != null) existing.setBatteryCharging(req.getBatteryCharging());
+                if (req.getBatteryApiAvailable() != null) existing.setBatteryApiAvailable(req.getBatteryApiAvailable());
                 existing.setLastHeartbeatAt(LocalDateTime.now());
                 attemptRepository.save(existing);
                 linkScreenShareSessionIfProvided(existing, req.getScreenShareSessionToken());
@@ -177,6 +210,15 @@ public class ExamAttemptService {
         attempt.setExpiresAt(expiresAt);
         attempt.setLastHeartbeatAt(now);
         attempt.setClientBrowserInfo(req.getClientBrowserInfo());
+        attempt.setSebVerified(sebVerified);
+        attempt.setSebMode(sebVerified ? "SEB_VERIFIED" : "BROWSER_MONITORED");
+        if (req.getBatteryPercent() != null) {
+            int pct = Math.max(0, Math.min(100, req.getBatteryPercent()));
+            attempt.setBatteryStartPercent(pct);
+            attempt.setBatteryLastPercent(pct);
+        }
+        attempt.setBatteryCharging(req.getBatteryCharging());
+        attempt.setBatteryApiAvailable(req.getBatteryApiAvailable());
 
         ExamAttempt saved = attemptRepository.save(attempt);
         linkScreenShareSessionIfProvided(saved, req.getScreenShareSessionToken());
@@ -290,9 +332,58 @@ public class ExamAttemptService {
         if (req.getCameraActive() != null) attempt.setCameraActive(req.getCameraActive());
         if (req.getMicrophoneActive() != null) attempt.setMicrophoneActive(req.getMicrophoneActive());
         if (req.getScreenShareActive() != null) attempt.setScreenShareActive(req.getScreenShareActive());
+        if (req.getBatteryApiAvailable() != null) attempt.setBatteryApiAvailable(req.getBatteryApiAvailable());
+        if (req.getBatteryPercent() != null) {
+            int pct = Math.max(0, Math.min(100, req.getBatteryPercent()));
+            if (attempt.getBatteryStartPercent() == null) attempt.setBatteryStartPercent(pct);
+            attempt.setBatteryLastPercent(pct);
+        }
+        if (req.getBatteryCharging() != null) attempt.setBatteryCharging(req.getBatteryCharging());
+        if (req.getLatencyMs() != null) {
+            attempt.setLastLatencyMs(Math.max(0, req.getLatencyMs()));
+        }
+        if (req.getConnectionType() != null && !req.getConnectionType().isBlank()) {
+            String clean = req.getConnectionType().trim();
+            attempt.setLastConnectionType(clean.substring(0, Math.min(32, clean.length())));
+        }
+        if (req.getNetworkEvent() != null && !req.getNetworkEvent().isBlank()) {
+            String ev = req.getNetworkEvent().trim().toUpperCase();
+            if ("DISCONNECTED".equals(ev)) {
+                attempt.setConnectionInterruptionsCount(
+                        (attempt.getConnectionInterruptionsCount() != null ? attempt.getConnectionInterruptionsCount() : 0) + 1
+                );
+            }
+            appendNetworkEvent(attempt, ev, req.getEventTimestamp(), req.getLatencyMs(), req.getConnectionType());
+        }
         attempt.setLastHeartbeatAt(LocalDateTime.now());
         attemptRepository.save(attempt);
         messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+    }
+
+    private void appendNetworkEvent(ExamAttempt attempt, String eventType, String timestamp, Integer latencyMs, String connType) {
+        try {
+            com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            List<Map<String, Object>> events;
+            if (attempt.getNetworkEventsJson() != null && !attempt.getNetworkEventsJson().isBlank()) {
+                events = new ArrayList<>(mapper.readValue(
+                        attempt.getNetworkEventsJson(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {}
+                ));
+            } else {
+                events = new ArrayList<>();
+            }
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("event", eventType);
+            entry.put("at", timestamp != null && !timestamp.isBlank() ? timestamp : LocalDateTime.now().toString());
+            if (latencyMs != null) entry.put("latencyMs", latencyMs);
+            if (connType != null && !connType.isBlank()) entry.put("connectionType", connType);
+            events.add(entry);
+            if (events.size() > 50) {
+                events = new ArrayList<>(events.subList(events.size() - 50, events.size()));
+            }
+            attempt.setNetworkEventsJson(mapper.writeValueAsString(events));
+        } catch (Exception ignored) {
+        }
     }
 
     @Transactional
@@ -338,9 +429,20 @@ public class ExamAttemptService {
             m.put("tabSwitchCount", a.getTabSwitchCount());
             m.put("screenShareInterruptionCount", a.getScreenShareInterruptionCount());
             m.put("violationCount", a.getViolationCount());
+            m.put("maxWarnings", maxWarnings);
             m.put("riskLevel", a.getRiskLevel());
             m.put("startedAt", a.getStartedAt());
             m.put("submittedAt", a.getSubmittedAt());
+            if (a.getStatus() == AttemptStatus.SUBMITTED || a.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+                ExamAttemptDto.SubmissionSummary summary = getOrDeriveSubmissionSummary(a);
+                m.put("submissionSummaryMessage", summary.reasonMessage());
+                m.put("violationBreakdown", summary.violationBreakdown());
+                m.put("violationTimeline", summary.violationTimeline());
+            } else {
+                m.put("submissionSummaryMessage", null);
+                m.put("violationBreakdown", List.of());
+                m.put("violationTimeline", List.of());
+            }
             return m;
         }).toList();
     }
@@ -373,8 +475,18 @@ public class ExamAttemptService {
         LocalDateTime now = LocalDateTime.now();
         attempt.setStatus(finalStatus);
         attempt.setSubmittedAt(now);
-        attempt.setSubmissionReason(submissionReason != null ? submissionReason : (finalStatus == AttemptStatus.AUTO_SUBMITTED ? "TIME_EXPIRED" : "MANUAL_SUBMIT"));
+        String effectiveReason = submissionReason != null ? submissionReason : (finalStatus == AttemptStatus.AUTO_SUBMITTED ? "TIME_EXPIRED" : "MANUAL_SUBMIT");
+        attempt.setSubmissionReason(effectiveReason);
         attempt.setScreenShareActive(false);
+        if (attempt.getBatteryLastPercent() != null) {
+            attempt.setBatteryEndPercent(attempt.getBatteryLastPercent());
+        }
+        ExamAttemptDto.SubmissionSummary summary = buildSubmissionSummary(attempt, finalStatus, effectiveReason, now);
+        try {
+            attempt.setSubmissionSummaryJson(objectMapper.writeValueAsString(summary));
+        } catch (Exception ignored) {
+        }
+        attempt.setViolationCount(summary.totalConfirmedViolations());
         attemptRepository.save(attempt);
 
         // Close any active screen-sharing sessions linked to this attempt or student+exam
@@ -511,12 +623,32 @@ public class ExamAttemptService {
 
         ExamResult savedResult = examResultRepository.save(result);
         messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+        Map<String, Object> finalizedAlert = new LinkedHashMap<>();
+        finalizedAlert.put("type", finalStatus == AttemptStatus.AUTO_SUBMITTED ? "AUTO_SUBMITTED" : "SUBMITTED");
+        finalizedAlert.put("autoSubmitted", finalStatus == AttemptStatus.AUTO_SUBMITTED);
+        finalizedAlert.put("attemptId", attempt.getId());
+        finalizedAlert.put("attemptStatus", finalStatus.name());
+        finalizedAlert.put("submissionReason", effectiveReason);
+        finalizedAlert.put("submissionSummaryMessage", summary.reasonMessage());
+        finalizedAlert.put("totalWarningCount", summary.totalConfirmedViolations());
+        finalizedAlert.put("maxWarnings", summary.maxWarnings());
+        finalizedAlert.put("submittedAt", now.toString());
+        finalizedAlert.put("violationBreakdown", summary.violationBreakdown());
+        finalizedAlert.put("violationTimeline", summary.violationTimeline());
+        finalizedAlert.put("deliveredAtMs", System.currentTimeMillis());
+        messagingTemplate.convertAndSend("/topic/attempts/" + attempt.getId() + "/alerts", finalizedAlert);
+
+        String notifBody;
+        if (finalStatus == AttemptStatus.AUTO_SUBMITTED) {
+            notifBody = "Your attempt has been automatically submitted. Reason: " + summary.reasonMessage();
+        } else {
+            notifBody = "Your attempt has been submitted successfully.";
+        }
         notificationService.send(
                 RecipientType.STUDENT,
                 attempt.getStudent(),
                 "Examination Submitted: " + attempt.getExamination().getTitle(),
-                "Your attempt has been " + (finalStatus == AttemptStatus.AUTO_SUBMITTED ? "automatically submitted (" + attempt.getSubmissionReason() + ")" : "submitted")
-                        + (autoRelease ? ". Score: " + obtainedMarks + "/" + totalMarks + " (" + percentage + "%)." : ". Results will be visible once published by your placement officer."),
+                notifBody + (autoRelease ? " Score: " + obtainedMarks + "/" + totalMarks + " (" + percentage + "%)." : " Results will be visible once published by your placement officer."),
                 NotificationCategory.RESULT
         );
         return savedResult;
@@ -526,7 +658,15 @@ public class ExamAttemptService {
         if (sessionToken != null && !sessionToken.isBlank()) {
             screenShareSessionRepository.findBySessionToken(sessionToken).ifPresent(ss -> {
                 if (ss.getStudent().getId().equals(attempt.getStudent().getId())) {
+                    LocalDateTime now = LocalDateTime.now();
                     ss.setAttempt(attempt);
+                    // Refresh heartbeat on exam entry so pre-exam waiting never triggers a phantom timeout violation
+                    ss.setLastHeartbeatAt(now);
+                    if (Boolean.TRUE.equals(attempt.getScreenShareActive())
+                            && ss.getStatus() == ScreenShareStatus.INTERRUPTED) {
+                        ss.setStatus(ScreenShareStatus.ACTIVE);
+                        ss.setRecoveredAt(now);
+                    }
                     screenShareSessionRepository.save(ss);
                 }
             });
@@ -618,6 +758,17 @@ public class ExamAttemptService {
         resp.setStudentName(attempt.getStudent().getFullName());
         resp.setStatus(attempt.getStatus());
         resp.setSubmissionReason(attempt.getSubmissionReason());
+        resp.setSubmittedAt(attempt.getSubmittedAt());
+        resp.setMaxWarnings(maxWarnings);
+        if (attempt.getStatus() == AttemptStatus.SUBMITTED || attempt.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+            ExamAttemptDto.SubmissionSummary summary = getOrDeriveSubmissionSummary(attempt);
+            resp.setSubmissionSummaryMessage(summary.reasonMessage());
+            resp.setViolationBreakdown(summary.violationBreakdown());
+            resp.setViolationTimeline(summary.violationTimeline());
+        } else {
+            resp.setViolationBreakdown(List.of());
+            resp.setViolationTimeline(List.of());
+        }
         resp.setDurationMinutes(exam.getDurationMinutes());
         resp.setTotalMarks(exam.getTotalMarks());
         resp.setStartedAt(attempt.getStartedAt());
@@ -637,6 +788,16 @@ public class ExamAttemptService {
         resp.setScreenShareStatus(latestSs != null ? latestSs.getStatus().name()
                 : (Boolean.TRUE.equals(attempt.getScreenShareActive()) ? ScreenShareStatus.ACTIVE.name() : ScreenShareStatus.NOT_STARTED.name()));
         resp.setScreenShareSessionToken(latestSs != null ? latestSs.getSessionToken() : null);
+        resp.setRequireSafeExamBrowser(Boolean.TRUE.equals(exam.getRequireSafeExamBrowser()));
+        resp.setSebVerified(Boolean.TRUE.equals(attempt.getSebVerified()));
+        resp.setSebMode(attempt.getSebMode() != null ? attempt.getSebMode() : "BROWSER_MONITORED");
+        resp.setBatteryStartPercent(attempt.getBatteryStartPercent());
+        resp.setBatteryEndPercent(attempt.getBatteryEndPercent());
+        resp.setBatteryLastPercent(attempt.getBatteryLastPercent());
+        resp.setBatteryCharging(attempt.getBatteryCharging());
+        resp.setConnectionInterruptionsCount(attempt.getConnectionInterruptionsCount());
+        resp.setLastLatencyMs(attempt.getLastLatencyMs());
+        resp.setLastConnectionType(attempt.getLastConnectionType());
         resp.setQuestions(qItems);
         return resp;
     }
@@ -665,7 +826,140 @@ public class ExamAttemptService {
         dto.setPublicationStatus(r.getPublicationStatus());
         dto.setPublishedAt(r.getPublishedAt());
         dto.setEvaluatedAt(r.getEvaluatedAt());
+        ExamAttempt att = r.getAttempt();
+        if (att != null) {
+            dto.setSubmissionReason(att.getSubmissionReason());
+            dto.setSubmittedAt(att.getSubmittedAt());
+            dto.setViolationCount(att.getViolationCount());
+            dto.setMaxWarnings(maxWarnings);
+            if (att.getStatus() == AttemptStatus.SUBMITTED || att.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+                ExamAttemptDto.SubmissionSummary summary = getOrDeriveSubmissionSummary(att);
+                dto.setSubmissionSummaryMessage(summary.reasonMessage());
+                dto.setViolationBreakdown(summary.violationBreakdown());
+                dto.setViolationTimeline(summary.violationTimeline());
+            } else {
+                dto.setViolationBreakdown(List.of());
+                dto.setViolationTimeline(List.of());
+            }
+        }
         return dto;
+    }
+
+    public int getMaxWarnings() {
+        return maxWarnings;
+    }
+
+    public ExamAttemptDto.SubmissionSummary getOrDeriveSubmissionSummary(ExamAttempt attempt) {
+        if (attempt.getSubmissionSummaryJson() != null && !attempt.getSubmissionSummaryJson().isBlank()) {
+            try {
+                return objectMapper.readValue(attempt.getSubmissionSummaryJson(), ExamAttemptDto.SubmissionSummary.class);
+            } catch (Exception ignored) {
+            }
+        }
+        AttemptStatus status = attempt.getStatus() != null ? attempt.getStatus() : AttemptStatus.SUBMITTED;
+        String reason = attempt.getSubmissionReason() != null
+                ? attempt.getSubmissionReason()
+                : (status == AttemptStatus.AUTO_SUBMITTED ? "TIME_EXPIRED" : "MANUAL_SUBMIT");
+        return buildSubmissionSummary(attempt, status, reason, attempt.getSubmittedAt());
+    }
+
+    public ExamAttemptDto.SubmissionSummary buildSubmissionSummary(
+            ExamAttempt attempt,
+            AttemptStatus finalStatus,
+            String submissionReason,
+            LocalDateTime submittedAt
+    ) {
+        List<Violation> recorded = violationRepository.findByAttemptIdOrderByOccurredAtAscIdAsc(attempt.getId());
+        List<ExamAttemptDto.ViolationTimelineItem> timeline = new ArrayList<>();
+        Map<String, int[]> countsByLabel = new LinkedHashMap<>();
+        Map<String, String> primaryTypeByLabel = new LinkedHashMap<>();
+
+        for (Violation v : recorded) {
+            String typeName = v.getViolationType() != null ? v.getViolationType().name() : "OTHER_AI_ALERT";
+            String label = violationTypeLabel(v.getViolationType());
+            timeline.add(new ExamAttemptDto.ViolationTimelineItem(
+                    v.getId(),
+                    v.getExternalEventId(),
+                    typeName,
+                    label,
+                    v.getSeverity() != null ? v.getSeverity().name() : ViolationSeverity.MEDIUM.name(),
+                    v.getDescription(),
+                    v.getOccurredAt()
+            ));
+            countsByLabel.computeIfAbsent(label, k -> new int[]{0})[0]++;
+            primaryTypeByLabel.putIfAbsent(label, typeName);
+        }
+
+        List<ExamAttemptDto.ViolationCountItem> breakdown = countsByLabel.entrySet().stream()
+                .map(e -> new ExamAttemptDto.ViolationCountItem(primaryTypeByLabel.get(e.getKey()), e.getKey(), e.getValue()[0]))
+                .sorted(Comparator.comparingInt(ExamAttemptDto.ViolationCountItem::count).reversed())
+                .toList();
+
+        int totalViolations = recorded.size();
+        String reasonMessage = formatSubmissionReasonMessage(submissionReason, totalViolations, maxWarnings, finalStatus);
+        return new ExamAttemptDto.SubmissionSummary(
+                finalStatus.name(),
+                submissionReason,
+                reasonMessage,
+                totalViolations,
+                maxWarnings,
+                submittedAt,
+                breakdown,
+                timeline
+        );
+    }
+
+    public static String violationTypeLabel(ViolationType type) {
+        if (type == null) return "Proctoring alert";
+        return switch (type) {
+            case PHONE_DETECTED, MOBILE_PHONE_DETECTED -> "Phone detected";
+            case MULTIPLE_FACES_DETECTED -> "Multiple faces detected";
+            case ADDITIONAL_PERSON_DETECTED -> "Additional person detected";
+            case FACE_NOT_DETECTED -> "Face not detected";
+            case PROLONGED_LOOKING_AWAY, SUSPICIOUS_EYE_GAZE -> "Looking away";
+            case PROLONGED_LOOKING_LEFT -> "Head turned left";
+            case PROLONGED_LOOKING_RIGHT -> "Head turned right";
+            case PROLONGED_LOOKING_UP -> "Head turned up";
+            case PROLONGED_LOOKING_DOWN -> "Head turned down";
+            case SUSPICIOUS_HEAD_MOVEMENT, ABNORMAL_HEAD_POSE -> "Abnormal head movement";
+            case TAB_SWITCH_DETECTED, TAB_SWITCHING -> "Tab switching";
+            case SCREEN_SHARE_INTERRUPTED, SCREEN_SHARING_STOPPED -> "Screen sharing interrupted";
+            case FULL_SCREEN_EXIT -> "Fullscreen exited";
+            case WINDOW_FOCUS_LOST -> "Window focus lost";
+            case COPY_PASTE_ATTEMPT -> "Copy/paste attempt";
+            case NAVIGATION_ATTEMPT -> "Restricted navigation attempt";
+            case DUPLICATE_SESSION_ATTEMPT -> "Duplicate session attempt";
+            case CAMERA_DISCONNECTED -> "Camera disconnected";
+            case MICROPHONE_DISCONNECTED -> "Microphone disconnected";
+            case EXCESSIVE_NOISE_DETECTED -> "Excessive background noise";
+            case CONNECTION_INTERRUPTED -> "Connection interrupted";
+            case CONNECTION_RESTORED -> "Connection restored";
+            case SEB_VALIDATION_FAILED -> "Safe Exam Browser validation failed";
+            case AI_SERVICE_UNAVAILABLE -> "AI monitoring unavailable";
+            case OTHER_AI_ALERT -> "Proctoring alert";
+        };
+    }
+
+    public static String formatSubmissionReasonMessage(String reason, int totalViolations, int maxWarnings, AttemptStatus finalStatus) {
+        String r = reason != null ? reason.trim().toUpperCase() : "";
+        if ("MAXIMUM_WARNINGS_REACHED".equals(r)) {
+            return "Maximum warning limit reached (" + totalViolations + "/" + maxWarnings + ").";
+        }
+        if ("TAB_SWITCH_LIMIT_EXCEEDED".equals(r)) {
+            return "Maximum tab-switch limit reached.";
+        }
+        if ("DEADLINE_REACHED".equals(r)) {
+            return "Examination deadline reached. Saved answers were automatically submitted.";
+        }
+        if ("TIME_EXPIRED".equals(r)) {
+            return "Examination timer expired. Saved answers were automatically submitted.";
+        }
+        if ("MANUAL_SUBMIT".equals(r) || finalStatus == AttemptStatus.SUBMITTED) {
+            return "Submitted manually by the candidate.";
+        }
+        return finalStatus == AttemptStatus.AUTO_SUBMITTED
+                ? "Examination was automatically submitted (" + (r.isEmpty() ? "SYSTEM" : r.replace('_', ' ')) + ")."
+                : "Submitted by the candidate.";
     }
 
     public static BigDecimal calculatePercentage(int obtainedMarks, int totalMarks) {

@@ -1,14 +1,10 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Eye, FileText, Search, Send, TrendingUp, X } from 'lucide-react';
 import { api } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+import SubmissionSummaryCard from '../../components/SubmissionSummaryCard';
+import StatCard from '../../components/StatCard';
 
 function computePercentage(obtained, total, fallback = 0) {
   const tot = Number(total);
@@ -166,37 +162,11 @@ export default function AdminResultsPage() {
         }
       />
 
-      <Scene3DBanner
-        scene="admin-results"
-        badge="3D Grading & Evaluation"
-        title="Results, Attendance & Incident Audit"
-        subtitle="Audit eligible vs submitted candidates, inspect answers, grade subjective items, and control release."
-      />
-
-      <SectionReveal3D className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <TiltCard3D className="lg:col-span-4 glass-3d p-5 flex items-center justify-between gap-4" maxTilt={4}>
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
-              3D Evaluation Hub
-            </p>
-            <h3 className="text-base font-bold text-ink mt-1">Cohort Performance</h3>
-            <p className="text-xs text-ink-muted mt-1">
-              Control publication visibility, subjective grading, and proctoring incident summaries.
-            </p>
-          </div>
-          <div className="w-20 h-20 shrink-0">
-            <Suspense fallback={null}>
-              <FeatureScene3D variant="analytics-orb" className="w-20 h-20" />
-            </Suspense>
-          </div>
-        </TiltCard3D>
-
-        <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <StatCard3D label="Evaluated" value={stats.total} icon={Award} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Published" value={stats.published} icon={Eye} tone="text-secondary bg-secondary/10" />
-          <StatCard3D label="Average Score" value={stats.avg} suffix="%" icon={TrendingUp} tone="text-accent bg-accent/10" />
-        </div>
-      </SectionReveal3D>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <StatCard label="Evaluated" value={stats.total} icon={Award} tone="text-primary bg-primary/10" />
+        <StatCard label="Published" value={stats.published} icon={Eye} tone="text-secondary bg-secondary/10" />
+        <StatCard label="Average Score" value={stats.avg} suffix="%" icon={TrendingUp} tone="text-accent bg-accent/10" />
+      </div>
 
       <div className="flex border-b border-border gap-5">
         <button
@@ -263,7 +233,23 @@ export default function AdminResultsPage() {
                       <td className="px-4 py-3 font-semibold tabular-nums">{formatPct(pct)}</td>
                       <td className="px-4 py-3"><StatusBadge status={r.publicationStatus} /></td>
                       <td className="px-4 py-3 text-right space-x-2">
-                        <button type="button" onClick={() => openAttemptAnswers({ attemptId: r.attemptId, fullName: r.studentName, studentCode: r.studentCode })} className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]">
+                        <button
+                          type="button"
+                          onClick={() => openAttemptAnswers({
+                            attemptId: r.attemptId,
+                            fullName: r.studentName,
+                            studentCode: r.studentCode,
+                            attendanceStatus: r.attemptStatus,
+                            submissionReason: r.submissionReason,
+                            submissionSummaryMessage: r.submissionSummaryMessage,
+                            totalViolations: r.violationCount,
+                            maxWarnings: r.maxWarnings,
+                            submittedAt: r.submittedAt,
+                            violationBreakdown: r.violationBreakdown,
+                            violationTimeline: r.violationTimeline
+                          })}
+                          className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
+                        >
                           <FileText className="w-3.5 h-3.5" /> Answers
                         </button>
                         <button type="button" onClick={() => togglePublication(r)} className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]">
@@ -341,9 +327,21 @@ export default function AdminResultsPage() {
                           {row.branch} &bull; {row.cgpa ?? '—'} &bull; {row.gender || '—'}{row.pwd ? ' • PWD' : ''}
                         </td>
                         <td className="px-4 py-3"><StatusBadge status={row.idVerificationStatus} /></td>
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-3 space-y-1">
                           <StatusBadge status={row.attendanceStatus} />
-                          {row.submissionReason && <p className="text-[11px] text-ink-muted mt-0.5">{row.submissionReason}</p>}
+                          {(row.attendanceStatus === 'SUBMITTED' || row.attendanceStatus === 'AUTO_SUBMITTED') && (
+                            <SubmissionSummaryCard
+                              status={row.attendanceStatus}
+                              submissionReason={row.submissionReason}
+                              submissionSummaryMessage={row.submissionSummaryMessage}
+                              violationCount={row.totalViolations}
+                              maxWarnings={row.maxWarnings || 5}
+                              submittedAt={row.submittedAt}
+                              violationBreakdown={row.violationBreakdown}
+                              violationTimeline={row.violationTimeline}
+                              compact={true}
+                            />
+                          )}
                         </td>
                         <td className="px-4 py-3 tabular-nums">
                           Tab: <strong>{row.tabSwitchCount}</strong> &bull; Screen: <strong>{row.screenShareInterruptions}</strong> &bull; Total: <strong>{row.totalViolations}</strong>
@@ -384,6 +382,18 @@ export default function AdminResultsPage() {
               </h3>
               <button type="button" onClick={() => setActiveRow(null)}><X className="w-5 h-5" /></button>
             </div>
+            {(activeRow.attendanceStatus === 'SUBMITTED' || activeRow.attendanceStatus === 'AUTO_SUBMITTED') && (
+              <SubmissionSummaryCard
+                status={activeRow.attendanceStatus}
+                submissionReason={activeRow.submissionReason}
+                submissionSummaryMessage={activeRow.submissionSummaryMessage}
+                violationCount={activeRow.totalViolations ?? activeRow.violationCount ?? 0}
+                maxWarnings={activeRow.maxWarnings || 5}
+                submittedAt={activeRow.submittedAt}
+                violationBreakdown={activeRow.violationBreakdown}
+                violationTimeline={activeRow.violationTimeline}
+              />
+            )}
             {answers.length === 0 ? (
               <p className="text-sm text-ink-muted">No recorded responses for this attempt.</p>
             ) : (

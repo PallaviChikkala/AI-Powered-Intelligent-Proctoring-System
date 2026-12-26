@@ -82,7 +82,7 @@ export default function QuestionImage({
   return (
     <>
       <figure
-        className={`rounded-xl border border-border bg-white/95 dark:bg-slate-900/70 p-2.5 inline-block max-w-full ${className}`}
+        className={`rounded-xl border border-border bg-white p-2.5 inline-block max-w-full shadow-sm ${className}`}
       >
         {loading ? (
           <div className="h-32 w-56 max-w-full rounded-lg bg-surface-alt animate-pulse flex items-center justify-center text-xs text-ink-muted">
@@ -131,7 +131,7 @@ export default function QuestionImage({
           aria-label="Question image zoom view"
         >
           <div
-            className="relative max-w-[95vw] max-h-[92vh] bg-white dark:bg-slate-950 rounded-2xl p-3 shadow-2xl border border-white/15"
+            className="relative max-w-[95vw] max-h-[92vh] bg-white rounded-2xl p-3 shadow-2xl border border-slate-200"
             onClick={(e) => e.stopPropagation()}
           >
             <button

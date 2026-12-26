@@ -66,29 +66,60 @@ public class StudyMaterialService {
             String subject,
             MultipartFile file
     ) {
+        return extractQuestionDocument(title, subject, file, null, null, null);
+    }
+
+    @Transactional(noRollbackFor = BadRequestException.class)
+    public StudyMaterialDto.Response extractQuestionDocument(
+            String title,
+            String subject,
+            MultipartFile file,
+            Integer startQuestion,
+            Integer endQuestion,
+            String individualNumbers
+    ) {
         if (file == null || file.isEmpty()) {
-            throw new BadRequestException("A PDF question paper file is required.");
+            throw new BadRequestException("A PDF, Word (.docx/.doc), or Excel (.xlsx/.xls) file is required.");
         }
         String original = file.getOriginalFilename() != null ? file.getOriginalFilename() : "question_paper.pdf";
-        if (!original.toLowerCase().endsWith(".pdf")) {
-            throw new BadRequestException("Only PDF files (.pdf) are supported for exact question extraction.");
+        String lower = original.toLowerCase();
+        if (!lower.endsWith(".pdf") && !lower.endsWith(".docx") && !lower.endsWith(".doc")
+                && !lower.endsWith(".xlsx") && !lower.endsWith(".xls")) {
+            throw new BadRequestException("Unsupported file type. Upload PDF (.pdf), Word (.docx, .doc), or Excel (.xlsx, .xls).");
+        }
+        if ((startQuestion != null && endQuestion == null) || (startQuestion == null && endQuestion != null)) {
+            throw new BadRequestException("Provide both Starting Question Number and Ending Question Number for a range.");
+        }
+        if (startQuestion != null && endQuestion != null) {
+            if (startQuestion <= 0 || endQuestion <= 0) {
+                throw new BadRequestException("Question range numbers must be positive integers.");
+            }
+            if (startQuestion > endQuestion) {
+                throw new BadRequestException("Starting question (" + startQuestion + ") cannot exceed ending question (" + endQuestion + ").");
+            }
         }
 
         StorageService.StoredFile stored = storageService.storeDocument(file, "study-materials");
         String effectiveSubject = (subject != null && !subject.isBlank())
                 ? subject.trim()
-                : original.replaceFirst("(?i)\\.pdf$", "").replaceAll("[_-]+", " ").trim();
+                : original.replaceFirst("(?i)\\.(pdf|docx|doc|xlsx|xls)$", "").replaceAll("[_-]+", " ").trim();
         if (effectiveSubject.isBlank()) effectiveSubject = "General Assessment";
+
+        StudyMaterialSourceType srcType = lower.endsWith(".pdf")
+                ? StudyMaterialSourceType.PDF_QUESTION_PAPER
+                : (lower.endsWith(".docx") || lower.endsWith(".doc"))
+                ? StudyMaterialSourceType.DOCX
+                : StudyMaterialSourceType.MULTI_DOCUMENT;
 
         StudyMaterial sm = new StudyMaterial();
         sm.setTitle(title != null && !title.isBlank() ? title.trim() : original);
         sm.setSubject(effectiveSubject);
-        sm.setSourceType(StudyMaterialSourceType.PDF_QUESTION_PAPER);
+        sm.setSourceType(srcType);
         sm.setFileUrl(stored.url());
         sm.setOriginalFilename(stored.originalFilename());
         sm.setRequestedQuantity(0);
         sm.setTargetDifficulty("MIXED");
-        sm.setExternalJobReference("PDF-EXT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
+        sm.setExternalJobReference("DOC-EXT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
         sm.setAiJobStatus(AiJobStatus.PROCESSING);
         SecurityUtils.getCurrentUser()
                 .map(AuthenticatedUser::adminId)
@@ -97,14 +128,18 @@ public class StudyMaterialService {
         StudyMaterial saved = studyMaterialRepository.save(sm);
 
         try {
-            Map<String, Object> extResp = aiEngineClient.extractQuestionsFromPdf(file);
+            byte[] fileBytes = file.getBytes();
+            Map<String, Object> extResp = aiEngineClient.extractQuestionsFromDocumentBytes(
+                    fileBytes, original, startQuestion, endQuestion, individualNumbers
+            );
             if (extResp == null || !(extResp.get("questions") instanceof List<?> rawQuestions) || rawQuestions.isEmpty()) {
-                throw new BadRequestException("No numbered questions could be extracted from the uploaded PDF.");
+                throw new BadRequestException("No matching questions could be extracted for the selected filter.");
             }
             if (extResp.get("jobReference") instanceof String ref && !ref.isBlank()) {
                 saved.setExternalJobReference(ref);
             }
 
+            // Persist ONLY the filtered questions returned by FastAPI under this unique job ID
             int order = 1;
             for (Object item : rawQuestions) {
                 if (!(item instanceof Map<?, ?> map)) continue;
@@ -119,7 +154,7 @@ public class StudyMaterialService {
                         qReq, saved.getId(), srcNum, srcPages, confidence, status, notes, order
                 );
 
-                // Strictly attach ONLY real extracted images from this PDF (never generate AI diagrams!)
+                // Strictly attach ONLY real extracted images from this source file (never generate AI diagrams!)
                 if (map.get("extractedImages") instanceof List<?> imgList && !imgList.isEmpty()) {
                     List<byte[]> imgBytes = new ArrayList<>();
                     List<String> imgNames = new ArrayList<>();
@@ -128,7 +163,7 @@ public class StudyMaterialService {
                             String b64 = asString(imgMap.get("base64"), null);
                             if (b64 != null && !b64.isBlank()) {
                                 imgBytes.add(Base64.getDecoder().decode(b64));
-                                imgNames.add(asString(imgMap.get("filename"), "pdf_diagram.png"));
+                                imgNames.add(asString(imgMap.get("filename"), "extracted_diagram.png"));
                             }
                         }
                     }
@@ -147,6 +182,8 @@ public class StudyMaterialService {
 
             StudyMaterialDto.Response dto = toDto(saved);
             if (extResp.get("pageCount") instanceof Number pn) dto.setPageCount(pn.intValue());
+            if (extResp.get("totalDetectedInSource") instanceof Number tn) dto.setTotalDetectedInSource(tn.intValue());
+            if (extResp.get("appliedFilter") instanceof String af) dto.setAppliedFilter(af);
             if (extResp.get("ocrUsed") instanceof Boolean b) dto.setOcrUsed(b);
             if (extResp.get("answerKeyDetected") instanceof Boolean b) dto.setAnswerKeyDetected(b);
             if (extResp.get("unassignedImages") instanceof List<?> ul) dto.setUnassignedImageCount(ul.size());
@@ -161,7 +198,7 @@ public class StudyMaterialService {
             if (ex instanceof BadRequestException bre) {
                 throw bre;
             }
-            throw new BadRequestException("PDF question extraction failed (original PDF preserved): " + ex.getMessage());
+            throw new BadRequestException("Document question extraction failed (original file preserved): " + ex.getMessage());
         }
     }
 

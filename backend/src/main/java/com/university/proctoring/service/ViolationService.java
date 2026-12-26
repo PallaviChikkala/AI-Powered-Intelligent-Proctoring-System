@@ -84,6 +84,61 @@ public class ViolationService {
                     .orElse(null);
         }
 
+        // Idempotent event deduplication: identical eventId must NEVER create a duplicate row or increment count again
+        String extEventId = (req.getEventId() != null && !req.getEventId().isBlank())
+                ? req.getEventId().trim()
+                : null;
+        if (extEventId != null && extEventId.length() > 96) {
+            extEventId = extEventId.substring(0, 96);
+        }
+        if (extEventId != null) {
+            var existingOpt = violationRepository.findByExternalEventId(extEventId);
+            if (existingOpt.isPresent()) {
+                Violation existing = existingOpt.get();
+                ViolationDto.Response dupDto = toDto(existing);
+                dupDto.setDuplicate(Boolean.TRUE);
+                if (existing.getAttempt() != null) {
+                    dupDto.setTotalWarningCount((int) violationRepository.countByAttemptId(existing.getAttempt().getId()));
+                }
+                return dupDto;
+            }
+        }
+
+        // Informational security restriction only: copy/paste attempts must NEVER persist as violations or increment warnings
+        if (req.getViolationType() == ViolationType.COPY_PASTE_ATTEMPT) {
+            ViolationDto.Response infoDto = new ViolationDto.Response();
+            infoDto.setAttemptId(attempt != null ? attempt.getId() : null);
+            infoDto.setStudentId(student.getId());
+            infoDto.setExaminationId(exam.getId());
+            infoDto.setViolationType(ViolationType.COPY_PASTE_ATTEMPT);
+            infoDto.setSeverity(ViolationSeverity.LOW);
+            infoDto.setSource(ViolationSource.BROWSER_TELEMETRY);
+            infoDto.setDescription("Copying and pasting are disabled during this examination.");
+            infoDto.setEventId(extEventId);
+            infoDto.setDuplicate(Boolean.TRUE);
+            if (attempt != null) {
+                infoDto.setTotalWarningCount((int) violationRepository.countByAttemptId(attempt.getId()));
+            }
+            return infoDto;
+        }
+
+        // Authoritative guardrail: do not record extra AI/browser warnings once an attempt is already closed/auto-submitted
+        if (attempt != null && attempt.getStatus() != AttemptStatus.IN_PROGRESS
+                && (req.getSource() == ViolationSource.AI_ENGINE || req.getSource() == ViolationSource.BROWSER_TELEMETRY)) {
+            ViolationDto.Response closedDto = new ViolationDto.Response();
+            closedDto.setAttemptId(attempt.getId());
+            closedDto.setStudentId(student.getId());
+            closedDto.setExaminationId(exam.getId());
+            closedDto.setViolationType(req.getViolationType());
+            closedDto.setSeverity(req.getSeverity() != null ? req.getSeverity() : ViolationSeverity.MEDIUM);
+            closedDto.setSource(req.getSource());
+            closedDto.setDescription(req.getDescription());
+            closedDto.setEventId(extEventId);
+            closedDto.setDuplicate(Boolean.TRUE);
+            closedDto.setTotalWarningCount((int) violationRepository.countByAttemptId(attempt.getId()));
+            return closedDto;
+        }
+
         Violation v = new Violation();
         v.setAttempt(attempt);
         v.setStudent(student);
@@ -96,12 +151,33 @@ public class ViolationService {
         v.setConfidenceScore(req.getConfidenceScore());
         v.setReviewStatus(ReviewStatus.PENDING_REVIEW);
         v.setOccurredAt(req.getOccurredAt() != null ? req.getOccurredAt() : LocalDateTime.now());
+        v.setExternalEventId(extEventId);
 
-        Violation saved = violationRepository.save(v);
+        Violation saved;
+        try {
+            saved = violationRepository.saveAndFlush(v);
+        } catch (org.springframework.dao.DataIntegrityViolationException ex) {
+            if (extEventId != null) {
+                var existingOpt = violationRepository.findByExternalEventId(extEventId);
+                if (existingOpt.isPresent()) {
+                    Violation existing = existingOpt.get();
+                    ViolationDto.Response dupDto = toDto(existing);
+                    dupDto.setDuplicate(Boolean.TRUE);
+                    if (existing.getAttempt() != null) {
+                        dupDto.setTotalWarningCount((int) violationRepository.countByAttemptId(existing.getAttempt().getId()));
+                    }
+                    return dupDto;
+                }
+            }
+            throw ex;
+        }
 
+        int totalCount = 0;
+        boolean autoSubmitted = false;
         if (attempt != null) {
             long totalForAttempt = violationRepository.countByAttemptId(attempt.getId());
-            attempt.setViolationCount((int) totalForAttempt);
+            totalCount = (int) totalForAttempt;
+            attempt.setViolationCount(totalCount);
             if (totalForAttempt >= maxWarnings - 1 || v.getSeverity() == ViolationSeverity.CRITICAL) {
                 attempt.setRiskLevel(RiskLevel.HIGH);
             } else if (totalForAttempt >= 2 || v.getSeverity() == ViolationSeverity.HIGH) {
@@ -111,13 +187,21 @@ public class ViolationService {
 
             // Authoritative backend enforcement: auto-submit on the 5th confirmed warning (idempotent).
             if (totalForAttempt >= maxWarnings && attempt.getStatus() == AttemptStatus.IN_PROGRESS) {
+                autoSubmitted = true;
                 examAttemptService.finalizeAttempt(attempt, AttemptStatus.AUTO_SUBMITTED, "MAXIMUM_WARNINGS_REACHED");
-            } else {
-                messagingTemplate.convertAndSend("/topic/monitoring", toLiveSessionView(attempt));
             }
         }
 
         ViolationDto.Response dto = toDto(saved);
+        dto.setDuplicate(Boolean.FALSE);
+        if (attempt != null) {
+            dto.setTotalWarningCount(totalCount);
+            // Push immediately to the student's per-attempt STOMP topic BEFORE secondary DB/notification work
+            broadcastAttemptAlert(attempt, saved, totalCount, autoSubmitted);
+            if (!autoSubmitted) {
+                messagingTemplate.convertAndSend("/topic/monitoring", toLiveSessionView(attempt));
+            }
+        }
         messagingTemplate.convertAndSend("/topic/violations", dto);
         notificationService.send(
                 RecipientType.ADMIN,
@@ -127,6 +211,86 @@ public class ViolationService {
                 NotificationCategory.VIOLATION
         );
         return dto;
+    }
+
+    public int getMaxWarnings() {
+        return maxWarnings;
+    }
+
+    @Transactional
+    public void attachScreenshot(Long violationId, String screenshotUrl) {
+        if (violationId == null || screenshotUrl == null || screenshotUrl.isBlank()) return;
+        violationRepository.findById(violationId).ifPresent(v -> {
+            v.setScreenshotUrl(screenshotUrl);
+            violationRepository.save(v);
+        });
+    }
+
+    public void broadcastAttemptAlert(ExamAttempt attempt, Violation saved, int totalCount, boolean autoSubmitted) {
+        if (attempt == null || saved == null) return;
+        ViolationType type = saved.getViolationType();
+        String label = ExamAttemptService.violationTypeLabel(type);
+        String studentTitle = studentAlertTitle(type, label);
+        String studentMessage = studentAlertMessage(type);
+        java.util.Map<String, Object> alert = new java.util.LinkedHashMap<>();
+        alert.put("type", "VIOLATION_ALERT");
+        alert.put("attemptId", attempt.getId());
+        alert.put("violationId", saved.getId());
+        alert.put("eventId", saved.getExternalEventId());
+        alert.put("violationType", type != null ? type.name() : "OTHER_AI_ALERT");
+        alert.put("label", label);
+        alert.put("title", studentTitle);
+        alert.put("severity", saved.getSeverity() != null ? saved.getSeverity().name() : ViolationSeverity.HIGH.name());
+        alert.put("description", saved.getDescription());
+        alert.put("message", studentMessage);
+        alert.put("occurredAt", saved.getOccurredAt() != null ? saved.getOccurredAt().toString() : LocalDateTime.now().toString());
+        alert.put("totalWarningCount", totalCount);
+        alert.put("maxWarnings", maxWarnings);
+        alert.put("duplicate", Boolean.FALSE);
+        alert.put("attemptStatus", attempt.getStatus().name());
+        alert.put("autoSubmitted", autoSubmitted || attempt.getStatus() == AttemptStatus.AUTO_SUBMITTED);
+        alert.put("deliveredAtMs", System.currentTimeMillis());
+        messagingTemplate.convertAndSend("/topic/attempts/" + attempt.getId() + "/alerts", alert);
+    }
+
+    private static String studentAlertTitle(ViolationType type, String fallback) {
+        if (type == null) return fallback;
+        return switch (type) {
+            case PHONE_DETECTED, MOBILE_PHONE_DETECTED -> "Mobile Phone Detected";
+            case MULTIPLE_FACES_DETECTED, ADDITIONAL_PERSON_DETECTED -> "Another Person Detected";
+            case FACE_NOT_DETECTED -> "Face Not Visible";
+            case PROLONGED_LOOKING_LEFT, PROLONGED_LOOKING_RIGHT, PROLONGED_LOOKING_UP,
+                 PROLONGED_LOOKING_DOWN, ABNORMAL_HEAD_POSE, SUSPICIOUS_HEAD_MOVEMENT -> "Look at Your Screen";
+            case PROLONGED_LOOKING_AWAY, SUSPICIOUS_EYE_GAZE -> "Stay Focused on Screen";
+            case EXCESSIVE_NOISE_DETECTED -> "Background Noise Detected";
+            case MICROPHONE_DISCONNECTED -> "Microphone Disconnected";
+            case SCREEN_SHARE_INTERRUPTED, SCREEN_SHARING_STOPPED -> "Screen Sharing Stopped";
+            case CAMERA_DISCONNECTED -> "Camera Disconnected";
+            case TAB_SWITCH_DETECTED, TAB_SWITCHING, WINDOW_FOCUS_LOST -> "Stay on Exam Tab";
+            case FULL_SCREEN_EXIT -> "Full Screen Required";
+            case DUPLICATE_SESSION_ATTEMPT -> "Extra Exam Tab Open";
+            default -> "Examination Notice";
+        };
+    }
+
+    private static String studentAlertMessage(ViolationType type) {
+        if (type == null) return "Please remain focused on your examination screen.";
+        return switch (type) {
+            case PHONE_DETECTED, MOBILE_PHONE_DETECTED -> "Mobile phone detected. Please remove it from your surroundings.";
+            case MULTIPLE_FACES_DETECTED, ADDITIONAL_PERSON_DETECTED -> "Another person has been detected. Please ensure you are alone.";
+            case FACE_NOT_DETECTED -> "Please keep your face clearly visible on the camera.";
+            case PROLONGED_LOOKING_LEFT, PROLONGED_LOOKING_RIGHT, PROLONGED_LOOKING_UP,
+                 PROLONGED_LOOKING_DOWN, ABNORMAL_HEAD_POSE, SUSPICIOUS_HEAD_MOVEMENT -> "Please look at your screen.";
+            case PROLONGED_LOOKING_AWAY, SUSPICIOUS_EYE_GAZE -> "Please focus on your examination screen.";
+            case EXCESSIVE_NOISE_DETECTED -> "Background noise detected. Please maintain a quiet examination environment.";
+            case MICROPHONE_DISCONNECTED -> "Your microphone is disconnected. Please reconnect it.";
+            case SCREEN_SHARE_INTERRUPTED, SCREEN_SHARING_STOPPED -> "Screen sharing has stopped. Please enable it again.";
+            case CAMERA_DISCONNECTED -> "Your camera is disconnected. Please reconnect it.";
+            case TAB_SWITCH_DETECTED, TAB_SWITCHING, WINDOW_FOCUS_LOST -> "Please remain on the examination tab.";
+            case FULL_SCREEN_EXIT -> "Please remain in full-screen mode during the examination.";
+            case DUPLICATE_SESSION_ATTEMPT -> "Please close any other open examination tabs.";
+            default -> "Please remain focused on your examination screen.";
+        };
     }
 
     @Transactional
@@ -151,6 +315,135 @@ public class ViolationService {
             v.setScreenshotUrl(null);
             violationRepository.save(v);
         }
+    }
+
+    public java.util.Map<String, Object> getEvidenceSummary(
+            Long studentId,
+            Long examinationId,
+            ReviewStatus reviewStatus,
+            String search
+    ) {
+        String q = (search != null && !search.isBlank()) ? search.trim() : null;
+        boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
+        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q);
+
+        java.util.Set<Long> matchedAttemptIds = new java.util.HashSet<>();
+        java.util.Set<String> matchedReferencedUrls = new java.util.LinkedHashSet<>();
+        int referencedCount = 0;
+        int existingReferencedFilesCount = 0;
+
+        for (Violation v : matched) {
+            if (v.getAttempt() != null && v.getAttempt().getId() != null) {
+                matchedAttemptIds.add(v.getAttempt().getId());
+            }
+            String url = v.getScreenshotUrl();
+            if (url != null && !url.isBlank()) {
+                referencedCount++;
+                if (matchedReferencedUrls.add(url) && storageService.evidenceFileExists(url)) {
+                    existingReferencedFilesCount++;
+                }
+            }
+        }
+
+        java.util.Set<String> allReferencedFilenames = collectReferencedEvidenceFilenames();
+        int orphanedFilesCount = unfiltered
+                ? storageService.countAllOrphanEvidenceFiles(allReferencedFilenames)
+                : storageService.countAttemptOrphanEvidenceFiles(matchedAttemptIds, allReferencedFilenames);
+
+        java.util.Map<String, Object> summary = new java.util.LinkedHashMap<>();
+        summary.put("referencedCount", referencedCount);
+        summary.put("existingReferencedFilesCount", existingReferencedFilesCount);
+        summary.put("orphanedFilesCount", orphanedFilesCount);
+        summary.put("totalAvailableImages", existingReferencedFilesCount + orphanedFilesCount);
+        summary.put("directories", storageService.getEvidenceDirectories());
+        summary.put("unfiltered", unfiltered);
+        return summary;
+    }
+
+    private java.util.Set<String> collectReferencedEvidenceFilenames() {
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (Violation v : violationRepository.findAll()) {
+            String url = v.getScreenshotUrl();
+            if (url != null && url.startsWith("/uploads/evidence/")) {
+                String name = url.substring("/uploads/evidence/".length()).trim();
+                if (!name.isEmpty() && !name.contains("/") && !name.contains("\\")) {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
+    }
+
+    @Transactional
+    public java.util.Map<String, Object> clearAllEvidence(
+            Long studentId,
+            Long examinationId,
+            ReviewStatus reviewStatus,
+            String search,
+            String confirm
+    ) {
+        if (!"CLEAR_ALL".equals(confirm)) {
+            throw new com.university.proctoring.exception.BadRequestException(
+                    "Explicit confirmation token 'CLEAR_ALL' is required to clear evidence images."
+            );
+        }
+        String q = (search != null && !search.isBlank()) ? search.trim() : null;
+        boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
+        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q);
+        int clearedCount = 0;
+        int deletedFilesCount = 0;
+        int missingFilesCount = 0;
+        int failedFilesCount = 0;
+        java.util.Set<Long> matchedAttemptIds = new java.util.HashSet<>();
+
+        for (Violation v : matched) {
+            if (v.getAttempt() != null && v.getAttempt().getId() != null) {
+                matchedAttemptIds.add(v.getAttempt().getId());
+            }
+            String url = v.getScreenshotUrl();
+            if (url == null || url.isBlank()) continue;
+            com.university.proctoring.util.StorageService.FileDeleteResult res =
+                    storageService.deleteEvidenceFileWithResult(url);
+            if (res == com.university.proctoring.util.StorageService.FileDeleteResult.DELETED) {
+                deletedFilesCount++;
+                v.setScreenshotUrl(null);
+                violationRepository.save(v);
+                clearedCount++;
+            } else if (res == com.university.proctoring.util.StorageService.FileDeleteResult.MISSING) {
+                missingFilesCount++;
+                v.setScreenshotUrl(null);
+                violationRepository.save(v);
+                clearedCount++;
+            } else {
+                failedFilesCount++;
+            }
+        }
+        violationRepository.flush();
+
+        // Collect filenames still referenced by any violation row (e.g., outside filter scope or failed deletes)
+        java.util.Set<String> preservedFilenames = collectReferencedEvidenceFilenames();
+
+        // Clean up orphaned evidence files (e.g., duplicate FastAPI captures) safely inside "<base>/evidence"
+        java.util.Map<String, Integer> orphanStats = unfiltered
+                ? storageService.purgeAllOrphanEvidenceFiles(preservedFilenames)
+                : storageService.purgeAttemptEvidenceFiles(matchedAttemptIds, preservedFilenames);
+        int orphanedFilesDeletedCount = orphanStats.getOrDefault("deleted", 0);
+        failedFilesCount += orphanStats.getOrDefault("failed", 0);
+
+        int remainingReferencedCount = (int) violationRepository
+                .searchViolations(studentId, examinationId, reviewStatus, q)
+                .stream()
+                .filter(v -> v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank())
+                .count();
+
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("clearedCount", clearedCount);
+        result.put("deletedFilesCount", deletedFilesCount);
+        result.put("orphanedFilesDeletedCount", orphanedFilesDeletedCount);
+        result.put("missingFilesCount", missingFilesCount);
+        result.put("failedFilesCount", failedFilesCount);
+        result.put("remainingReferencedCount", remainingReferencedCount);
+        return result;
     }
 
     public MonitoringDto.LiveSessionView toLiveSessionView(ExamAttempt a) {
@@ -212,6 +505,7 @@ public class ViolationService {
         dto.setDurationSeconds(v.getDurationSeconds());
         dto.setIncidentNumber(v.getIncidentNumber());
         dto.setEventSource(v.getEventSource());
+        dto.setEventId(v.getExternalEventId());
         dto.setMetadataJson(v.getMetadataJson());
         return dto;
     }

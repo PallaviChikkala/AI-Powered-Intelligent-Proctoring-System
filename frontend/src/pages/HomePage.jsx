@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -18,11 +18,7 @@ import {
   Sparkles,
   Users
 } from 'lucide-react';
-import TiltCard3D from '../components/3d/TiltCard3D';
-import SectionReveal3D from '../components/3d/SectionReveal3D';
 import { useTheme } from '../context/ThemeContext';
-
-const ProctoringHeroScene = lazy(() => import('../components/3d/ProctoringHeroScene'));
 
 const CAPABILITIES = [
   {
@@ -89,24 +85,10 @@ export default function HomePage() {
 
   return (
     <div className="space-y-10 pb-8">
-      {/* 3D Hero Section */}
-      <section className="relative rounded-2xl border border-border overflow-hidden glass-3d p-6 sm:p-8 lg:p-10">
-        {/* Depth-based ambient glow layers */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-24 -right-24 w-80 h-80 rounded-full blur-3xl opacity-25"
-          style={{ background: activeColors.secondary }}
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -bottom-24 -left-24 w-80 h-80 rounded-full blur-3xl opacity-20"
-          style={{ background: activeColors.primary }}
-        />
-
-        <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          {/* Left Hero Copy & CTAs */}
-          <div className="lg:col-span-6 space-y-5">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface/80 text-xs font-semibold text-secondary shadow-sm">
+      {/* Hero Section */}
+      <section className="relative rounded-2xl border border-border bg-surface p-6 sm:p-8 lg:p-10 shadow-sm">
+        <div className="max-w-3xl space-y-5">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface-alt text-xs font-semibold text-secondary">
               <ShieldCheck className="w-4 h-4" />
               <span>University Placement &amp; Assessment Platform</span>
             </div>
@@ -119,7 +101,7 @@ export default function HomePage() {
                   backgroundImage: `linear-gradient(135deg, ${activeColors.primary}, ${activeColors.secondary}, ${activeColors.accent})`
                 }}
               >
-                3D Proctored
+                AI-Proctored
               </span>{' '}
               Examinations
             </h1>
@@ -146,23 +128,22 @@ export default function HomePage() {
               </Link>
             </div>
 
-            {/* Depth Trust Indicators */}
-            <div className="grid grid-cols-3 gap-3 pt-3 max-w-lg">
-              <div className="p-3 rounded-xl bg-surface/75 border border-border shadow-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 max-w-lg">
+              <div className="p-3 rounded-xl bg-surface-alt border border-border">
                 <p className="text-xs font-bold text-ink flex items-center gap-1.5">
                   <CheckCircle2 className="w-3.5 h-3.5 text-success" />
                   5-Step Check
                 </p>
                 <p className="text-[11px] text-ink-muted mt-0.5">ID, Cam, Mic &amp; Screen</p>
               </div>
-              <div className="p-3 rounded-xl bg-surface/75 border border-border shadow-sm">
+              <div className="p-3 rounded-xl bg-surface-alt border border-border">
                 <p className="text-xs font-bold text-ink flex items-center gap-1.5">
                   <Activity className="w-3.5 h-3.5 text-secondary" />
                   STOMP Live
                 </p>
                 <p className="text-[11px] text-ink-muted mt-0.5">Real-time Telemetry</p>
               </div>
-              <div className="p-3 rounded-xl bg-surface/75 border border-border shadow-sm">
+              <div className="p-3 rounded-xl bg-surface-alt border border-border">
                 <p className="text-xs font-bold text-ink flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-accent" />
                   AI Ready
@@ -170,36 +151,11 @@ export default function HomePage() {
                 <p className="text-[11px] text-ink-muted mt-0.5">OCR &amp; MCQ Engine</p>
               </div>
             </div>
-          </div>
-
-          {/* Right 3D Interactive Examination Workstation */}
-          <div className="lg:col-span-6 relative">
-            <div className="relative rounded-2xl border border-border/80 bg-surface-alt/50 overflow-hidden shadow-inner h-[320px] sm:h-[400px]">
-              <Suspense
-                fallback={
-                  <div className="w-full h-full flex items-center justify-center text-xs text-ink-muted">
-                    Initializing 3D Examination Environment...
-                  </div>
-                }
-              >
-                <ProctoringHeroScene className="h-full" />
-              </Suspense>
-
-              {/* Floating 3D HUD Badges */}
-              <div className="pointer-events-none absolute top-3 left-3 px-3 py-1.5 rounded-lg glass-3d text-[11px] font-semibold text-ink flex items-center gap-2 animate-float-slow">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                AI Vision Active
-              </div>
-              <div className="pointer-events-none absolute bottom-3 right-3 px-3 py-1.5 rounded-lg glass-3d text-[11px] font-medium text-ink-muted">
-                Move cursor to inspect 3D environment
-              </div>
-            </div>
-          </div>
         </div>
       </section>
 
-      {/* Prominent 3D Portal Login Cards */}
-      <SectionReveal3D className="space-y-4">
+      {/* Portal Login Cards */}
+      <section className="space-y-4">
         <div className="text-center space-y-1.5">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
             University Placement &amp; Assessment Management System
@@ -213,9 +169,9 @@ export default function HomePage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-5xl mx-auto">
-          <TiltCard3D className="glass-3d p-6 sm:p-7 flex flex-col justify-between gap-5" maxTilt={6}>
+          <div className="enterprise-card p-6 sm:p-7 flex flex-col justify-between gap-5">
             <div className="space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-primary/15 text-primary flex items-center justify-center icon-badge-3d border border-primary/25">
+              <div className="w-12 h-12 rounded-2xl bg-primary/15 text-primary flex items-center justify-center border border-primary/25">
                 <GraduationCap className="w-6 h-6" />
               </div>
               <h3 className="text-xl font-bold text-ink">Student Login</h3>
@@ -226,11 +182,11 @@ export default function HomePage() {
             <Link to="/student/login" className="btn-primary w-full py-3 text-sm font-bold tracking-wide">
               STUDENT LOGIN <ArrowRight className="w-4 h-4" />
             </Link>
-          </TiltCard3D>
+          </div>
 
-          <TiltCard3D className="glass-3d p-6 sm:p-7 flex flex-col justify-between gap-5" maxTilt={6}>
+          <div className="enterprise-card p-6 sm:p-7 flex flex-col justify-between gap-5">
             <div className="space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-secondary/15 text-secondary flex items-center justify-center icon-badge-3d border border-secondary/25">
+              <div className="w-12 h-12 rounded-2xl bg-secondary/15 text-secondary flex items-center justify-center border border-secondary/25">
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <h3 className="text-xl font-bold text-ink">Placement Officer Login</h3>
@@ -241,12 +197,12 @@ export default function HomePage() {
             <Link to="/officer/login" className="btn-primary w-full py-3 text-sm font-bold tracking-wide">
               OFFICER LOGIN <ArrowRight className="w-4 h-4" />
             </Link>
-          </TiltCard3D>
+          </div>
         </div>
-      </SectionReveal3D>
+      </section>
 
-      {/* Core Platform Capabilities (3D Tilt Cards) */}
-      <SectionReveal3D className="space-y-4">
+      {/* Core Platform Capabilities */}
+      <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
@@ -256,8 +212,8 @@ export default function HomePage() {
               Purpose-Built for University Placement Assessments
             </h2>
           </div>
-          <Link to="/admin/monitoring" className="text-xs font-semibold text-primary hover:underline inline-flex items-center gap-1">
-            Inspect Live Monitoring <ArrowRight className="w-3.5 h-3.5" />
+          <Link to="/officer/login" className="text-xs font-semibold text-primary hover:underline inline-flex items-center gap-1">
+            Officer Portal <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 
@@ -265,20 +221,20 @@ export default function HomePage() {
           {CAPABILITIES.map((cap) => {
             const Icon = cap.icon;
             return (
-              <TiltCard3D key={cap.title} className="group p-5 space-y-3" maxTilt={6}>
-                <div className={`w-11 h-11 rounded-xl flex items-center justify-center icon-badge-3d border border-border/60 ${cap.tone}`}>
+              <div key={cap.title} className="enterprise-card p-5 space-y-3">
+                <div className={`w-11 h-11 rounded-xl flex items-center justify-center border border-border/60 ${cap.tone}`}>
                   <Icon className="w-5 h-5" />
                 </div>
                 <h3 className="text-base font-semibold text-ink">{cap.title}</h3>
                 <p className="text-xs text-ink-muted leading-relaxed">{cap.desc}</p>
-              </TiltCard3D>
+              </div>
             );
           })}
         </div>
-      </SectionReveal3D>
+      </section>
 
       {/* 3-Step Examination Lifecycle */}
-      <SectionReveal3D className="enterprise-card p-6 sm:p-8 space-y-6">
+      <section className="enterprise-card p-6 sm:p-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-accent">
@@ -302,7 +258,7 @@ export default function HomePage() {
           {WORKFLOW_STEPS.map((item) => {
             const Icon = item.icon;
             return (
-              <TiltCard3D key={item.step} className="p-5 bg-surface-alt/60 space-y-3" maxTilt={5}>
+              <div key={item.step} className="enterprise-card p-5 bg-surface-alt/60 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-md bg-primary/10 text-primary">
                     STEP {item.step}
@@ -311,15 +267,15 @@ export default function HomePage() {
                 </div>
                 <h3 className="text-sm font-semibold text-ink">{item.title}</h3>
                 <p className="text-xs text-ink-muted leading-relaxed">{item.desc}</p>
-              </TiltCard3D>
+              </div>
             );
           })}
         </div>
-      </SectionReveal3D>
+      </section>
 
       {/* Quick Portal Access Footer Cards */}
-      <SectionReveal3D className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <TiltCard3D className="p-6 flex items-center justify-between gap-4" maxTilt={5}>
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="enterprise-card p-6 flex items-center justify-between gap-4">
           <div className="space-y-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-primary">
               Candidate Workspace
@@ -334,19 +290,19 @@ export default function HomePage() {
               </Link>
             </div>
           </div>
-          <div className="hidden sm:flex w-14 h-14 rounded-2xl bg-primary/10 text-primary items-center justify-center shrink-0 icon-badge-3d">
+          <div className="hidden sm:flex w-14 h-14 rounded-2xl bg-primary/10 text-primary items-center justify-center shrink-0">
             <Award className="w-7 h-7" />
           </div>
-        </TiltCard3D>
+        </div>
 
-        <TiltCard3D className="p-6 flex items-center justify-between gap-4" maxTilt={5}>
+        <div className="enterprise-card p-6 flex items-center justify-between gap-4">
           <div className="space-y-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
               Administrative Control
             </span>
             <h3 className="text-lg font-bold text-ink">Placement Officer Portal</h3>
             <p className="text-xs text-ink-muted">
-              Manage cohorts, schedule exams, generate AI questions, monitor live sessions, and export reports.
+              Manage cohorts, schedule exams, generate AI questions, review violations, and export reports.
             </p>
             <div className="pt-2">
               <Link to="/admin" className="btn-secondary text-xs">
@@ -354,11 +310,11 @@ export default function HomePage() {
               </Link>
             </div>
           </div>
-          <div className="hidden sm:flex w-14 h-14 rounded-2xl bg-secondary/10 text-secondary items-center justify-center shrink-0 icon-badge-3d">
+          <div className="hidden sm:flex w-14 h-14 rounded-2xl bg-secondary/10 text-secondary items-center justify-center shrink-0">
             <ShieldCheck className="w-7 h-7" />
           </div>
-        </TiltCard3D>
-      </SectionReveal3D>
+        </div>
+      </section>
     </div>
   );
 }

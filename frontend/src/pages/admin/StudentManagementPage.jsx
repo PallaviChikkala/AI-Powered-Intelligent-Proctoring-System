@@ -13,7 +13,7 @@ import {
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
-import StatCard3D from '../../components/3d/StatCard3D';
+import StatCard from '../../components/StatCard';
 
 export default function StudentManagementPage() {
   const { refreshStudents } = usePortal();
@@ -261,13 +261,13 @@ export default function StudentManagementPage() {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <StatCard3D
+        <StatCard
           label="Current Status"
           value={loading ? '...' : status.configured ? 'Active' : 'Not Configured'}
           icon={FileSpreadsheet}
           tone={status.configured ? 'text-success bg-emerald-500/10' : 'text-warning bg-amber-500/10'}
         />
-        <StatCard3D
+        <StatCard
           label="Authorized Students"
           value={loading ? '...' : status.authorizedStudents}
           icon={UserCheck}

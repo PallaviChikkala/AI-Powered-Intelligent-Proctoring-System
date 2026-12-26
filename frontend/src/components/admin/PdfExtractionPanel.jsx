@@ -10,7 +10,6 @@ import {
   Edit3,
   Eye,
   FileSearch,
-  FileText,
   ImagePlus,
   Send,
   Square,
@@ -20,81 +19,198 @@ import {
 import { api } from '../../api/client';
 import StatusBadge from '../StatusBadge';
 import QuestionImage from '../QuestionImage';
+import MathText from '../MathText';
 import { validateQuestionImageFile } from './ExamQuestionsEditor';
 
 const EXTRACT_JOB_STORAGE_KEY = 'pdf_extract_active_job_id';
+const selectionStorageKey = (jobId) => `pdf_extract_selected_ids_${jobId}`;
+const filterMetaStorageKey = (jobId) => `pdf_extract_filter_meta_${jobId}`;
+const ALLOWED_DOC_EXTS = ['.pdf', '.docx', '.doc', '.xlsx', '.xls'];
 
-/**
- * Parses range/number expressions like "15-20", "15–20", "10, 13, 15-20"
- * into a deduplicated Set of positive integer source question numbers.
- */
-export function parseQuestionRangeSpec(spec) {
-  const result = new Set();
-  if (!spec || !spec.trim()) return result;
-  const parts = spec.split(/[,;\s]+/).map((p) => p.trim()).filter(Boolean);
-  for (const part of parts) {
-    const rangeMatch = part.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
-    if (rangeMatch) {
-      const a = Number(rangeMatch[1]);
-      const b = Number(rangeMatch[2]);
-      if (Number.isInteger(a) && Number.isInteger(b) && a > 0 && b > 0) {
-        const start = Math.min(a, b);
-        const end = Math.max(a, b);
-        for (let n = start; n <= end && n - start <= 300; n++) {
-          result.add(n);
-        }
-      }
-      continue;
-    }
-    const singleMatch = part.match(/^\d+$/);
-    if (singleMatch) {
-      const n = Number(singleMatch[0]);
-      if (Number.isInteger(n) && n > 0) result.add(n);
-    }
+function isAllowedDocFile(filename) {
+  const lower = String(filename || '').toLowerCase();
+  return ALLOWED_DOC_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function getApprovalBlockerReason(q) {
+  if (!q || !q.questionText || !q.questionText.trim()) return 'Question text is empty.';
+  const marks = Number(q.marks);
+  if (!Number.isFinite(marks) || marks < 1 || marks > 100) return 'Marks must be between 1 and 100.';
+  const type = q.questionType || 'SHORT_ANSWER';
+  if (['SHORT_ANSWER', 'PARAGRAPH', 'THEORY', 'FILE_UPLOAD', 'DATE', 'TIME', 'LINEAR_SCALE', 'RATING'].includes(type)) {
+    return null;
   }
-  return result;
+  if (type === 'TRUE_FALSE') {
+    if (q.correctBooleanAnswer === true || q.correctBooleanAnswer === false) return null;
+    if (Array.isArray(q.options) && q.options.some((o) => Boolean(o.isCorrect))) return null;
+    return 'Select True or False as the correct answer.';
+  }
+  const opts = Array.isArray(q.options) ? q.options.filter((o) => o.optionText && o.optionText.trim()) : [];
+  if (opts.length < 2) return 'Add at least 2 answer options.';
+  if (!opts.some((o) => Boolean(o.isCorrect))) return 'Mark at least one correct option before approving.';
+  return null;
 }
 
 function isExtractedQuestionValidForApproval(q) {
-  if (!q || !q.questionText || !q.questionText.trim()) return false;
-  const marks = Number(q.marks);
-  if (!Number.isFinite(marks) || marks < 1 || marks > 100) return false;
-  const type = q.questionType || 'SHORT_ANSWER';
-  if (['SHORT_ANSWER', 'PARAGRAPH', 'THEORY', 'FILE_UPLOAD', 'DATE', 'TIME', 'LINEAR_SCALE', 'RATING'].includes(type)) {
-    return true;
-  }
-  if (type === 'TRUE_FALSE') {
-    if (q.correctBooleanAnswer === true || q.correctBooleanAnswer === false) return true;
-    return Array.isArray(q.options) && q.options.some((o) => Boolean(o.isCorrect));
-  }
-  const opts = Array.isArray(q.options) ? q.options.filter((o) => o.optionText && o.optionText.trim()) : [];
-  return opts.length >= 2 && opts.some((o) => Boolean(o.isCorrect));
+  return getApprovalBlockerReason(q) === null;
 }
 
 function formatPages(raw) {
-  if (!raw) return '—';
+  if (!raw) return null;
   const parts = String(raw).split(',').map((s) => s.trim()).filter(Boolean);
-  if (parts.length === 0) return '—';
+  if (parts.length === 0) return null;
   if (parts.length === 1) return `Page ${parts[0]}`;
   return `Pages ${parts.join(', ')}`;
 }
 
-function firstPageNumber(raw) {
-  const m = String(raw || '').match(/\d+/);
-  return m ? Number(m[0]) : 1;
+/**
+ * Parses and validates pre-extraction filter inputs (range start/end and/or individual numbers).
+ * Returns { error, startNum, endNum, cleanedIndividual, summaryLabel, count }.
+ */
+export function buildPreExtractFilter(rangeStart, rangeEnd, individualInput) {
+  const sRaw = String(rangeStart ?? '').trim();
+  const eRaw = String(rangeEnd ?? '').trim();
+  const iRaw = String(individualInput ?? '').trim();
+
+  if (!sRaw && !eRaw && !iRaw) {
+    return {
+      error: '',
+      startNum: null,
+      endNum: null,
+      cleanedIndividual: '',
+      summaryLabel: 'All questions detected in file',
+      count: null
+    };
+  }
+
+  let startNum = null;
+  let endNum = null;
+  const combined = new Set();
+
+  if (sRaw || eRaw) {
+    if (!sRaw || !eRaw) {
+      return {
+        error: 'Provide both Starting and Ending Question Numbers for a range (or leave both blank).',
+        startNum: null,
+        endNum: null,
+        cleanedIndividual: '',
+        summaryLabel: '',
+        count: 0
+      };
+    }
+    if (!/^\d+$/.test(sRaw) || !/^\d+$/.test(eRaw)) {
+      return {
+        error: 'Starting and Ending Question Numbers must be positive integers.',
+        startNum: null,
+        endNum: null,
+        cleanedIndividual: '',
+        summaryLabel: '',
+        count: 0
+      };
+    }
+    startNum = Number(sRaw);
+    endNum = Number(eRaw);
+    if (startNum <= 0 || endNum <= 0) {
+      return {
+        error: 'Question numbers must be greater than 0.',
+        startNum: null,
+        endNum: null,
+        cleanedIndividual: '',
+        summaryLabel: '',
+        count: 0
+      };
+    }
+    if (startNum > endNum) {
+      return {
+        error: `Starting question (${startNum}) cannot exceed ending question (${endNum}).`,
+        startNum: null,
+        endNum: null,
+        cleanedIndividual: '',
+        summaryLabel: '',
+        count: 0
+      };
+    }
+    if (endNum - startNum > 500) {
+      return {
+        error: 'Range cannot span more than 500 questions at once.',
+        startNum: null,
+        endNum: null,
+        cleanedIndividual: '',
+        summaryLabel: '',
+        count: 0
+      };
+    }
+    for (let n = startNum; n <= endNum; n++) combined.add(n);
+  }
+
+  const indivNums = [];
+  if (iRaw) {
+    const tokens = iRaw.split(/[,;\s]+/).map((t) => t.trim()).filter(Boolean);
+    for (const token of tokens) {
+      const rangeMatch = token.match(/^(\d+)\s*[-–—]\s*(\d+)$/);
+      if (rangeMatch) {
+        const a = Number(rangeMatch[1]);
+        const b = Number(rangeMatch[2]);
+        if (a <= 0 || b <= 0 || a > b || b - a > 500) {
+          return {
+            error: `Invalid range "${token}" in individual numbers. Use e.g. 15-20 or 5, 12, 19, 30.`,
+            startNum: null,
+            endNum: null,
+            cleanedIndividual: '',
+            summaryLabel: '',
+            count: 0
+          };
+        }
+        for (let n = a; n <= b; n++) {
+          indivNums.push(n);
+          combined.add(n);
+        }
+        continue;
+      }
+      if (!/^\d+$/.test(token) || Number(token) <= 0) {
+        return {
+          error: `Invalid question number "${token}". Use positive integers separated by commas (e.g., 5, 12, 19, 30).`,
+          startNum: null,
+          endNum: null,
+          cleanedIndividual: '',
+          summaryLabel: '',
+          count: 0
+        };
+      }
+      const n = Number(token);
+      indivNums.push(n);
+      combined.add(n);
+    }
+  }
+
+  const parts = [];
+  if (startNum !== null && endNum !== null) parts.push(`Questions ${startNum}–${endNum}`);
+  if (indivNums.length > 0) parts.push(`Individual: ${Array.from(new Set(indivNums)).join(', ')}`);
+  const sorted = Array.from(combined).sort((a, b) => a - b);
+  return {
+    error: '',
+    startNum,
+    endNum,
+    cleanedIndividual: Array.from(new Set(indivNums)).join(', '),
+    summaryLabel: `${parts.join(' + ')} (${sorted.length} unique: Q${sorted.slice(0, 12).join(', Q')}${sorted.length > 12 ? ', ...' : ''})`,
+    count: sorted.length
+  };
 }
 
 export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
   const navigate = useNavigate();
-  const [pdfFile, setPdfFile] = useState(null);
+  const [docFile, setDocFile] = useState(null);
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
+  const [rangeStart, setRangeStart] = useState('');
+  const [rangeEnd, setRangeEnd] = useState('');
+  const [individualInput, setIndividualInput] = useState('');
   const [extracting, setExtracting] = useState(false);
 
   const [job, setJob] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]); // ordered array of question IDs for exam
-  const [rangeInput, setRangeInput] = useState('');
+  const [filterMeta, setFilterMeta] = useState(null); // { appliedFilter, totalDetectedInSource }
 
   const [draftExams, setDraftExams] = useState([]);
   const [selectedExamId, setSelectedExamId] = useState('');
@@ -104,14 +220,18 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
   const [busyKey, setBusyKey] = useState(null);
 
   const [editingQ, setEditingQ] = useState(null);
-  const [comparePage, setComparePage] = useState(null); // { pageNumber, sourceLabel }
-  const [comparePageUrl, setComparePageUrl] = useState(null);
-  const [compareLoading, setCompareLoading] = useState(false);
+  const [previewQ, setPreviewQ] = useState(null);
+  const [extractStage, setExtractStage] = useState('');
 
   const fileInputRef = useRef(null);
   const cardImgInputRef = useRef(null);
   const cardImgTargetRef = useRef(null);
   const modalImgInputRef = useRef(null);
+
+  const liveFilter = useMemo(
+    () => buildPreExtractFilter(rangeStart, rangeEnd, individualInput),
+    [rangeStart, rangeEnd, individualInput]
+  );
 
   const loadDraftExams = async () => {
     const res = await api.get('/examinations');
@@ -122,22 +242,63 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
     }
   };
 
-  const loadJobById = async (jobId) => {
+  const loadJobById = async (jobId, restoreSelection = false) => {
     const res = await api.get(`/study-materials/${jobId}`);
     const data = res.data?.data;
     if (!data) return;
     setJob(data);
     const qs = (data.draftQuestions || []).filter((q) => q.approvalStatus !== 'REJECTED');
     setQuestions(qs);
-    setSelectedIds((prev) => prev.filter((id) => qs.some((q) => q.id === id)));
+
+    if (data.appliedFilter || data.totalDetectedInSource != null) {
+      setFilterMeta({
+        appliedFilter: data.appliedFilter || 'ALL',
+        totalDetectedInSource: data.totalDetectedInSource ?? qs.length
+      });
+    } else {
+      try {
+        const savedMeta = JSON.parse(sessionStorage.getItem(filterMetaStorageKey(data.id)) || 'null');
+        if (savedMeta) setFilterMeta(savedMeta);
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    if (restoreSelection) {
+      try {
+        const savedSel = JSON.parse(sessionStorage.getItem(selectionStorageKey(data.id)) || 'null');
+        if (Array.isArray(savedSel) && savedSel.length > 0) {
+          const validIds = Array.from(new Set(savedSel.filter((id) => qs.some((q) => q.id === id))));
+          setSelectedIds(validIds.length > 0 ? validIds : qs.map((q) => q.id));
+        } else {
+          setSelectedIds(qs.map((q) => q.id));
+        }
+      } catch {
+        setSelectedIds(qs.map((q) => q.id));
+      }
+    } else {
+      setSelectedIds((prev) => {
+        const kept = prev.filter((id) => qs.some((q) => q.id === id));
+        return kept.length > 0 ? kept : qs.map((q) => q.id);
+      });
+    }
     sessionStorage.setItem(EXTRACT_JOB_STORAGE_KEY, String(data.id));
   };
+
+  useEffect(() => {
+    if (!job?.id) return;
+    try {
+      sessionStorage.setItem(selectionStorageKey(job.id), JSON.stringify(selectedIds));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [job?.id, selectedIds]);
 
   useEffect(() => {
     loadDraftExams().catch((err) => setError(err.message));
     const savedId = sessionStorage.getItem(EXTRACT_JOB_STORAGE_KEY);
     if (savedId) {
-      loadJobById(savedId).catch((err) => {
+      loadJobById(savedId, true).catch((err) => {
         if (err?.response?.status === 404 && /not found/i.test(err.message || '')) {
           sessionStorage.removeItem(EXTRACT_JOB_STORAGE_KEY);
         } else {
@@ -147,130 +308,125 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
     }
   }, []);
 
-  useEffect(() => {
-    if (!comparePage || !job?.id) {
-      setComparePageUrl(null);
-      return;
-    }
-    let cancelled = false;
-    let objUrl = null;
-    setCompareLoading(true);
-    setComparePageUrl(null);
-    api
-      .get(`/study-materials/${job.id}/pages/${comparePage.pageNumber}`, { responseType: 'blob' })
-      .then((res) => {
-        if (cancelled) return;
-        objUrl = URL.createObjectURL(res.data);
-        setComparePageUrl(objUrl);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(`Failed to render PDF page ${comparePage.pageNumber}: ${err.message}`);
-      })
-      .finally(() => {
-        if (!cancelled) setCompareLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      if (objUrl) URL.revokeObjectURL(objUrl);
-    };
-  }, [comparePage, job?.id]);
-
-  const handleExtractPdf = async (e) => {
+  const handleExtractDocument = async (e) => {
     e.preventDefault();
     setError('');
     setMessage('');
-    if (!pdfFile) {
-      setError('Please select a question-paper PDF file first.');
+
+    if (!docFile) {
+      setError('Please upload a PDF (.pdf), Word (.docx, .doc), or Excel (.xlsx, .xls) file first.');
       return;
     }
-    if (!pdfFile.name.toLowerCase().endsWith('.pdf')) {
-      setError('Only PDF (.pdf) files are supported for exact question extraction.');
+    if (!isAllowedDocFile(docFile.name)) {
+      setError('Unsupported file type. Please upload PDF (.pdf), Word (.docx, .doc), or Excel (.xlsx, .xls).');
+      return;
+    }
+    if (liveFilter.error) {
+      setError(liveFilter.error);
       return;
     }
 
     setExtracting(true);
+    setExtractStage(`1. Uploading ${docFile.name}...`);
     sessionStorage.removeItem(EXTRACT_JOB_STORAGE_KEY);
     setJob(null);
     setQuestions([]);
     setSelectedIds([]);
+    setFilterMeta(null);
+
+    const stageTimers = [
+      setTimeout(() => setExtractStage('2. Reading document content & structure...'), 700),
+      setTimeout(() => setExtractStage('3. Detecting original numbered questions & applying filter...'), 2200),
+      setTimeout(() => setExtractStage('4. Extracting embedded diagrams & images...'), 4200),
+      setTimeout(() => setExtractStage('5. Saving filtered questions to MySQL...'), 6800)
+    ];
 
     try {
       const fd = new FormData();
-      fd.append('file', pdfFile);
+      fd.append('file', docFile);
       if (title.trim()) fd.append('title', title.trim());
       if (subject.trim()) fd.append('subject', subject.trim());
+      if (liveFilter.startNum !== null) fd.append('startQuestion', String(liveFilter.startNum));
+      if (liveFilter.endNum !== null) fd.append('endQuestion', String(liveFilter.endNum));
+      if (liveFilter.cleanedIndividual) fd.append('individualNumbers', liveFilter.cleanedIndividual);
 
-      const res = await api.post('/study-materials/extract-pdf', fd);
+      const res = await api.post('/study-materials/extract-document', fd);
       const created = res.data?.data;
       if (!created?.id) {
         throw new Error('Extraction completed without returning a job record.');
       }
       const extractedQs = (created.draftQuestions || []).filter((q) => q.approvalStatus !== 'REJECTED');
+      if (extractedQs.length === 0) {
+        throw new Error(
+          'No matching questions were extracted. Verify that the document has numbered questions and that your selected range/numbers exist in the file.'
+        );
+      }
+
+      const meta = {
+        appliedFilter: created.appliedFilter || (liveFilter.count ? liveFilter.summaryLabel : 'ALL'),
+        totalDetectedInSource: created.totalDetectedInSource ?? extractedQs.length
+      };
+      setFilterMeta(meta);
+      try {
+        sessionStorage.setItem(filterMetaStorageKey(created.id), JSON.stringify(meta));
+      } catch {
+        // ignore quota errors
+      }
+
+      const allNewIds = extractedQs.map((q) => q.id);
+      setExtractStage(`6. Extraction completed — ${extractedQs.length} matching question(s) ready for review.`);
       setJob(created);
       setQuestions(extractedQs);
-      setSelectedIds([]);
+      setSelectedIds(allNewIds);
       sessionStorage.setItem(EXTRACT_JOB_STORAGE_KEY, String(created.id));
-      setPdfFile(null);
+      try {
+        sessionStorage.setItem(selectionStorageKey(created.id), JSON.stringify(allNewIds));
+      } catch {
+        // ignore quota errors
+      }
+
+      setDocFile(null);
       setTitle('');
       if (fileInputRef.current) fileInputRef.current.value = '';
+
+      const sourceNote =
+        meta.totalDetectedInSource > extractedQs.length
+          ? ` (filtered from ${meta.totalDetectedInSource} total detected using ${meta.appliedFilter})`
+          : '';
       setMessage(
-        `Extracted ${extractedQs.length} exact question(s) from "${created.originalFilename}"` +
+        `Extracted ${extractedQs.length} exact question(s)${sourceNote} from "${created.originalFilename}"` +
           (created.pageCount ? ` (${created.pageCount} page(s))` : '') +
           (created.ocrUsed ? ' using OCR.' : '.') +
-          ' Select a range or individual questions below to review and approve.'
+          ' Review, edit, add/replace images, approve, and add to an examination draft below.'
       );
       await loadDraftExams();
       if (onHealthRefresh) await onHealthRefresh();
     } catch (err) {
+      setExtractStage('');
       setError(err.message);
       if (onHealthRefresh) await onHealthRefresh();
     } finally {
+      stageTimers.forEach((t) => clearTimeout(t));
       setExtracting(false);
     }
   };
 
   const handleClearView = () => {
+    if (job?.id) {
+      sessionStorage.removeItem(selectionStorageKey(job.id));
+      sessionStorage.removeItem(filterMetaStorageKey(job.id));
+    }
     sessionStorage.removeItem(EXTRACT_JOB_STORAGE_KEY);
     setJob(null);
     setQuestions([]);
     setSelectedIds([]);
-    setRangeInput('');
+    setFilterMeta(null);
     setMessage('');
     setError('');
   };
 
   const toggleSelectId = (id) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
-
-  const applyRange = (mode = 'ADD') => {
-    setError('');
-    const targetNums = parseQuestionRangeSpec(rangeInput);
-    if (targetNums.size === 0) {
-      setError('Enter a valid question range or numbers (e.g., 15-20 or 10, 13, 15).');
-      return;
-    }
-    const matchingIds = questions
-      .filter((q) => {
-        const num = Number(String(q.sourceQuestionNumber || '').match(/\d+/)?.[0]);
-        return Number.isInteger(num) && targetNums.has(num);
-      })
-      .map((q) => q.id);
-
-    if (matchingIds.length === 0) {
-      setError(`No extracted questions match "${rangeInput}".`);
-      return;
-    }
-    if (mode === 'REPLACE') {
-      setSelectedIds(Array.from(new Set(matchingIds)));
-    } else {
-      setSelectedIds((prev) => {
-        const merged = new Set(prev);
-        matchingIds.forEach((id) => merged.add(id));
-        return Array.from(merged);
-      });
-    }
-    setMessage(`${mode === 'REPLACE' ? 'Selected' : 'Added'} ${matchingIds.length} matching question(s).`);
   };
 
   const moveSelectedOrder = (id, dir) => {
@@ -286,14 +442,19 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
     });
   };
 
-  const approveSingle = async (id) => {
+  const approveSingle = async (q) => {
+    const blocker = getApprovalBlockerReason(q);
+    if (blocker) {
+      setError(`Cannot approve Q#${q.sourceQuestionNumber || q.questionOrder}: ${blocker}`);
+      return;
+    }
     setError('');
     setMessage('');
-    setBusyKey(`approve-${id}`);
+    setBusyKey(`approve-${q.id}`);
     try {
-      await api.patch(`/questions/${id}/approval?status=APPROVED`);
+      await api.patch(`/questions/${q.id}/approval?status=APPROVED`);
       await loadJobById(job.id);
-      setMessage('Question approved.');
+      setMessage(`Question Q#${q.sourceQuestionNumber || q.questionOrder} approved.`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -302,23 +463,36 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
   };
 
   const approveSelected = async () => {
-    const draftSelectedIds = selectedQuestions
-      .filter((q) => q.approvalStatus !== 'APPROVED')
-      .map((q) => q.id);
-    if (draftSelectedIds.length === 0) return;
+    const draftSelected = selectedQuestions.filter((q) => q.approvalStatus !== 'APPROVED');
+    if (draftSelected.length === 0) return;
+    const validIds = draftSelected.filter((q) => isExtractedQuestionValidForApproval(q)).map((q) => q.id);
+    const invalidQs = draftSelected.filter((q) => !isExtractedQuestionValidForApproval(q));
+
     setError('');
     setMessage('');
+    if (validIds.length === 0) {
+      const reasons = invalidQs
+        .slice(0, 5)
+        .map((q) => `Q#${q.sourceQuestionNumber || q.questionOrder}: ${getApprovalBlockerReason(q)}`)
+        .join(' | ');
+      setError(`None of the selected questions can be approved yet. ${reasons}`);
+      return;
+    }
+
     setBusyKey('approve-selected');
     try {
-      const res = await api.post('/questions/approve-all', { questionIds: draftSelectedIds });
+      const res = await api.post('/questions/approve-all', { questionIds: validIds });
       const data = res.data?.data || {};
-      let msg = `Approved ${data.approvedCount ?? 0} selected question(s).`;
-      if ((data.invalidCount ?? 0) > 0) {
+      setMessage(`Approved ${data.approvedCount ?? validIds.length} question(s).`);
+      if (invalidQs.length > 0 || (data.invalidCount ?? 0) > 0) {
+        const reasons = invalidQs
+          .slice(0, 5)
+          .map((q) => `Q#${q.sourceQuestionNumber || q.questionOrder}: ${getApprovalBlockerReason(q)}`)
+          .join(' | ');
         setError(
-          `${data.invalidCount} selected question(s) could not be approved (mark correct answer(s) or complete options first).`
+          `${invalidQs.length || data.invalidCount} question(s) need attention before approval. ${reasons}`
         );
       }
-      setMessage(msg);
       await loadJobById(job.id);
     } catch (err) {
       setError(err.message);
@@ -346,7 +520,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
       await api.put(`/questions/${editingQ.id}`, editingQ);
       setEditingQ(null);
       await loadJobById(job.id);
-      setMessage('Question updated.');
+      setMessage('Question changes saved.');
     } catch (err) {
       setError(err.message);
     }
@@ -412,12 +586,15 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
       setError('Select a Draft Examination first.');
       return;
     }
-    if (selectedQuestions.length === 0) {
-      setError('Select at least one question using range or checkboxes.');
+    const approvedSelected = selectedQuestions.filter((q) => q.approvalStatus === 'APPROVED');
+    if (approvedSelected.length === 0) {
+      setError('Approve at least one extracted question before adding to a draft examination.');
       return;
     }
-    if (andPublish && selectedPendingCount > 0) {
-      setError('Approve all selected questions before publishing the examination.');
+    if (selectedPendingCount > 0) {
+      setError(
+        `Approve all ${selectedPendingCount} remaining unapproved selected question(s) before ${andPublish ? 'publishing' : 'adding to draft'}.`
+      );
       return;
     }
     const targetExam = draftExams.find((e) => String(e.id) === String(selectedExamId));
@@ -430,7 +607,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
     setMessage('');
     setBusyKey(andPublish ? 'publish-exam' : 'assign-exam');
     try {
-      const totalMarks = selectedQuestions.reduce((acc, q) => acc + (Number(q.marks) || 0), 0);
+      const totalMarks = approvedSelected.reduce((acc, q) => acc + (Number(q.marks) || 0), 0);
       const payload = {
         examCode: targetExam.examCode,
         title: targetExam.title,
@@ -453,19 +630,19 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
         blockOnScreenShareStop: targetExam.blockOnScreenShareStop ?? true,
         releaseResultsAutomatically: Boolean(targetExam.releaseResultsAutomatically),
         eligibilityFilterJson: targetExam.eligibilityFilterJson || '{}',
-        questionIds: selectedQuestions.map((q) => q.id)
+        questionIds: approvedSelected.map((q) => q.id)
       };
       await api.put(`/examinations/${targetExam.id}`, payload);
       if (andPublish) {
         const pubRes = await api.post(`/examinations/${targetExam.id}/publish`);
         const nextStatus = pubRes.data?.data?.status;
         setMessage(
-          `Published ${targetExam.examCode} with exactly ${selectedQuestions.length} selected question(s) (${nextStatus === 'ACTIVE' ? 'Ongoing' : 'Scheduled'}).`
+          `Published ${targetExam.examCode} with exactly ${approvedSelected.length} approved question(s) (${nextStatus === 'ACTIVE' ? 'Ongoing' : 'Scheduled'}).`
         );
         setSelectedExamId('');
       } else {
         setMessage(
-          `Assigned exactly ${selectedQuestions.length} selected question(s) (${selectedSourceLabel}) to draft exam ${targetExam.examCode}.`
+          `Added ${approvedSelected.length} approved question(s) (${selectedSourceLabel}) to draft exam ${targetExam.examCode}.`
         );
       }
       await loadDraftExams();
@@ -481,6 +658,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
     [selectedIds, questions]
   );
   const selectedPendingCount = selectedQuestions.filter((q) => q.approvalStatus !== 'APPROVED').length;
+  const selectedApprovedCount = selectedQuestions.length - selectedPendingCount;
   const lowConfidenceCount = questions.filter(
     (q) => q.extractionStatus === 'LOW_CONFIDENCE' || q.extractionStatus === 'NEEDS_REVIEW'
   ).length;
@@ -506,22 +684,23 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
       {error && <div className="enterprise-card p-3 text-xs text-danger border-danger">{error}</div>}
       {message && <div className="enterprise-card p-3 text-xs text-success border-emerald-300">{message}</div>}
 
-      {/* Upload Form */}
+      {/* Steps 1–4: Paper Title & Subject -> Upload File -> Question Range Filters -> Extract Questions */}
       <div className="max-w-3xl">
-        <form onSubmit={handleExtractPdf} className="enterprise-card p-5 space-y-4 text-sm">
+        <form onSubmit={handleExtractDocument} className="enterprise-card p-5 space-y-4 text-sm">
           <div className="border-b border-border pb-3">
             <h3 className="font-semibold text-sm text-ink flex items-center gap-2">
               <FileSearch className="w-4 h-4 text-primary" />
-              Mode A: Extract Existing Questions from Question-Paper PDF
+              Extract Questions from Document (PDF / Word / Excel)
             </h3>
             <p className="text-xs text-ink-muted mt-0.5">
-              Preserves exact wording, numbering, options, and real embedded/vector diagrams from the uploaded PDF. Never rewrites questions or invents images.
+              Upload your file, pick the exact question range or individual numbers you need, then click Extract Questions. Only those matching questions are extracted and saved.
             </p>
           </div>
 
+          {/* Step 1: Paper Title and Subject */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium text-ink-muted">Paper Title (Optional)</label>
+              <label className="text-xs font-medium text-ink-muted">1. Paper Title (Optional)</label>
               <input
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -540,30 +719,102 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
             </div>
           </div>
 
+          {/* Step 2: Upload File */}
           <div>
-            <label className="text-xs font-medium text-ink-muted">Question-Paper PDF File *</label>
+            <label className="text-xs font-medium text-ink-muted">
+              2. Upload Question Paper File (PDF, Word, or Excel) *
+            </label>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,application/pdf"
+              accept=".pdf,.docx,.doc,.xlsx,.xls,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               onChange={(e) => {
                 const f = e.target.files?.[0] || null;
                 setError('');
-                if (f && !f.name.toLowerCase().endsWith('.pdf')) {
-                  setError('Only PDF (.pdf) files are supported in extraction mode.');
+                if (f && !isAllowedDocFile(f.name)) {
+                  setError('Unsupported file format. Upload PDF (.pdf), Word (.docx, .doc), or Excel (.xlsx, .xls).');
                   e.target.value = '';
-                  setPdfFile(null);
+                  setDocFile(null);
                   return;
                 }
-                setPdfFile(f);
+                setDocFile(f);
               }}
               className="enterprise-input mt-1 text-xs"
             />
-            {pdfFile && (
+            {docFile && (
               <p className="text-xs text-success mt-1.5 font-medium">
-                Ready to extract from: {pdfFile.name}
+                Selected file: {docFile.name}
               </p>
             )}
+          </div>
+
+          {/* Step 3: Question Range Filters (BEFORE Extract button) */}
+          <div className="rounded-lg border border-border bg-surface-alt/50 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-ink">3. Select Question Range / Numbers (Before Extraction)</p>
+              {(rangeStart || rangeEnd || individualInput) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeStart('');
+                    setRangeEnd('');
+                    setIndividualInput('');
+                  }}
+                  className="text-[11px] text-ink-muted hover:text-danger"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-[11px] font-medium text-ink-muted">Starting Question Number</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={rangeStart}
+                  onChange={(e) => setRangeStart(e.target.value)}
+                  placeholder="e.g., 15"
+                  className="enterprise-input mt-1 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-medium text-ink-muted">Ending Question Number</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={rangeEnd}
+                  onChange={(e) => setRangeEnd(e.target.value)}
+                  placeholder="e.g., 20"
+                  className="enterprise-input mt-1 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-medium text-ink-muted">Individual Question Numbers</label>
+                <input
+                  type="text"
+                  value={individualInput}
+                  onChange={(e) => setIndividualInput(e.target.value)}
+                  placeholder="e.g., 5, 12, 19, 30"
+                  className="enterprise-input mt-1 text-xs"
+                />
+              </div>
+            </div>
+
+            {liveFilter.error ? (
+              <p className="text-[11px] text-danger font-medium">{liveFilter.error}</p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <span className="text-[11px] text-ink-muted">Will extract:</span>
+                <span className="px-2 py-0.5 rounded bg-primary/10 text-primary font-semibold text-[11px]">
+                  {liveFilter.summaryLabel}
+                </span>
+              </div>
+            )}
+            <p className="text-[11px] text-ink-muted">
+              You can specify a range (15–20), individual numbers (5, 12, 19, 30), or combine both (range 15–20 + individual 10 &rarr; 7 unique questions). Leave blank to extract all questions.
+            </p>
           </div>
 
           {aiHealth?.checked && !aiHealth?.up && (
@@ -572,23 +823,37 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
             </div>
           )}
 
-          <button type="submit" disabled={extracting} className="btn-primary w-full">
+          {/* Step 4: Extract Questions */}
+          <button type="submit" disabled={extracting || !docFile || Boolean(liveFilter.error)} className="btn-primary w-full">
             <FileSearch className="w-4 h-4" />
-            {extracting ? 'Extracting Exact Questions & Diagrams from PDF...' : 'Extract Questions from PDF'}
+            {extracting ? (extractStage || 'Extracting Selected Questions...') : '4. Extract Questions'}
           </button>
+
+          {extractStage && extracting && (
+            <div className="rounded-lg border border-primary/30 bg-primary/5 p-2.5 text-xs text-primary font-medium flex items-center gap-2">
+              <FileSearch className="w-4 h-4 animate-pulse shrink-0" />
+              <span>{extractStage}</span>
+            </div>
+          )}
         </form>
       </div>
 
-      {/* Extraction Session Summary + Flexible Selection Bar */}
+      {/* Step 5–8: Extracted Questions (ONLY the filtered/selected questions returned by backend) */}
       {job && (
         <div className="enterprise-card overflow-hidden">
           <div className="px-5 py-4 border-b border-border flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="font-semibold text-sm text-ink flex flex-wrap items-center gap-2">
-                <span>Extracted Questions ({questions.length})</span>
+                <span>5. Extracted Questions ({questions.length})</span>
                 <span className="px-2 py-0.5 rounded bg-primary/10 text-primary text-[11px] font-medium">
                   Source: {job.originalFilename || job.title}
                 </span>
+                {filterMeta?.appliedFilter && filterMeta.appliedFilter !== 'ALL' && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium">
+                    Filter: {filterMeta.appliedFilter}
+                    {filterMeta.totalDetectedInSource ? ` (of ${filterMeta.totalDetectedInSource} detected)` : ''}
+                  </span>
+                )}
                 {job.ocrUsed && <StatusBadge status="PENDING_REVIEW" label="OCR Used" />}
                 {lowConfidenceCount > 0 && (
                   <StatusBadge status="HIGH" label={`${lowConfidenceCount} Needs Verification`} />
@@ -597,7 +862,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
               <p className="text-xs text-ink-muted mt-0.5">
                 Job #{job.id}
                 {job.pageCount ? ` • ${job.pageCount} page(s)` : ''}
-                {job.answerKeyDetected ? ' • Answer key detected' : ' • Mark correct answers manually before approval'}
+                {job.answerKeyDetected ? ' • Answer key detected' : ' • Mark correct answers before approval'}
                 {(job.unassignedImageCount || 0) > 0 ? ` • ${job.unassignedImageCount} unassigned image(s)` : ''}
               </p>
             </div>
@@ -606,109 +871,170 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
             </button>
           </div>
 
-          {/* Selection Controls: Range + Individual + Count */}
-          <div className="px-5 py-3.5 bg-surface-alt/50 border-b border-border space-y-3 text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <label className="font-semibold text-ink whitespace-nowrap">Select Range / Numbers:</label>
-              <input
-                value={rangeInput}
-                onChange={(e) => setRangeInput(e.target.value)}
-                placeholder="e.g., 15-20 or 10, 13, 15"
-                className="enterprise-input w-56 text-xs py-1.5"
-              />
-              <button type="button" onClick={() => applyRange('ADD')} className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]">
-                Add to Selection
-              </button>
-              <button type="button" onClick={() => applyRange('REPLACE')} className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]">
-                Select Only Range
-              </button>
+          {/* Selection, Approval, Draft Assignment & Publish Bar */}
+          <div className="px-5 py-3.5 bg-surface-alt/50 border-b border-border flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5 text-ink">
+              <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                Selected: <strong>{selectedIds.length}</strong> / {questions.length}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200">
+                Approved: <strong>{selectedApprovedCount}</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200">
+                Pending: <strong>{selectedPendingCount}</strong>
+              </span>
               <button
                 type="button"
                 onClick={() => setSelectedIds(questions.map((q) => q.id))}
-                className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]"
+                className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
               >
                 <CheckSquare className="w-3.5 h-3.5" /> Select All
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedIds([])}
-                className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]"
+                className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
               >
                 <Square className="w-3.5 h-3.5" /> Clear Selection
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-ink">
-                <strong>{selectedIds.length}</strong> of <strong>{questions.length}</strong> selected
-                {selectedIds.length > 0 && (
-                  <span className="text-ink-muted ml-2">({selectedSourceLabel})</span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {selectedPendingCount > 0 && (
-                  <button
-                    type="button"
-                    disabled={busyKey === 'approve-selected'}
-                    onClick={approveSelected}
-                    className="btn-primary text-xs py-1.5 px-3 min-h-[32px]"
-                  >
-                    <CheckCheck className="w-3.5 h-3.5" />
-                    {busyKey === 'approve-selected' ? 'Approving...' : `Approve Selected (${selectedPendingCount})`}
-                  </button>
-                )}
-                <select
-                  value={selectedExamId}
-                  onChange={(e) => setSelectedExamId(e.target.value)}
-                  className="enterprise-input max-w-xs text-xs py-1.5"
-                >
-                  <option value="">-- Select Draft Examination --</option>
-                  {draftExams.map((e) => (
-                    <option key={e.id} value={e.id}>
-                      {e.examCode} — {e.title}
-                    </option>
-                  ))}
-                </select>
-                {draftExams.length === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => navigate('/admin/examinations')}
-                    className="text-accent font-semibold hover:underline"
-                  >
-                    Create Draft Exam &rarr;
-                  </button>
-                )}
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedPendingCount > 0 && (
                 <button
                   type="button"
-                  disabled={!selectedExamId || selectedIds.length === 0 || busyKey === 'assign-exam'}
-                  onClick={() => assignSelectedToExam(false)}
-                  className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]"
-                >
-                  Add Selected to Draft ({selectedIds.length})
-                </button>
-                <button
-                  type="button"
-                  disabled={!selectedExamId || selectedIds.length === 0 || selectedPendingCount > 0 || busyKey === 'publish-exam'}
-                  onClick={() => assignSelectedToExam(true)}
-                  title={selectedPendingCount > 0 ? 'Approve all selected questions first' : 'Publish examination'}
+                  disabled={busyKey === 'approve-selected'}
+                  onClick={approveSelected}
                   className="btn-primary text-xs py-1.5 px-3 min-h-[32px]"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  {busyKey === 'publish-exam' ? 'Publishing...' : `Publish (${selectedIds.length})`}
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  {busyKey === 'approve-selected' ? 'Approving...' : `Approve All (${selectedPendingCount})`}
                 </button>
-              </div>
+              )}
+              <select
+                value={selectedExamId}
+                onChange={(e) => setSelectedExamId(e.target.value)}
+                className="enterprise-input max-w-xs text-xs py-1.5"
+              >
+                <option value="">-- Select Draft Examination --</option>
+                {draftExams.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.examCode} — {e.title}
+                  </option>
+                ))}
+              </select>
+              {draftExams.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/admin/examinations')}
+                  className="text-accent font-semibold hover:underline"
+                >
+                  Create Draft Exam &rarr;
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!selectedExamId || selectedIds.length === 0 || selectedPendingCount > 0 || busyKey === 'assign-exam'}
+                onClick={() => assignSelectedToExam(false)}
+                title={selectedPendingCount > 0 ? 'Approve all selected questions first' : 'Add approved questions to draft'}
+                className="btn-secondary text-xs py-1.5 px-3 min-h-[32px]"
+              >
+                7. Add Approved to Draft ({selectedApprovedCount})
+              </button>
+              <button
+                type="button"
+                disabled={!selectedExamId || selectedIds.length === 0 || selectedPendingCount > 0 || busyKey === 'publish-exam'}
+                onClick={() => assignSelectedToExam(true)}
+                title={selectedPendingCount > 0 ? 'Approve all selected questions first' : 'Publish examination'}
+                className="btn-primary text-xs py-1.5 px-3 min-h-[32px]"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {busyKey === 'publish-exam' ? 'Publishing...' : `8. Publish (${selectedApprovedCount})`}
+              </button>
             </div>
           </div>
 
-          {/* Question List */}
+          {/* Exam Order Summary Strip */}
+          {selectedQuestions.length > 0 && (
+            <div className="px-5 py-3 bg-primary/[0.04] border-b border-border space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-primary">
+                  Selected for Examination ({selectedQuestions.length} question{selectedQuestions.length === 1 ? '' : 's'} &bull; Total {selectedQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0)} marks)
+                </p>
+                <span className="text-[11px] text-ink-muted">
+                  Reorder or preview questions before adding to draft and publishing.
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedQuestions.map((sq, idx) => (
+                  <span
+                    key={sq.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface border border-border text-[11px]"
+                  >
+                    <strong className="text-primary">#{idx + 1}</strong>
+                    <span className="font-mono">Q{sq.sourceQuestionNumber || sq.questionOrder}</span>
+                    <span className={sq.approvalStatus === 'APPROVED' ? 'text-success font-semibold' : 'text-amber-600'}>
+                      ({sq.approvalStatus === 'APPROVED' ? 'Approved' : 'Draft'})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewQ(sq)}
+                      className="text-primary hover:underline inline-flex items-center gap-0.5"
+                      title="Preview extracted question"
+                    >
+                      <Eye className="w-3 h-3" /> Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingQ(JSON.parse(JSON.stringify(sq)))}
+                      className="text-ink-muted hover:text-ink"
+                      title="Edit question"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveSelectedOrder(sq.id, -1)}
+                      disabled={idx === 0}
+                      className="disabled:opacity-30 hover:text-primary"
+                      title="Move earlier"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => moveSelectedOrder(sq.id, 1)}
+                      disabled={idx === selectedQuestions.length - 1}
+                      className="disabled:opacity-30 hover:text-primary"
+                      title="Move later"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSelectId(sq.id)}
+                      className="hover:text-danger"
+                      title="Remove from selection"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Question Cards (Step 6: Edit / Add Image / Replace Image / Approve) */}
           <div className="divide-y divide-border">
             {questions.map((q) => {
               const selIdx = selectedIds.indexOf(q.id);
               const isSelected = selIdx !== -1;
               const isApproved = q.approvalStatus === 'APPROVED';
-              const valid = isExtractedQuestionValidForApproval(q);
+              const blockerReason = getApprovalBlockerReason(q);
+              const valid = blockerReason === null;
               const isLow = q.extractionStatus === 'LOW_CONFIDENCE' || q.extractionStatus === 'NEEDS_REVIEW';
               const extraUrls = Array.isArray(q.additionalImageUrls) ? q.additionalImageUrls : [];
+              const pagesLabel = formatPages(q.sourcePageNumbers);
 
               return (
                 <div
@@ -725,7 +1051,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                           className="w-4 h-4 accent-primary"
                         />
                         <span className="px-2 py-0.5 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-mono text-[11px]">
-                          Source Q#{q.sourceQuestionNumber || q.questionOrder}
+                          Q#{q.sourceQuestionNumber || q.questionOrder}
                         </span>
                       </label>
                       {isSelected && (
@@ -751,9 +1077,11 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                           </button>
                         </span>
                       )}
-                      <span className="px-1.5 py-0.5 rounded bg-surface-alt border border-border text-[11px]">
-                        {formatPages(q.sourcePageNumbers)}
-                      </span>
+                      {pagesLabel && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-alt border border-border text-[11px]">
+                          {pagesLabel}
+                        </span>
+                      )}
                       <span className="px-1.5 py-0.5 rounded bg-surface-alt border border-border text-[11px]">
                         {q.questionType || 'SHORT_ANSWER'}
                       </span>
@@ -785,15 +1113,10 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() =>
-                          setComparePage({
-                            pageNumber: firstPageNumber(q.sourcePageNumbers),
-                            sourceLabel: `Source Q#${q.sourceQuestionNumber || q.questionOrder} (${formatPages(q.sourcePageNumbers)})`
-                          })
-                        }
+                        onClick={() => setPreviewQ(q)}
                         className="btn-secondary text-xs py-1 px-2.5 min-h-[30px]"
                       >
-                        <FileText className="w-3.5 h-3.5" /> Compare PDF Page
+                        <Eye className="w-3.5 h-3.5" /> Preview
                       </button>
                       <button
                         type="button"
@@ -816,10 +1139,10 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                       {!isApproved && (
                         <button
                           type="button"
-                          disabled={!valid || busyKey === `approve-${q.id}`}
-                          onClick={() => approveSingle(q.id)}
-                          title={!valid ? 'Mark correct answer(s) and verify options before approving' : 'Approve question'}
-                          className="btn-primary text-xs py-1 px-2.5 min-h-[30px]"
+                          disabled={busyKey === `approve-${q.id}`}
+                          onClick={() => approveSingle(q)}
+                          title={valid ? 'Approve question' : blockerReason}
+                          className={`text-xs py-1 px-2.5 min-h-[30px] ${valid ? 'btn-primary' : 'btn-secondary opacity-70'}`}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" /> Approve
                         </button>
@@ -834,9 +1157,17 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                     </div>
                   )}
 
-                  <p className="text-sm font-medium text-ink whitespace-pre-wrap leading-relaxed">
-                    {q.questionText}
-                  </p>
+                  {!isApproved && blockerReason && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/40 dark:bg-amber-950/20 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span>Needs before approval: {blockerReason}</span>
+                    </div>
+                  )}
+
+                  <MathText
+                    text={q.questionText}
+                    className="text-sm font-medium text-ink leading-relaxed"
+                  />
 
                   {(q.imageUrl || extraUrls.length > 0) && (
                     <div className="flex flex-wrap gap-3 items-start">
@@ -846,7 +1177,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                             key={`${q.id}-${q.imageUrl}`}
                             src={q.imageUrl}
                             alt={`Extracted image for Q#${q.sourceQuestionNumber}`}
-                            caption={q.imageOriginalName || 'Extracted PDF figure'}
+                            caption={q.imageOriginalName || 'Extracted figure'}
                             maxHeightClass="max-h-60"
                           />
                           <div>
@@ -889,7 +1220,8 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                           key={o.id || `${o.optionLabel}-${oi}`}
                           className={`p-2 rounded border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
                         >
-                          {o.optionLabel}. {o.optionText}
+                          <span className="font-semibold mr-1">{o.optionLabel}.</span>
+                          <MathText text={o.optionText} inline />
                         </div>
                       ))}
                     </div>
@@ -901,52 +1233,88 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
         </div>
       )}
 
-      {/* Compare Original PDF Page Modal */}
-      {comparePage && (
+      {/* Preview Selected Question Modal */}
+      {previewQ && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setComparePage(null)}
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewQ(null)}
         >
           <div
-            className="enterprise-card max-w-4xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-3"
+            className="enterprise-card max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-border pb-2.5">
-              <div className="flex items-center gap-3">
-                <h3 className="font-semibold text-sm text-ink">{comparePage.sourceLabel} — Original PDF</h3>
-                <div className="inline-flex items-center gap-1 text-xs">
-                  <button
-                    type="button"
-                    disabled={comparePage.pageNumber <= 1}
-                    onClick={() => setComparePage({ ...comparePage, pageNumber: comparePage.pageNumber - 1 })}
-                    className="btn-secondary text-xs py-1 px-2 min-h-[26px]"
-                  >
-                    Prev Page
-                  </button>
-                  <span className="px-2">Page {comparePage.pageNumber}</span>
-                  <button
-                    type="button"
-                    disabled={job?.pageCount && comparePage.pageNumber >= job.pageCount}
-                    onClick={() => setComparePage({ ...comparePage, pageNumber: comparePage.pageNumber + 1 })}
-                    className="btn-secondary text-xs py-1 px-2 min-h-[26px]"
-                  >
-                    Next Page
-                  </button>
-                </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="px-2 py-0.5 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-mono">
+                  Q#{previewQ.sourceQuestionNumber || previewQ.questionOrder}
+                </span>
+                {formatPages(previewQ.sourcePageNumbers) && (
+                  <span className="px-1.5 py-0.5 rounded bg-surface-alt border border-border">
+                    {formatPages(previewQ.sourcePageNumbers)}
+                  </span>
+                )}
+                <span className="font-semibold text-accent">{previewQ.marks} Mark(s)</span>
+                <StatusBadge
+                  status={previewQ.approvalStatus === 'APPROVED' ? 'APPROVED' : 'PENDING_REVIEW'}
+                  label={previewQ.approvalStatus === 'APPROVED' ? 'APPROVED' : 'DRAFT'}
+                />
               </div>
-              <button type="button" onClick={() => setComparePage(null)}><X className="w-5 h-5" /></button>
+              <button type="button" onClick={() => setPreviewQ(null)}><X className="w-5 h-5" /></button>
             </div>
-            {compareLoading ? (
-              <div className="h-64 flex items-center justify-center text-sm text-ink-muted">Rendering PDF page...</div>
-            ) : comparePageUrl ? (
-              <img
-                src={comparePageUrl}
-                alt={`Source PDF page ${comparePage.pageNumber}`}
-                className="w-full h-auto rounded border border-border bg-white"
-              />
-            ) : (
-              <p className="text-xs text-danger">Unable to display this PDF page.</p>
+            <MathText
+              text={previewQ.questionText}
+              className="text-sm font-medium text-ink leading-relaxed"
+            />
+            {(previewQ.imageUrl || (Array.isArray(previewQ.additionalImageUrls) && previewQ.additionalImageUrls.length > 0)) && (
+              <div className="flex flex-wrap gap-3 items-start">
+                {previewQ.imageUrl && (
+                  <QuestionImage
+                    src={previewQ.imageUrl}
+                    alt={`Figure for Q#${previewQ.sourceQuestionNumber}`}
+                    caption={previewQ.imageOriginalName || 'Extracted figure'}
+                    maxHeightClass="max-h-72"
+                  />
+                )}
+                {(previewQ.additionalImageUrls || []).map((u, idx) => (
+                  <QuestionImage
+                    key={idx}
+                    src={u}
+                    alt={`Figure ${idx + 2}`}
+                    caption={`Extracted figure ${idx + 2}`}
+                    maxHeightClass="max-h-72"
+                  />
+                ))}
+              </div>
             )}
+            {previewQ.options?.length > 0 && (
+              <div className="space-y-1.5 text-xs">
+                {previewQ.options.map((o, oi) => (
+                  <div
+                    key={oi}
+                    className={`p-2.5 rounded-lg border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
+                  >
+                    <span className="font-semibold mr-1">{o.optionLabel}.</span>
+                    <MathText text={o.optionText} inline />
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const toEdit = JSON.parse(JSON.stringify(previewQ));
+                  setPreviewQ(null);
+                  setEditingQ(toEdit);
+                }}
+                className="btn-secondary text-xs"
+              >
+                <Edit3 className="w-3.5 h-3.5" /> Edit
+              </button>
+              <button type="button" onClick={() => setPreviewQ(null)} className="btn-primary text-xs">
+                Close Preview
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -957,7 +1325,7 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
           <div className="enterprise-card max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-2">
               <h3 className="font-semibold text-base text-ink">
-                Edit Extracted Question (Source Q#{editingQ.sourceQuestionNumber || editingQ.questionOrder})
+                Edit Extracted Question (Q#{editingQ.sourceQuestionNumber || editingQ.questionOrder})
               </h3>
               <button type="button" onClick={() => setEditingQ(null)}><X className="w-5 h-5" /></button>
             </div>
@@ -969,8 +1337,16 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                   required
                   value={editingQ.questionText}
                   onChange={(e) => setEditingQ({ ...editingQ, questionText: e.target.value })}
-                  className="enterprise-input mt-1"
+                  className="enterprise-input mt-1 font-mono text-xs"
                 />
+                {editingQ.questionText && /\$|\\\[|\\\(/.test(editingQ.questionText) && (
+                  <div className="mt-2 p-2.5 rounded-lg border border-border bg-surface-alt/50">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted mb-1">
+                      Live Math Preview
+                    </p>
+                    <MathText text={editingQ.questionText} className="text-sm text-ink leading-relaxed" />
+                  </div>
+                )}
               </div>
 
               <div className="rounded-lg border border-dashed border-border p-3 bg-surface-alt/40 space-y-2">

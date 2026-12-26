@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -44,7 +45,7 @@ public class SebController {
         Examination exam = examinationRepository.findById(examinationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
 
-        String startUrl = frontendBaseUrl.replaceAll("/+$", "") + "/student/exam/" + exam.getId() + "/ready";
+        String startUrl = frontendBaseUrl.replaceAll("/+$", "") + "/student/readiness/" + exam.getId();
         String quitUrl = frontendBaseUrl.replaceAll("/+$", "") + "/student/results";
         String plist = buildSebPlistXml(startUrl, quitUrl, exam.getExamCode(), exam.getTitle());
 
@@ -73,6 +74,7 @@ public class SebController {
                 || (requestHash != null && !requestHash.isBlank());
         boolean hashMatches = verifySebHeaderHash(request, configKeyHash, requestHash);
         boolean verified = hasOfficialSebHeader && hashMatches;
+        String launchMode = verified ? "SEB_VERIFIED" : "BROWSER_MONITORED";
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("examinationId", exam.getId());
@@ -80,10 +82,40 @@ public class SebController {
         result.put("requireSafeExamBrowser", Boolean.TRUE.equals(exam.getRequireSafeExamBrowser()));
         result.put("sebHeaderPresent", hasOfficialSebHeader);
         result.put("sebVerified", verified);
+        result.put("launchMode", launchMode);
         result.put("userAgentContainsSeb", userAgent != null && userAgent.toUpperCase().contains("SEB"));
         result.put("configDownloadUrl", "/api/seb/config/" + exam.getId());
+        result.put("restrictionsEnforced", verified
+                ? List.of(
+                        "Kiosk desktop & app switcher restriction (SEB)",
+                        "External application switching blocked (SEB)",
+                        "Browser toolbar & unauthorized navigation disabled (SEB)",
+                        "Right-click, copy/paste, tab switch & fullscreen monitoring",
+                        "Camera, microphone, screen sharing & AI proctoring"
+                )
+                : List.of(
+                        "Full-screen examination mode & exit detection",
+                        "Tab switch, visibility loss & focus warning tracking",
+                        "Right-click, copy/cut/paste restriction outside text inputs",
+                        "Duplicate session tab detection & reload warning",
+                        "Camera, microphone, screen sharing & AI proctoring"
+                ));
+        result.put("browserOnlyLimitations", verified ? List.of() : List.of(
+                "Ordinary browsers cannot globally block Windows/OS notifications.",
+                "Ordinary browsers cannot prevent Alt+Tab, Task Manager, or switching to other desktop apps.",
+                "Use Safe Exam Browser (.seb config) or a managed OS kiosk policy for full OS-level lockdown."
+        ));
         result.put("note", "Official verification uses X-SafeExamBrowser-ConfigKeyHash / X-SafeExamBrowser-RequestHash headers, not User-Agent alone.");
         return ApiResponse.ok(result);
+    }
+
+    public boolean isRequestSebVerified(HttpServletRequest request) {
+        if (request == null) return false;
+        String configKeyHash = request.getHeader("X-SafeExamBrowser-ConfigKeyHash");
+        String requestHash = request.getHeader("X-SafeExamBrowser-RequestHash");
+        boolean hasOfficial = (configKeyHash != null && !configKeyHash.isBlank())
+                || (requestHash != null && !requestHash.isBlank());
+        return hasOfficial && verifySebHeaderHash(request, configKeyHash, requestHash);
     }
 
     public boolean verifySebHeaderHash(HttpServletRequest request, String configKeyHash, String requestHash) {
@@ -142,8 +174,18 @@ public class SebController {
                     <false/>
                     <key>showTaskBar</key>
                     <false/>
+                    <key>showReloadButton</key>
+                    <false/>
+                    <key>showTime</key>
+                    <true/>
                     <key>enableBrowserWindowToolbar</key>
                     <false/>
+                    <key>enableRightMouse</key>
+                    <false/>
+                    <key>enableSpellCheck</key>
+                    <false/>
+                    <key>enablePrivateClipboard</key>
+                    <true/>
                     <key>allowAudioCapture</key>
                     <true/>
                     <key>allowVideoCapture</key>
@@ -151,7 +193,23 @@ public class SebController {
                     <key>allowScreenSharing</key>
                     <true/>
                     <key>browserWindowAllowReload</key>
+                    <false/>
+                    <key>allowWindowClose</key>
+                    <false/>
+                    <key>allowUserSwitching</key>
+                    <false/>
+                    <key>allowPreferencesWindow</key>
+                    <false/>
+                    <key>hookKeys</key>
                     <true/>
+                    <key>enableAltTab</key>
+                    <false/>
+                    <key>enableAltEsc</key>
+                    <false/>
+                    <key>enableCtrlEsc</key>
+                    <false/>
+                    <key>enableStartMenu</key>
+                    <false/>
                     <key>examKeySalt</key>
                     <string>UNIPROCTOR-%s</string>
                     <key>originatorVersion</key>

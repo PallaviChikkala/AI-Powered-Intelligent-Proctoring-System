@@ -83,8 +83,22 @@ public class ExaminationController {
 
     @DeleteMapping("/{id}")
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
-    public ApiResponse<Void> deleteDraft(@PathVariable Long id) {
-        examinationService.deleteDraft(id);
-        return ApiResponse.ok("Draft examination deleted", null);
+    public ApiResponse<java.util.Map<String, Object>> deleteExamination(@PathVariable Long id) {
+        java.util.Map<String, Object> result = examinationService.deleteExamination(id);
+        return ApiResponse.ok("Examination deleted successfully", result);
+    }
+
+    @DeleteMapping
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<java.util.Map<String, Object>> deleteAllExaminations(
+            @RequestParam(name = "confirm", required = false) String confirm
+    ) {
+        java.util.Map<String, Object> result = examinationService.deleteAllExaminations(confirm);
+        int deleted = result.get("deletedCount") instanceof Number n ? n.intValue() : 0;
+        int skipped = result.get("skippedActiveCount") instanceof Number n ? n.intValue() : 0;
+        String msg = skipped > 0
+                ? "Deleted " + deleted + " examination(s). Skipped " + skipped + " active examination(s)."
+                : "Deleted " + deleted + " examination(s).";
+        return ApiResponse.ok(msg, result);
     }
 }

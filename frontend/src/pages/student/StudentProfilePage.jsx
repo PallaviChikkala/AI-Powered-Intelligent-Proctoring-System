@@ -4,9 +4,6 @@ import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
 
 export default function StudentProfilePage() {
   const { activeStudent, selectedStudentId, refreshStudents } = usePortal();
@@ -69,18 +66,10 @@ export default function StudentProfilePage() {
         description="Academic cohort details registered with the University Training & Placement Cell."
       />
 
-      <Scene3DBanner
-        scene="student-profile"
-        badge="3D Identity & Biometrics"
-        title="Digital Student ID & Record"
-        subtitle="Manage your verified academic profile and college ID card submission."
-      />
-
-      {/* 3D Profile Hero Card */}
-      <SectionReveal3D>
-        <TiltCard3D className="glass-3d p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-5" maxTilt={3}>
+      {/* Profile Hero Card */}
+      <div className="enterprise-card p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="flex items-center gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-primary text-white flex items-center justify-center text-xl font-bold shadow-lg icon-badge-3d shrink-0">
+            <div className="w-16 h-16 rounded-2xl bg-primary text-white flex items-center justify-center text-xl font-bold shadow-lg shrink-0">
               <GraduationCap className="w-8 h-8" />
             </div>
             <div>
@@ -101,11 +90,10 @@ export default function StudentProfilePage() {
               <div className="h-full bg-secondary transition-all duration-500" style={{ width: `${completionPct}%` }} />
             </div>
           </div>
-        </TiltCard3D>
-      </SectionReveal3D>
+      </div>
 
-      <SectionReveal3D className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <TiltCard3D className="p-5 sm:p-6 space-y-4" maxTilt={4}>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="enterprise-card p-5 sm:p-6 space-y-4">
           <h3 className="text-sm font-semibold text-ink border-b border-border pb-2.5 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-primary" />
             Academic Record
@@ -144,9 +132,9 @@ export default function StudentProfilePage() {
               <dd className="font-semibold tabular-nums text-ink mt-0.5">{activeStudent.cgpa ?? '—'}</dd>
             </div>
           </dl>
-        </TiltCard3D>
+        </div>
 
-        <TiltCard3D className="p-5 sm:p-6 space-y-4" maxTilt={4}>
+        <div className="enterprise-card p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-border pb-2.5">
             <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-secondary" />
@@ -196,8 +184,8 @@ export default function StudentProfilePage() {
               </p>
             )}
           </div>
-        </TiltCard3D>
-      </SectionReveal3D>
+        </div>
+      </div>
     </div>
   );
 }

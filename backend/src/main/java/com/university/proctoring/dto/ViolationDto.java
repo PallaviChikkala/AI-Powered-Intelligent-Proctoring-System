@@ -26,6 +26,7 @@ public class ViolationDto {
         private String screenshotUrl;
         private BigDecimal confidenceScore;
         private LocalDateTime occurredAt;
+        private String eventId;
 
         public Long getAttemptId() { return attemptId; }
         public void setAttemptId(Long attemptId) { this.attemptId = attemptId; }
@@ -47,6 +48,8 @@ public class ViolationDto {
         public void setConfidenceScore(BigDecimal confidenceScore) { this.confidenceScore = confidenceScore; }
         public LocalDateTime getOccurredAt() { return occurredAt; }
         public void setOccurredAt(LocalDateTime occurredAt) { this.occurredAt = occurredAt; }
+        public String getEventId() { return eventId; }
+        public void setEventId(String eventId) { this.eventId = eventId; }
     }
 
     public static class ReviewRequest {
@@ -89,6 +92,9 @@ public class ViolationDto {
         private Integer incidentNumber;
         private String eventSource;
         private String metadataJson;
+        private String eventId;
+        private Boolean duplicate = Boolean.FALSE;
+        private Integer totalWarningCount;
 
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
@@ -140,5 +146,11 @@ public class ViolationDto {
         public void setEventSource(String eventSource) { this.eventSource = eventSource; }
         public String getMetadataJson() { return metadataJson; }
         public void setMetadataJson(String metadataJson) { this.metadataJson = metadataJson; }
+        public String getEventId() { return eventId; }
+        public void setEventId(String eventId) { this.eventId = eventId; }
+        public Boolean getDuplicate() { return duplicate; }
+        public void setDuplicate(Boolean duplicate) { this.duplicate = duplicate; }
+        public Integer getTotalWarningCount() { return totalWarningCount; }
+        public void setTotalWarningCount(Integer totalWarningCount) { this.totalWarningCount = totalWarningCount; }
     }
 }

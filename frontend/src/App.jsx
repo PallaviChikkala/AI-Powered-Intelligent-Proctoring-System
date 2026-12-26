@@ -25,7 +25,6 @@ import AdminDashboard from './pages/admin/AdminDashboard';
 import StudentManagementPage from './pages/admin/StudentManagementPage';
 import ExaminationManagementPage from './pages/admin/ExaminationManagementPage';
 import AiQuestionGeneratorPage from './pages/admin/AiQuestionGeneratorPage';
-import LiveMonitoringPage from './pages/admin/LiveMonitoringPage';
 import ViolationReportsPage from './pages/admin/ViolationReportsPage';
 import AdminResultsPage from './pages/admin/AdminResultsPage';
 import AdminNotificationsPage from './pages/admin/AdminNotificationsPage';
@@ -88,7 +87,6 @@ export default function App() {
                       <Route path="/admin/students" element={<ProtectedRoute requiredRole="OFFICER"><StudentManagementPage /></ProtectedRoute>} />
                       <Route path="/admin/examinations" element={<ProtectedRoute requiredRole="OFFICER"><ExaminationManagementPage /></ProtectedRoute>} />
                       <Route path="/admin/ai-generator" element={<ProtectedRoute requiredRole="OFFICER"><AiQuestionGeneratorPage /></ProtectedRoute>} />
-                      <Route path="/admin/monitoring" element={<ProtectedRoute requiredRole="OFFICER"><LiveMonitoringPage /></ProtectedRoute>} />
                       <Route path="/admin/violations" element={<ProtectedRoute requiredRole="OFFICER"><ViolationReportsPage defaultTab="violations" /></ProtectedRoute>} />
                       <Route path="/admin/reports" element={<ProtectedRoute requiredRole="OFFICER"><ViolationReportsPage defaultTab="reports" /></ProtectedRoute>} />
                       <Route path="/admin/results" element={<ProtectedRoute requiredRole="OFFICER"><AdminResultsPage /></ProtectedRoute>} />

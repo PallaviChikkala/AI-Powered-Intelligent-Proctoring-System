@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -16,11 +16,16 @@ import {
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import { useProctoringStreams } from '../../context/ProctoringStreamContext';
+import { useBatteryStatus } from '../../hooks/useBatteryStatus';
+import {
+  AUDIO_MONITOR_CONFIG,
+  classifyMicrophoneError,
+  requestRealMicrophoneStream,
+  startAudioLevelMonitor
+} from '../../utils/audioMonitor';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+import SubmissionSummaryCard from '../../components/SubmissionSummaryCard';
 
 export default function ExamReadinessPage() {
   const { examId } = useParams();
@@ -30,6 +35,7 @@ export default function ExamReadinessPage() {
     cameraStreamRef,
     micStreamRef,
     screenStreamRef,
+    micNoiseBaselineRef,
     cameraActive,
     micActive,
     screenActive,
@@ -43,10 +49,14 @@ export default function ExamReadinessPage() {
   } = useProctoringStreams();
 
   const [exam, setExam] = useState(null);
+  const [submittedSummary, setSubmittedSummary] = useState(null);
   const [preExamStatus, setPreExamStatus] = useState(null);
+  const [sebStatus, setSebStatus] = useState(null);
+  const [aiReadiness, setAiReadiness] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
+  const battery = useBatteryStatus();
 
   // Email OTP state
   const [otpInput, setOtpInput] = useState('');
@@ -62,37 +72,152 @@ export default function ExamReadinessPage() {
   const [micError, setMicError] = useState('');
   const [savingMic, setSavingMic] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [micPeakLevel, setMicPeakLevel] = useState(0);
+  const [micRms, setMicRms] = useState(0);
+  const [micPermissionStatus, setMicPermissionStatus] = useState('NOT_REQUESTED'); // NOT_REQUESTED | GRANTED | DENIED | UNSUPPORTED
+  const [micDeviceStatus, setMicDeviceStatus] = useState('NOT_CHECKED'); // NOT_CHECKED | CONNECTED | NOT_CONNECTED | BUSY | DISCONNECTED | UNAVAILABLE
+  const [micDeviceLabel, setMicDeviceLabel] = useState('');
+  const [micNoiseStatus, setMicNoiseStatus] = useState('MICROPHONE_UNAVAILABLE'); // QUIET | MODERATE | LOUD | MICROPHONE_UNAVAILABLE
+  const [micCalibrating, setMicCalibrating] = useState(false);
+  const [micSustainedWarning, setMicSustainedWarning] = useState(false);
+  const [micBaselineRms, setMicBaselineRms] = useState(null);
+  const [micVerifiedThisSession, setMicVerifiedThisSession] = useState(false);
   const [screenError, setScreenError] = useState('');
 
   const cameraVideoRef = useRef(null);
   const screenVideoRef = useRef(null);
-  const audioLoopRef = useRef(null);
+  const micMonitorStopRef = useRef(null);
+  const baselineSamplesRef = useRef([]);
+  const baselineStartedAtRef = useRef(null);
+  const baselineFinalizedRef = useRef(false);
+  const serverOffsetMsRef = useRef(0);
+  const [secondsUntilStart, setSecondsUntilStart] = useState(0);
+  const autoRefreshedOnStartRef = useRef(false);
 
-  const loadReadinessData = async () => {
+  const formatCountdown = (totalSec) => {
+    const s = Math.max(0, Math.floor(totalSec));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+  };
+
+  const loadReadinessData = async (silent = false) => {
     if (!selectedStudentId) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
-      const [examRes, preRes] = await Promise.all([
+      const [examRes, preRes, sebRes, healthRes] = await Promise.all([
         api.get(`/examinations/${examId}`),
         api.get('/proctoring/pre-exam/status', {
           params: { examinationId: examId, studentId: selectedStudentId }
-        })
+        }),
+        api.get(`/seb/status/${examId}`).catch(() => null),
+        api.get('/health').catch(() => null)
       ]);
-      setExam(examRes.data?.data);
-      setPreExamStatus(preRes.data?.data || null);
+      const ex = examRes.data?.data;
+      const pre = preRes.data?.data || null;
+      setExam(ex);
+      setPreExamStatus(pre);
+      setSebStatus(sebRes?.data?.data || null);
+      if (ex?.attemptStatus === 'SUBMITTED' || ex?.attemptStatus === 'AUTO_SUBMITTED') {
+        api.get(`/students/${selectedStudentId}/history`)
+          .then((hRes) => {
+            const match = (hRes.data?.data || []).find(
+              (h) => String(h.examinationId) === String(examId)
+            );
+            if (match) setSubmittedSummary(match);
+          })
+          .catch(() => {});
+      }
+      const hData = healthRes?.data?.data || null;
+      const lp = hData?.aiHealth?.liveProctoring || null;
+      if (hData?.aiServiceUp && lp) {
+        setAiReadiness({
+          status: lp.status || (lp.initialized ? 'READY' : 'INITIALIZING'),
+          modules: lp.moduleReadiness || {
+            faceDetection: lp.faceLandmarkerReady ? 'READY' : 'UNAVAILABLE',
+            objectDetection: lp.objectDetectorReady ? 'READY' : 'UNAVAILABLE',
+            headPose: lp.faceLandmarkerReady ? 'READY' : 'UNAVAILABLE',
+            eyeGaze: lp.faceLandmarkerReady ? 'READY' : 'UNAVAILABLE'
+          },
+          errors: lp.detectorErrors || {},
+          lastError: lp.lastError || ''
+        });
+      } else {
+        setAiReadiness({
+          status: 'UNAVAILABLE',
+          modules: {
+            faceDetection: 'UNAVAILABLE',
+            objectDetection: 'UNAVAILABLE',
+            headPose: 'UNAVAILABLE',
+            eyeGaze: 'UNAVAILABLE'
+          },
+          errors: {},
+          lastError: hData?.aiHealth?.error || 'AI proctoring service is unreachable.'
+        });
+      }
+
+      if (pre?.serverTime) {
+        const srvMs = Date.parse(pre.serverTime);
+        if (Number.isFinite(srvMs)) {
+          serverOffsetMsRef.current = srvMs - Date.now();
+        }
+      }
+      if (typeof pre?.secondsUntilStart === 'number') {
+        setSecondsUntilStart(Math.max(0, Math.floor(pre.secondsUntilStart)));
+        if (pre.secondsUntilStart <= 0) autoRefreshedOnStartRef.current = false;
+      } else if (ex?.startTime) {
+        const startMs = Date.parse(ex.startTime);
+        const nowSrv = Date.now() + serverOffsetMsRef.current;
+        setSecondsUntilStart(Number.isFinite(startMs) ? Math.max(0, Math.floor((startMs - nowSrv) / 1000)) : 0);
+      }
     } catch (err) {
-      setError(err.message);
+      if (!silent) setError(err.message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadReadinessData();
+    loadReadinessData(false);
     return () => {
-      if (audioLoopRef.current) cancelAnimationFrame(audioLoopRef.current);
+      if (micMonitorStopRef.current) {
+        micMonitorStopRef.current();
+        micMonitorStopRef.current = null;
+      }
     };
   }, [examId, selectedStudentId]);
+
+  // Server-synced countdown tick for scheduled upcoming examinations
+  useEffect(() => {
+    if (!exam) return;
+    const isUpcoming =
+      exam.status === 'SCHEDULED' ||
+      exam.status === 'PUBLISHED' ||
+      (preExamStatus?.examStatus === 'SCHEDULED' || preExamStatus?.examStatus === 'PUBLISHED') ||
+      secondsUntilStart > 0;
+    if (!isUpcoming) return;
+
+    const timer = setInterval(() => {
+      const startIso = preExamStatus?.examStartTime || exam.startTime;
+      const startMs = startIso ? Date.parse(startIso) : NaN;
+      const nowSrv = Date.now() + serverOffsetMsRef.current;
+      const left = Number.isFinite(startMs) ? Math.max(0, Math.ceil((startMs - nowSrv) / 1000)) : 0;
+      setSecondsUntilStart(left);
+      if (left <= 0 && !autoRefreshedOnStartRef.current) {
+        autoRefreshedOnStartRef.current = true;
+        // Silently sync status from backend so Start Examination enables automatically without dropping media streams
+        loadReadinessData(true);
+      }
+    }, 1000);
+
+    // Also poll silently every 15s while waiting so backend status/deadline changes reflect automatically
+    const poll = setInterval(() => loadReadinessData(true), 15000);
+    return () => {
+      clearInterval(timer);
+      clearInterval(poll);
+    };
+  }, [exam?.id, exam?.status, exam?.startTime, preExamStatus?.examStatus, preExamStatus?.examStartTime]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -110,6 +235,20 @@ export default function ExamReadinessPage() {
       screenVideoRef.current.srcObject = screenStreamRef.current;
     }
   }, [cameraActive, screenActive]);
+
+  // Keep pre-exam screen-share session alive while waiting so backend timeout never fires a phantom 1/5 warning on entry
+  useEffect(() => {
+    if (!screenActive || !screenShareSessionToken) return;
+    const ping = () => {
+      const track = screenStreamRef.current?.getVideoTracks?.()?.[0];
+      const alive = Boolean(track && track.readyState === 'live');
+      if (!alive) return;
+      api.post(`/proctoring/screen-share/${screenShareSessionToken}/heartbeat`, { trackAlive: true }).catch(() => {});
+    };
+    ping();
+    const t = setInterval(ping, 15000);
+    return () => clearInterval(t);
+  }, [screenActive, screenShareSessionToken]);
 
   const handleSendOtp = async () => {
     if (otpSending || resendCooldown > 0) return;
@@ -182,41 +321,110 @@ export default function ExamReadinessPage() {
     }
   };
 
+  const stopLocalMicMonitor = () => {
+    if (micMonitorStopRef.current) {
+      micMonitorStopRef.current();
+      micMonitorStopRef.current = null;
+    }
+  };
+
   const verifyMicrophone = async () => {
     setMicError('');
     setSavingMic(true);
+    setMicSustainedWarning(false);
+    setMicVerifiedThisSession(false);
+    stopLocalMicMonitor();
+    baselineSamplesRef.current = [];
+    baselineStartedAtRef.current = null;
+    baselineFinalizedRef.current = false;
+
     try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error('Browser MediaDevices API is unavailable.');
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const { stream, deviceLabel } = await requestRealMicrophoneStream();
       setMicStream(stream);
+      setMicPermissionStatus('GRANTED');
+      setMicDeviceStatus('CONNECTED');
+      setMicDeviceLabel(deviceLabel);
+      setMicCalibrating(true);
+      setMicNoiseStatus('QUIET');
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        const audioCtx = new AudioCtx();
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        source.connect(analyser);
-        const buffer = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          if (!micStreamRef.current) return;
-          analyser.getByteFrequencyData(buffer);
-          const avg = buffer.reduce((acc, v) => acc + v, 0) / buffer.length;
-          setMicLevel(Math.min(100, Math.round(avg * 1.8)));
-          audioLoopRef.current = requestAnimationFrame(tick);
-        };
-        tick();
-      }
+      baselineStartedAtRef.current = Date.now();
+      let backendCheckSent = false;
 
-      const statusRes = await api.post('/proctoring/pre-exam/mic-check', null, {
-        params: { examinationId: examId, passed: true }
+      micMonitorStopRef.current = startAudioLevelMonitor({
+        stream,
+        baselineRms: 0,
+        onSample: (sample) => {
+          setMicLevel(sample.meterPercent);
+          setMicPeakLevel(sample.peakPercent);
+          setMicRms(sample.rms);
+          setMicNoiseStatus(sample.noiseLevel);
+
+          if (!baselineFinalizedRef.current && baselineStartedAtRef.current) {
+            baselineSamplesRef.current.push(sample.rms);
+            if (Date.now() - baselineStartedAtRef.current >= AUDIO_MONITOR_CONFIG.baselineSampleMs) {
+              baselineFinalizedRef.current = true;
+              const vals = baselineSamplesRef.current;
+              const avgBase = vals.length > 0
+                ? vals.reduce((a, b) => a + b, 0) / vals.length
+                : 0;
+              const clampedBase = Number(Math.min(0.10, avgBase).toFixed(4));
+              micNoiseBaselineRef.current = clampedBase;
+              setMicBaselineRms(clampedBase);
+              setMicCalibrating(false);
+            }
+          }
+
+          if (!backendCheckSent) {
+            backendCheckSent = true;
+            setMicVerifiedThisSession(true);
+            api.post('/proctoring/pre-exam/mic-check', null, {
+              params: { examinationId: examId, passed: true }
+            }).then((statusRes) => {
+              setPreExamStatus(statusRes.data?.data || preExamStatus);
+            }).catch((err) => {
+              setMicError(err.message || 'Unable to save microphone verification status.');
+            });
+          }
+        },
+        onSustainedLoud: () => {
+          setMicSustainedWarning(true);
+          setMicNoiseStatus('LOUD');
+        },
+        onNoiseCleared: () => {
+          setMicSustainedWarning(false);
+        },
+        onTrackEnded: () => {
+          stopLocalMicMonitor();
+          setMicStream(null);
+          setMicDeviceStatus('DISCONNECTED');
+          setMicNoiseStatus('MICROPHONE_UNAVAILABLE');
+          setMicLevel(0);
+          setMicPeakLevel(0);
+          setMicRms(0);
+          setMicCalibrating(false);
+          setMicVerifiedThisSession(false);
+          setMicError('Microphone disconnected during testing. Reconnect your microphone and test again.');
+        }
       });
-      setPreExamStatus(statusRes.data?.data || preExamStatus);
+
+      // Wait briefly so we confirm real analyser sampling & baseline finish before clearing spinner
+      await new Promise((resolve) => setTimeout(resolve, AUDIO_MONITOR_CONFIG.baselineSampleMs + 150));
     } catch (err) {
+      stopLocalMicMonitor();
       setMicStream(null);
-      setMicError(err.message || 'Microphone permission denied or no audio input detected.');
+      const classified = classifyMicrophoneError(err);
+      setMicPermissionStatus(classified.permissionStatus);
+      setMicDeviceStatus(classified.deviceStatus);
+      setMicNoiseStatus('MICROPHONE_UNAVAILABLE');
+      setMicLevel(0);
+      setMicPeakLevel(0);
+      setMicRms(0);
+      setMicCalibrating(false);
+      setMicVerifiedThisSession(false);
+      setMicError(classified.message);
+      api.post('/proctoring/pre-exam/mic-check', null, {
+        params: { examinationId: examId, passed: false }
+      }).catch(() => {});
     } finally {
       setSavingMic(false);
     }
@@ -261,7 +469,7 @@ export default function ExamReadinessPage() {
       if (screenVideoRef.current) {
         screenVideoRef.current.srcObject = stream;
       }
-      await loadReadinessData();
+      await loadReadinessData(true);
     } catch (err) {
       setScreenStream(null);
       setScreenError(err.message || 'Screen-sharing permission was cancelled or denied.');
@@ -280,7 +488,10 @@ export default function ExamReadinessPage() {
         microphoneActive: micActive,
         screenShareActive: screenActive,
         screenShareSessionToken,
-        clientBrowserInfo: navigator.userAgent.slice(0, 240)
+        clientBrowserInfo: navigator.userAgent.slice(0, 240),
+        batteryPercent: battery.supported ? battery.level : null,
+        batteryCharging: battery.supported ? battery.charging : null,
+        batteryApiAvailable: battery.supported
       });
       const session = res.data?.data;
       navigate(`/student/exam/${session.attemptId}`);
@@ -301,18 +512,33 @@ export default function ExamReadinessPage() {
   // Never show readiness/media verification for already-submitted or expired exams
   if (exam.attemptStatus === 'SUBMITTED' || exam.attemptStatus === 'AUTO_SUBMITTED' || exam.attemptStatus === 'EXPIRED') {
     stopAllStreams();
+    const isAuto = exam.attemptStatus === 'AUTO_SUBMITTED';
     return (
-      <div className="enterprise-card p-8 max-w-lg mx-auto text-center space-y-4">
-        <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
-        <h2 className="text-lg font-semibold text-ink">
-          {exam.attemptStatus === 'EXPIRED' ? 'Examination Expired' : 'Exam Submitted Successfully'}
-        </h2>
-        <p className="text-xs text-ink-muted">
-          Status: <strong>{exam.attemptStatus.replace(/_/g, ' ')}</strong>
-          {exam.submittedAt ? ` • Submitted at: ${new Date(exam.submittedAt).toLocaleString()}` : ''}
-          {exam.submissionReason ? ` • Reason: ${exam.submissionReason}` : ''}
-        </p>
-        <p className="text-xs text-ink-muted">
+      <div className="enterprise-card p-8 max-w-lg mx-auto space-y-4">
+        <div className="text-center space-y-1.5">
+          <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
+          <h2 className="text-lg font-semibold text-ink">
+            {exam.attemptStatus === 'EXPIRED'
+              ? 'Examination Expired'
+              : isAuto
+              ? 'Examination automatically submitted'
+              : 'Exam Submitted Successfully'}
+          </h2>
+        </div>
+        {exam.attemptStatus !== 'EXPIRED' && (
+          <SubmissionSummaryCard
+            status={submittedSummary?.status || exam.attemptStatus}
+            submissionReason={submittedSummary?.submissionReason || exam.submissionReason}
+            submissionSummaryMessage={submittedSummary?.submissionSummaryMessage}
+            violationCount={submittedSummary?.violationCount ?? 0}
+            maxWarnings={submittedSummary?.maxWarnings || 5}
+            submittedAt={submittedSummary?.submittedAt || exam.submittedAt}
+            violationBreakdown={submittedSummary?.violationBreakdown}
+            violationTimeline={submittedSummary?.violationTimeline}
+            hideTechnicalDetails={true}
+          />
+        )}
+        <p className="text-xs text-ink-muted text-center">
           All proctoring and media monitoring for this examination have stopped.
         </p>
         <div className="flex justify-center gap-3">
@@ -332,14 +558,36 @@ export default function ExamReadinessPage() {
   const camVerifiedPersisted = !exam.requireCamera || Boolean(preExamStatus?.cameraVerified);
   const camOk = !exam.requireCamera || (cameraActive && camVerifiedPersisted);
   const micVerifiedPersisted = !exam.requireMicrophone || Boolean(preExamStatus?.micVerified);
-  const micOk = !exam.requireMicrophone || (micActive && micVerifiedPersisted);
+  const micOk = !exam.requireMicrophone || (micActive && (micVerifiedPersisted || micVerifiedThisSession));
+  const screenVerifiedPersisted = !exam.requireScreenShare || Boolean(preExamStatus?.screenShareVerified);
   const screenOk = !exam.requireScreenShare || screenActive;
+  const persistedAllVerified = otpOk && camVerifiedPersisted && micVerifiedPersisted && screenVerifiedPersisted;
 
-  // Strict sequential unlocking
+  // Strict sequential unlocking (allowed BEFORE scheduled start time!)
   const camUnlocked = infoOk && otpOk;
   const micUnlocked = camUnlocked && camOk;
   const screenUnlocked = micUnlocked && micOk;
   const allReady = screenUnlocked && screenOk;
+
+  const effectiveStatus = preExamStatus?.examStatus || exam.status;
+  const waitingForStart =
+    secondsUntilStart > 0 || effectiveStatus === 'SCHEDULED' || effectiveStatus === 'PUBLISHED';
+  const examClosed =
+    effectiveStatus === 'COMPLETED' || effectiveStatus === 'CLOSED' || effectiveStatus === 'EXPIRED';
+  const aiModules = aiReadiness?.modules || {
+    faceDetection: 'INITIALIZING',
+    objectDetection: 'INITIALIZING',
+    headPose: 'INITIALIZING',
+    eyeGaze: 'INITIALIZING'
+  };
+  const aiDetectorsReady =
+    aiReadiness?.status === 'READY' &&
+    aiModules.faceDetection === 'READY' &&
+    aiModules.objectDetection === 'READY' &&
+    aiModules.headPose === 'READY' &&
+    aiModules.eyeGaze === 'READY';
+  const canEnterExamNow =
+    allReady && aiDetectorsReady && !waitingForStart && !examClosed && effectiveStatus === 'ACTIVE';
 
   const steps = [
     { num: 1, title: 'Email OTP', done: otpOk, unlocked: true },
@@ -357,8 +605,38 @@ export default function ExamReadinessPage() {
         eyebrow="Enforced Pre-Exam Sequence"
         title={exam.title}
         description={`Exam Code: ${exam.examCode} • Duration: ${exam.durationMinutes} minutes • Total Marks: ${exam.totalMarks}`}
-        actions={<StatusBadge status={exam.status} />}
+        actions={<StatusBadge status={effectiveStatus} />}
       />
+
+      {/* Early Verification / Scheduled Start Countdown Banner */}
+      {waitingForStart && !examClosed && (
+        <div
+          className={`enterprise-card p-4 border-2 flex flex-wrap items-center justify-between gap-4 ${
+            persistedAllVerified
+              ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30'
+              : 'border-primary/40 bg-primary/5'
+          }`}
+        >
+          <div className="space-y-1">
+            <p className={`text-sm font-bold ${persistedAllVerified ? 'text-emerald-800 dark:text-emerald-200' : 'text-ink'}`}>
+              {persistedAllVerified
+                ? 'VERIFICATION COMPLETED – Your examination will begin at the scheduled time.'
+                : 'Early Verification Open – Complete all checks before the scheduled start time.'}
+            </p>
+            <p className="text-xs text-ink-muted">
+              Scheduled start: <strong>{new Date(preExamStatus?.examStartTime || exam.startTime).toLocaleString()}</strong>
+              {allReady
+                ? ' • Keep this tab open. Entry unlocks automatically with no need to re-verify.'
+                : persistedAllVerified
+                ? ' • Your verification status is saved. Reconnect live camera/mic/screen stream when ready to enter.'
+                : ' • Exam questions and timer stay locked until the scheduled start time.'}
+            </p>
+          </div>
+          <div className="px-4 py-2 rounded-lg bg-slate-900 text-white font-mono text-sm font-bold tabular-nums shrink-0">
+            Exam starts in: {formatCountdown(secondsUntilStart)}
+          </div>
+        </div>
+      )}
 
       {/* Sequential Progress Bar */}
       <div className="enterprise-card p-4">
@@ -392,7 +670,7 @@ export default function ExamReadinessPage() {
         </p>
       </div>
 
-      <TiltCard3D className="glass-3d p-4 flex items-center justify-between gap-4 text-xs text-ink-muted" maxTilt={2.5}>
+      <div className="enterprise-card p-4 flex items-center justify-between gap-4 text-xs text-ink-muted">
         <div className="flex items-start gap-2.5">
           <Info className="w-4 h-4 text-accent shrink-0 mt-0.5" />
           <div>
@@ -403,30 +681,7 @@ export default function ExamReadinessPage() {
             </p>
           </div>
         </div>
-        <div className="hidden md:block w-16 h-16 shrink-0">
-          <Suspense fallback={null}>
-            <FeatureScene3D variant="camera-shield" className="w-16 h-16" />
-          </Suspense>
-        </div>
-      </TiltCard3D>
-
-      {exam.requireSafeExamBrowser && (
-        <div className="enterprise-card p-4 border-accent bg-surface-alt flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <p className="font-semibold text-ink">Safe Exam Browser (SEB) Required</p>
-            <p className="text-ink-muted mt-0.5">
-              This examination requires the official Safe Exam Browser client with the exam-specific configuration file.
-            </p>
-          </div>
-          <a
-            href={`/api/seb/config/${exam.id}`}
-            download={`exam-${exam.examCode}.seb`}
-            className="btn-secondary text-xs shrink-0"
-          >
-            Download .seb Configuration
-          </a>
-        </div>
-      )}
+      </div>
 
       {error && (
         <div className="enterprise-card p-3.5 border-danger text-danger text-xs flex items-center gap-2">
@@ -555,28 +810,141 @@ export default function ExamReadinessPage() {
           </div>
 
           {/* Step 3: Microphone Test */}
-          <div className={`enterprise-card p-5 space-y-3 ${!micUnlocked ? 'opacity-60 pointer-events-none' : ''}`}>
-            <div className="flex items-center justify-between">
+          <div className={`enterprise-card p-5 space-y-4 ${!micUnlocked ? 'opacity-60 pointer-events-none' : ''}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 {micUnlocked ? <Mic className="w-4 h-4 text-ink-muted" /> : <Lock className="w-4 h-4 text-ink-muted" />}
-                <h3 className="text-sm font-semibold text-ink">3. Mandatory Microphone Test</h3>
+                <h3 className="text-sm font-semibold text-ink">3. Microphone Test &amp; Environment Check</h3>
               </div>
-              <StatusBadge status={micOk ? 'ACTIVE' : 'PENDING'} label={micOk ? 'PASSED' : micUnlocked ? 'REQUIRED' : 'LOCKED'} />
+              <StatusBadge
+                status={micOk ? 'ACTIVE' : micDeviceStatus === 'DISCONNECTED' || micPermissionStatus === 'DENIED' ? 'REJECTED' : 'PENDING'}
+                label={micOk ? 'PASSED' : micUnlocked ? 'REQUIRED' : 'LOCKED'}
+              />
             </div>
             {!micUnlocked && <p className="text-xs text-ink-muted">Complete Step 2 (Camera Test) to unlock the microphone test.</p>}
-            {micError && <p className="text-xs text-danger">{micError}</p>}
+            {micError && (
+              <div className="p-3 rounded-lg border border-red-300 bg-red-50/80 dark:bg-red-950/40 text-xs text-danger flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{micError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-lg bg-surface-alt/70 border border-border">
+                <span className="text-[10px] uppercase text-ink-muted block">Microphone</span>
+                <strong className={micActive ? 'text-success' : 'text-danger'}>
+                  {micActive
+                    ? 'Connected'
+                    : micDeviceStatus === 'NOT_CONNECTED'
+                    ? 'Not Connected'
+                    : micDeviceStatus === 'BUSY'
+                    ? 'Busy'
+                    : micDeviceStatus === 'DISCONNECTED'
+                    ? 'Disconnected'
+                    : micDeviceStatus === 'UNAVAILABLE'
+                    ? 'Unavailable'
+                    : 'Not Tested'}
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-lg bg-surface-alt/70 border border-border">
+                <span className="text-[10px] uppercase text-ink-muted block">Permission</span>
+                <strong className={micPermissionStatus === 'GRANTED' ? 'text-success' : micPermissionStatus === 'DENIED' || micPermissionStatus === 'UNSUPPORTED' ? 'text-danger' : 'text-ink-muted'}>
+                  {micPermissionStatus === 'GRANTED'
+                    ? 'Granted'
+                    : micPermissionStatus === 'DENIED'
+                    ? 'Denied'
+                    : micPermissionStatus === 'UNSUPPORTED'
+                    ? 'Unsupported'
+                    : 'Not Requested'}
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-lg bg-surface-alt/70 border border-border">
+                <span className="text-[10px] uppercase text-ink-muted block">Audio Input</span>
+                <strong className={micActive ? 'text-success' : 'text-ink-muted'}>
+                  {micActive ? 'Active' : 'Inactive'}
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-lg bg-surface-alt/70 border border-border">
+                <span className="text-[10px] uppercase text-ink-muted block">Ambient Noise</span>
+                <strong className={
+                  !micActive || micNoiseStatus === 'MICROPHONE_UNAVAILABLE'
+                    ? 'text-ink-muted'
+                    : micNoiseStatus === 'LOUD'
+                    ? 'text-danger'
+                    : micNoiseStatus === 'MODERATE'
+                    ? 'text-warning'
+                    : 'text-success'
+                }>
+                  {!micActive || micNoiseStatus === 'MICROPHONE_UNAVAILABLE'
+                    ? 'MICROPHONE UNAVAILABLE'
+                    : micCalibrating
+                    ? 'MEASURING...'
+                    : micNoiseStatus}
+                </strong>
+              </div>
+            </div>
+
+            {micActive && micDeviceLabel && (
+              <p className="text-[11px] text-ink-muted">
+                Active input device: <strong className="text-ink">{micDeviceLabel}</strong>
+                {micBaselineRms !== null ? ` • Baseline RMS: ${micBaselineRms}` : ''}
+              </p>
+            )}
+
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex-1 space-y-2">
-                <p className="text-xs text-ink-muted">
-                  Speak normally to verify microphone audio input level before proceeding to screen sharing.
-                </p>
-                <div className="w-full h-2.5 bg-surface-alt rounded overflow-hidden border border-border">
-                  <div className="h-full bg-accent transition-all duration-75" style={{ width: `${micLevel}%` }} />
+                <div className="flex items-center justify-between text-[11px] text-ink-muted tabular-nums">
+                  <span>Live Audio Input Level (relative)</span>
+                  <span>
+                    {micActive ? `${micLevel}% (RMS ${micRms.toFixed(3)} • Peak ${micPeakLevel}%)` : 'No active stream'}
+                  </span>
                 </div>
+                <div className="relative w-full h-3 bg-surface-alt rounded-full overflow-hidden border border-border">
+                  <div
+                    className={`h-full transition-all duration-100 ${
+                      !micActive
+                        ? 'bg-slate-400'
+                        : micNoiseStatus === 'LOUD'
+                        ? 'bg-red-600'
+                        : micNoiseStatus === 'MODERATE'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-600'
+                    }`}
+                    style={{ width: `${micActive ? micLevel : 0}%` }}
+                  />
+                  {/* Threshold markers (relative scale: moderate ~14%, loud ~45%) */}
+                  <span
+                    className="absolute top-0 bottom-0 w-px bg-amber-600/80"
+                    style={{ left: `${Math.min(95, Math.round(AUDIO_MONITOR_CONFIG.moderateRmsFloor * 260))}%` }}
+                    title="Moderate noise threshold (relative)"
+                  />
+                  <span
+                    className="absolute top-0 bottom-0 w-0.5 bg-red-700/90"
+                    style={{ left: `${Math.min(95, Math.round(AUDIO_MONITOR_CONFIG.loudRmsFloor * 260))}%` }}
+                    title="Excessive noise threshold (relative)"
+                  />
+                </div>
+                <p className="text-[11px] text-ink-muted">
+                  <strong>Environment:</strong>{' '}
+                  {!micActive || micNoiseStatus === 'MICROPHONE_UNAVAILABLE' ? (
+                    <span className="text-ink-muted">Cannot verify the environment until a working microphone is connected.</span>
+                  ) : micCalibrating ? (
+                    <span className="text-accent">Sampling ambient noise baseline...</span>
+                  ) : micSustainedWarning || micNoiseStatus === 'LOUD' ? (
+                    <span className="text-danger font-semibold">Excessive noise detected — please move to a quieter place before starting.</span>
+                  ) : micNoiseStatus === 'MODERATE' ? (
+                    <span className="text-warning font-medium">Some background noise detected. Reduce noise if possible.</span>
+                  ) : (
+                    <span className="text-success font-semibold">Suitable for examination (quiet).</span>
+                  )}
+                </p>
+                <p className="text-[10px] text-ink-muted">
+                  Speak normally to verify the meter responds. Readings reflect relative browser input levels (not calibrated dB SPL). Raw audio is never recorded.
+                </p>
               </div>
               <button type="button" onClick={verifyMicrophone} disabled={!micUnlocked || savingMic} className="btn-primary text-xs shrink-0">
                 <Mic className="w-3.5 h-3.5" />
-                {savingMic ? 'Checking...' : micOk ? 'Re-test Microphone' : 'Enable & Complete Mic Test'}
+                {savingMic ? 'Testing Microphone...' : micActive ? 'Re-test Microphone' : 'Test Microphone'}
               </button>
             </div>
           </div>
@@ -616,7 +984,7 @@ export default function ExamReadinessPage() {
 
         {/* Sticky Readiness Summary */}
         <div>
-          <TiltCard3D className="glass-3d p-5 sticky top-20 space-y-4" maxTilt={3.5}>
+          <div className="enterprise-card p-5 sticky top-20 space-y-4">
             <h3 className="text-sm font-semibold text-ink border-b border-border pb-3">
               Pre-Exam Verification Checklist
             </h3>
@@ -625,7 +993,7 @@ export default function ExamReadinessPage() {
                 { label: '1. Email OTP', ok: otpOk, value: otpOk ? 'VERIFIED' : 'REQUIRED' },
                 { label: '2. Camera Test', ok: camOk, value: camOk ? 'PASSED' : camVerifiedPersisted ? 'RECONNECT' : 'REQUIRED' },
                 { label: '3. Microphone Test', ok: micOk, value: micOk ? 'PASSED' : micVerifiedPersisted ? 'RECONNECT' : 'REQUIRED' },
-                { label: '4. Screen Sharing', ok: screenOk, value: screenActive ? 'ACTIVE' : 'REQUIRED' }
+                { label: '4. Screen Sharing', ok: screenOk, value: screenActive ? 'ACTIVE' : screenVerifiedPersisted ? 'RECONNECT' : 'REQUIRED' }
               ].map((row) => (
                 <li key={row.label} className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-ink font-medium">
@@ -643,23 +1011,80 @@ export default function ExamReadinessPage() {
               ))}
             </ul>
 
-            <div className="pt-3 border-t border-border">
+            <div className="pt-3 border-t border-border space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <span>AI Detectors</span>
+                <span className={
+                  aiDetectorsReady ? 'text-success'
+                    : aiReadiness?.status === 'INITIALIZING' || !aiReadiness ? 'text-warning'
+                    : 'text-danger'
+                }>
+                  {aiReadiness?.status || 'INITIALIZING'}
+                </span>
+              </div>
+              <ul className="space-y-1.5 text-[11px]">
+                {[
+                  { label: 'Face Detection', status: aiModules.faceDetection },
+                  { label: 'Object / Phone', status: aiModules.objectDetection },
+                  { label: 'Head Pose', status: aiModules.headPose },
+                  { label: 'Eye Gaze', status: aiModules.eyeGaze }
+                ].map((m) => (
+                  <li key={m.label} className="flex items-center justify-between">
+                    <span className="text-ink-muted">{m.label}</span>
+                    <span className={`font-semibold ${
+                      m.status === 'READY' ? 'text-success'
+                        : m.status === 'INITIALIZING' ? 'text-warning'
+                        : 'text-danger'
+                    }`}>
+                      {m.status}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {!aiDetectorsReady && aiReadiness && aiReadiness.status !== 'INITIALIZING' && (
+                <p className="text-[11px] text-danger leading-snug">
+                  {aiReadiness.lastError || Object.values(aiReadiness.errors || {}).filter(Boolean).join(' • ') || 'Required AI detectors are not ready.'}
+                </p>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-border space-y-2">
+              {persistedAllVerified && waitingForStart && !examClosed && (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/30 p-3 text-center space-y-1">
+                  <p className="text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                    VERIFICATION COMPLETED
+                  </p>
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                    Your examination will begin at the scheduled time.
+                  </p>
+                  <p className="font-mono text-sm font-bold text-slate-900 dark:text-white tabular-nums pt-0.5">
+                    Exam starts in: {formatCountdown(secondsUntilStart)}
+                  </p>
+                </div>
+              )}
+
               <button
                 type="button"
-                disabled={!allReady || starting}
+                disabled={!canEnterExamNow || starting}
                 onClick={handleStartExamination}
                 className="btn-primary w-full py-2.5"
               >
                 <ShieldCheck className="w-4 h-4" />
-                {starting ? 'Starting Server Timer...' : 'Start Examination'}
+                {starting
+                  ? 'Starting Server Timer...'
+                  : examClosed
+                  ? 'Examination Closed'
+                  : waitingForStart
+                  ? `Waiting (${formatCountdown(secondsUntilStart)})`
+                  : 'Start Examination'}
               </button>
               {!allReady && (
-                <p className="text-[11px] text-ink-muted mt-2 text-center">
-                  All mandatory checks must succeed in sequence before the exam timer begins.
+                <p className="text-[11px] text-ink-muted text-center">
+                  All mandatory checks must succeed in sequence before entering. You can complete them early before the scheduled start time.
                 </p>
               )}
             </div>
-          </TiltCard3D>
+          </div>
         </div>
       </div>
     </div>

@@ -1,15 +1,10 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Edit3, Filter, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import { api } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
 import ExamQuestionsEditor, { validateInlineQuestion } from '../../components/admin/ExamQuestionsEditor';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+import StatCard from '../../components/StatCard';
 
 function toLocalInputValue(dateObj) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -60,6 +55,13 @@ export default function ExaminationManagementPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [examToDelete, setExamToDelete] = useState(null);
+  const [deletingExam, setDeletingExam] = useState(false);
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [deleteAllStep, setDeleteAllStep] = useState(1);
+  const [deleteAllConfirmText, setDeleteAllConfirmText] = useState('');
+  const [deletingAll, setDeletingAll] = useState(false);
 
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -334,15 +336,63 @@ export default function ExaminationManagementPage() {
     }
   };
 
-  const deleteDraft = async (id) => {
-    if (!window.confirm('Delete this draft examination?')) return;
+  const confirmDeleteExam = async () => {
+    if (!examToDelete) return;
+    setDeletingExam(true);
+    setError('');
+    setSuccessMsg('');
     try {
-      await api.delete(`/examinations/${id}`);
-      loadAll();
+      const res = await api.delete(`/examinations/${examToDelete.id}`);
+      const d = res.data?.data || {};
+      setSuccessMsg(
+        `Deleted examination "${d.title || examToDelete.title}" (${d.examCode || examToDelete.examCode}).` +
+        (d.deletedEvidenceFiles > 0 ? ` Removed ${d.deletedEvidenceFiles} evidence file(s).` : '')
+      );
+      setExamToDelete(null);
+      await loadAll();
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Failed to delete examination.');
+      setExamToDelete(null);
+    } finally {
+      setDeletingExam(false);
     }
   };
+
+  const openDeleteAllModal = () => {
+    setDeleteAllStep(1);
+    setDeleteAllConfirmText('');
+    setError('');
+    setSuccessMsg('');
+    setShowDeleteAllModal(true);
+  };
+
+  const confirmDeleteAllExams = async () => {
+    if (deleteAllConfirmText.trim() !== 'DELETE ALL') return;
+    setDeletingAll(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const res = await api.delete('/examinations', { params: { confirm: 'DELETE_ALL' } });
+      const d = res.data?.data || {};
+      const deletedCount = d.deletedCount ?? 0;
+      const skippedCount = d.skippedActiveCount ?? 0;
+      setSuccessMsg(
+        `Deleted ${deletedCount} examination(s).` +
+        (skippedCount > 0 ? ` Skipped ${skippedCount} active ongoing examination(s).` : '') +
+        (d.deletedEvidenceFiles > 0 ? ` Removed ${d.deletedEvidenceFiles} evidence file(s).` : '')
+      );
+      setShowDeleteAllModal(false);
+      await loadAll();
+    } catch (err) {
+      setError(err.message || 'Failed to delete all examinations.');
+      setShowDeleteAllModal(false);
+    } finally {
+      setDeletingAll(false);
+    }
+  };
+
+  const eligibleDeleteCount = exams.filter((e) => e.status !== 'ACTIVE').length;
+  const activeExamCount = exams.filter((e) => e.status === 'ACTIVE').length;
 
   return (
     <div className="space-y-6">
@@ -351,45 +401,44 @@ export default function ExaminationManagementPage() {
         title="Examination Management"
         description="Create exams, configure eligibility criteria, author questions with diagrams, and publish. Examinations start and close automatically on schedule."
         actions={
-          <button type="button" onClick={openCreateModal} className="btn-primary">
-            <Plus className="w-3.5 h-3.5" /> Create Examination
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {exams.length > 0 && (
+              <button
+                type="button"
+                onClick={openDeleteAllModal}
+                disabled={eligibleDeleteCount === 0}
+                title={eligibleDeleteCount === 0 ? 'No non-active examinations available to delete' : 'Delete all non-active examinations'}
+                className="btn-secondary text-xs text-danger border-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete All Examinations
+              </button>
+            )}
+            <button type="button" onClick={openCreateModal} className="btn-primary">
+              <Plus className="w-3.5 h-3.5" /> Create Examination
+            </button>
+          </div>
         }
       />
 
-      <Scene3DBanner
-        scene="admin-exams"
-        badge="3D Examination Operations"
-        title="Assessment Scheduling & Control"
-        subtitle="Create, schedule, and publish placement assessments with proctoring policies and cohort assignments."
-      />
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <StatCard label="Total Exams" value={exams.length} tone="text-primary bg-primary/10" />
+        <StatCard label="Ongoing" value={exams.filter((e) => e.status === 'ACTIVE').length} tone="text-success bg-emerald-500/10" />
+        <StatCard label="Scheduled" value={exams.filter((e) => e.status === 'SCHEDULED' || e.status === 'PUBLISHED').length} tone="text-accent bg-accent/10" />
+        <StatCard label="Completed" value={exams.filter((e) => e.status === 'COMPLETED' || e.status === 'CLOSED' || e.status === 'EXPIRED').length} tone="text-secondary bg-secondary/10" />
+      </div>
 
-      <SectionReveal3D className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <TiltCard3D className="lg:col-span-4 glass-3d p-5 flex items-center justify-between gap-4" maxTilt={4}>
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
-              3D Exam Operations
-            </p>
-            <h3 className="text-base font-bold text-ink mt-1">Assessment Scheduler</h3>
-            <p className="text-xs text-ink-muted mt-1">
-              Configure durations, proctoring policies, question sets, and eligible cohorts.
-            </p>
-          </div>
-          <div className="w-20 h-20 shrink-0">
-            <Suspense fallback={null}>
-              <FeatureScene3D variant="exam-cube" className="w-20 h-20" />
-            </Suspense>
-          </div>
-        </TiltCard3D>
-        <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-          <StatCard3D label="Total Exams" value={exams.length} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Ongoing" value={exams.filter((e) => e.status === 'ACTIVE').length} tone="text-success bg-emerald-500/10" />
-          <StatCard3D label="Scheduled" value={exams.filter((e) => e.status === 'SCHEDULED' || e.status === 'PUBLISHED').length} tone="text-accent bg-accent/10" />
-          <StatCard3D label="Completed" value={exams.filter((e) => e.status === 'COMPLETED' || e.status === 'CLOSED' || e.status === 'EXPIRED').length} tone="text-secondary bg-secondary/10" />
+      {error && (
+        <div className="enterprise-card p-3 text-xs text-danger border-danger flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError('')}><X className="w-4 h-4" /></button>
         </div>
-      </SectionReveal3D>
-
-      {error && <div className="enterprise-card p-3 text-xs text-danger border-danger">{error}</div>}
+      )}
+      {successMsg && (
+        <div className="enterprise-card p-3 text-xs text-emerald-800 dark:text-emerald-200 border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-between gap-2">
+          <span>{successMsg}</span>
+          <button type="button" onClick={() => setSuccessMsg('')}><X className="w-4 h-4" /></button>
+        </div>
+      )}
 
       <div className="enterprise-table-wrap">
         <div className="overflow-x-auto">
@@ -427,20 +476,24 @@ export default function ExaminationManagementPage() {
                   </td>
                   <td className="px-4 py-3"><StatusBadge status={e.status} /></td>
                   <td className="px-4 py-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button type="button" title="Edit" onClick={() => openEditModal(e)} className="p-1.5 rounded hover:bg-surface-alt">
-                        <Edit3 className="w-4 h-4 text-ink" />
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                      <button type="button" title="Edit" onClick={() => openEditModal(e)} className="inline-flex items-center gap-1 px-2 py-1 rounded border border-border hover:bg-surface-alt text-xs font-medium text-ink">
+                        <Edit3 className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Edit</span>
                       </button>
                       {e.status === 'DRAFT' && (
-                        <>
-                          <button type="button" title="Publish and schedule automatically" onClick={() => publishExam(e.id)} className="btn-primary text-xs py-1 px-2.5 min-h-[30px]">
-                            <Send className="w-3 h-3" /> Publish
-                          </button>
-                          <button type="button" title="Delete Draft" onClick={() => deleteDraft(e.id)} className="p-1.5 rounded hover:bg-surface-alt">
-                            <Trash2 className="w-4 h-4 text-danger" />
-                          </button>
-                        </>
+                        <button type="button" title="Publish and schedule automatically" onClick={() => publishExam(e.id)} className="btn-primary text-xs py-1 px-2.5 min-h-[30px]">
+                          <Send className="w-3 h-3" /> Publish
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={e.status === 'ACTIVE'}
+                        title={e.status === 'ACTIVE' ? 'Active ongoing examinations cannot be deleted' : 'Delete examination'}
+                        onClick={() => setExamToDelete(e)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-300 dark:border-red-800 text-danger hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Delete</span>
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -662,6 +715,106 @@ export default function ExaminationManagementPage() {
                 )}
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {examToDelete && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <h3 className="text-base font-semibold text-danger flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Delete Examination
+              </h3>
+              <button type="button" onClick={() => setExamToDelete(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <div className="text-xs space-y-2 text-ink-muted">
+              <p>You are about to permanently delete only this examination and its linked attempts, results, assignments, and evidence images:</p>
+              <div className="p-3 rounded-lg bg-surface-alt border border-border space-y-1 text-ink">
+                <p><strong className="font-mono">{examToDelete.examCode}</strong> — {examToDelete.title}</p>
+                <p>Status: <strong>{examToDelete.status}</strong> &bull; {examToDelete.assignedQuestionCount ?? 0} question(s) &bull; {examToDelete.eligibleStudentCount ?? 0} eligible student(s)</p>
+                <p className="text-ink-muted">
+                  {new Date(examToDelete.startTime).toLocaleString()} to {new Date(examToDelete.endTime).toLocaleString()}
+                </p>
+              </div>
+              <p>Student accounts, Master Sheet records, officer accounts, and other examinations will <strong>not</strong> be affected.</p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setExamToDelete(null)} className="btn-secondary text-xs" disabled={deletingExam}>
+                Cancel
+              </button>
+              <button type="button" onClick={confirmDeleteExam} disabled={deletingExam} className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs">
+                <Trash2 className="w-3.5 h-3.5" /> {deletingExam ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showDeleteAllModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <h3 className="text-base font-bold text-danger flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Delete All Examinations
+              </h3>
+              <button type="button" onClick={() => setShowDeleteAllModal(false)}><X className="w-5 h-5" /></button>
+            </div>
+
+            {deleteAllStep === 1 ? (
+              <div className="space-y-3 text-xs text-ink-muted">
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-200 space-y-1">
+                  <p className="font-semibold">This bulk operation permanently removes eligible examination records.</p>
+                  <p>
+                    Eligible for deletion: <strong>{eligibleDeleteCount}</strong> examination(s) (Draft, Scheduled, Published, Completed/Closed).
+                  </p>
+                  {activeExamCount > 0 && (
+                    <p>
+                      Protected (skipped): <strong>{activeExamCount}</strong> active ongoing examination(s).
+                    </p>
+                  )}
+                </div>
+                <p>
+                  Linked attempts, answers, results, assignments, and evidence images for deleted examinations will be removed transactionally.
+                  Master Sheet data, student accounts, officer accounts, and question bank records will be <strong>preserved</strong>.
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setShowDeleteAllModal(false)} className="btn-secondary text-xs">
+                    Cancel
+                  </button>
+                  <button type="button" onClick={() => setDeleteAllStep(2)} className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs">
+                    Continue to Final Confirmation
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs text-ink-muted">
+                <p>
+                  Type <strong className="font-mono text-danger">DELETE ALL</strong> below to confirm deleting{' '}
+                  <strong>{eligibleDeleteCount}</strong> examination(s). This cannot be undone.
+                </p>
+                <input
+                  type="text"
+                  autoFocus
+                  value={deleteAllConfirmText}
+                  onChange={(e) => setDeleteAllConfirmText(e.target.value)}
+                  placeholder="Type DELETE ALL"
+                  className="enterprise-input font-mono"
+                />
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setDeleteAllStep(1)} className="btn-secondary text-xs" disabled={deletingAll}>
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingAll || deleteAllConfirmText.trim() !== 'DELETE ALL'}
+                    onClick={confirmDeleteAllExams}
+                    className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> {deletingAll ? 'Deleting...' : `Delete ${eligibleDeleteCount} Examination(s)`}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

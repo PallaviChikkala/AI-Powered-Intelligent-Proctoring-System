@@ -16,6 +16,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
 from AI.diagram_generation import generate_diagram_for_question
+from AI.document_question_extractor import extract_questions_from_document
 from AI.live_proctoring import live_proctoring_engine
 from AI.pdf_question_extractor import extract_questions_from_pdf, render_pdf_page_png
 from AI.question_generation import (
@@ -178,11 +179,16 @@ def _detect_id_card_crop(img_bgr: np.ndarray) -> Optional[np.ndarray]:
 
 
 @app.on_event("startup")
-def _warmup_ocr_on_startup() -> None:
+def _warmup_on_startup() -> None:
     try:
         _get_rapid_ocr()
     except Exception:
         pass
+    try:
+        health = live_proctoring_engine.warmup()
+        print(f"[STARTUP] LiveProctoringEngine warmed up: {health}", flush=True)
+    except Exception as exc:
+        print(f"[STARTUP] LiveProctoringEngine warmup error: {exc}", flush=True)
 
 
 def _enhance_id_image(img_bgr: np.ndarray) -> np.ndarray:
@@ -603,17 +609,59 @@ def _ocr_page_with_boxes(img_bgr: np.ndarray) -> tuple[List[tuple[List[List[floa
 @app.post("/v1/questions/extract-pdf")
 async def extract_pdf_questions(
     file: UploadFile = File(...),
+    startQuestion: Optional[int] = Form(None),
+    endQuestion: Optional[int] = Form(None),
+    individualNumbers: Optional[str] = Form(None),
 ) -> Dict[str, Any]:
     filename = file.filename or "question_paper.pdf"
     if not filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported for exact question extraction.")
+        raise HTTPException(status_code=400, detail="Only PDF files are supported on /extract-pdf. Use /extract-document for Word/Excel.")
     data = await file.read()
     try:
-        result = extract_questions_from_pdf(filename, data, _ocr_page_with_boxes)
+        result = extract_questions_from_document(
+            filename,
+            data,
+            _ocr_page_with_boxes,
+            start_question=startQuestion,
+            end_question=endQuestion,
+            individual_numbers=individualNumbers,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "jobReference": f"PDF-EXT-{uuid.uuid4().hex[:8].upper()}",
+        **result,
+    }
+
+
+@app.post("/v1/questions/extract-document")
+async def extract_document_questions(
+    file: UploadFile = File(...),
+    startQuestion: Optional[int] = Form(None),
+    endQuestion: Optional[int] = Form(None),
+    individualNumbers: Optional[str] = Form(None),
+) -> Dict[str, Any]:
+    filename = file.filename or "question_paper.pdf"
+    lower = filename.lower()
+    if not lower.endswith((".pdf", ".docx", ".doc", ".xlsx", ".xls")):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file format. Please upload PDF (.pdf), Word (.docx, .doc), or Excel (.xlsx, .xls).",
+        )
+    data = await file.read()
+    try:
+        result = extract_questions_from_document(
+            filename,
+            data,
+            _ocr_page_with_boxes,
+            start_question=startQuestion,
+            end_question=endQuestion,
+            individual_numbers=individualNumbers,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "jobReference": f"DOC-EXT-{uuid.uuid4().hex[:8].upper()}",
         **result,
     }
 

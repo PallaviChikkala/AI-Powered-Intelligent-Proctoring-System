@@ -40,6 +40,8 @@ public class StudyMaterialDto {
         private String failureReason;
         private LocalDateTime createdAt;
         private Integer pageCount;
+        private Integer totalDetectedInSource;
+        private String appliedFilter;
         private Boolean ocrUsed;
         private Boolean answerKeyDetected;
         private Integer unassignedImageCount;
@@ -72,6 +74,10 @@ public class StudyMaterialDto {
         public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
         public Integer getPageCount() { return pageCount; }
         public void setPageCount(Integer pageCount) { this.pageCount = pageCount; }
+        public Integer getTotalDetectedInSource() { return totalDetectedInSource; }
+        public void setTotalDetectedInSource(Integer totalDetectedInSource) { this.totalDetectedInSource = totalDetectedInSource; }
+        public String getAppliedFilter() { return appliedFilter; }
+        public void setAppliedFilter(String appliedFilter) { this.appliedFilter = appliedFilter; }
         public Boolean getOcrUsed() { return ocrUsed; }
         public void setOcrUsed(Boolean ocrUsed) { this.ocrUsed = ocrUsed; }
         public Boolean getAnswerKeyDetected() { return answerKeyDetected; }

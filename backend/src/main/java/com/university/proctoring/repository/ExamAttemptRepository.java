@@ -27,4 +27,6 @@ public interface ExamAttemptRepository extends JpaRepository<ExamAttempt, Long> 
 
     long countByStatus(AttemptStatus status);
     boolean existsByStudentId(Long studentId);
+    boolean existsByExaminationIdAndStatus(Long examinationId, AttemptStatus status);
+    void deleteByExaminationId(Long examinationId);
 }

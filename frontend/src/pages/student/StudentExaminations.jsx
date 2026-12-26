@@ -1,16 +1,11 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Calendar, Clock, Eye, Filter, Search, ShieldCheck, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+import StatCard from '../../components/StatCard';
 
 export default function StudentExaminations() {
   const { selectedStudentId } = usePortal();
@@ -72,39 +67,13 @@ export default function StudentExaminations() {
         description="Assessments assigned to your cohort. Active exams require passing the 5-step readiness verification before entry."
       />
 
-      <Scene3DBanner
-        scene="student-exams"
-        badge="3D Examination Workstation"
-        title="Interactive Assessment Environment"
-        subtitle="Inspect active, upcoming, and completed placement examinations with live proctoring requirements."
-      />
-
-      {/* 3D Overview & KPI Strip */}
-      <SectionReveal3D className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <TiltCard3D className="lg:col-span-4 glass-3d p-5 flex items-center justify-between gap-4" maxTilt={4}>
-          <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
-              3D Assessment Hub
-            </p>
-            <h3 className="text-base font-bold text-ink mt-1">Proctored Exam Readiness</h3>
-            <p className="text-xs text-ink-muted mt-1">
-              Review proctoring requirements, duration, and instructions before launching.
-            </p>
-          </div>
-          <div className="w-20 h-20 shrink-0">
-            <Suspense fallback={null}>
-              <FeatureScene3D variant="exam-cube" className="w-20 h-20" />
-            </Suspense>
-          </div>
-        </TiltCard3D>
-
-        <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-          <StatCard3D label="Assigned" value={counts.total} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Ongoing" value={counts.active} tone="text-success bg-emerald-500/10" />
-          <StatCard3D label="Scheduled" value={counts.scheduled} tone="text-accent bg-accent/10" />
-          <StatCard3D label="Completed" value={counts.completed} tone="text-secondary bg-secondary/10" />
-        </div>
-      </SectionReveal3D>
+      {/* Overview KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <StatCard label="Assigned" value={counts.total} tone="text-primary bg-primary/10" />
+        <StatCard label="Ongoing" value={counts.active} tone="text-success bg-emerald-500/10" />
+        <StatCard label="Scheduled" value={counts.scheduled} tone="text-accent bg-accent/10" />
+        <StatCard label="Completed" value={counts.completed} tone="text-secondary bg-secondary/10" />
+      </div>
 
       {/* Interactive Filter & Search Bar */}
       <div className="enterprise-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -137,7 +106,7 @@ export default function StudentExaminations() {
         </div>
       </div>
 
-      {/* 3D Examination Cards Grid */}
+      {/* Examination Cards Grid */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {[1, 2, 3].map((i) => (
@@ -145,11 +114,11 @@ export default function StudentExaminations() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <TiltCard3D className="p-10 text-center text-sm text-ink-muted" maxTilt={2}>
+        <div className="enterprise-card p-10 text-center text-sm text-ink-muted">
           No examinations match the selected filter.
-        </TiltCard3D>
+        </div>
       ) : (
-        <SectionReveal3D className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((e) => {
             const policies = [
               e.requireIdVerification && 'Email OTP',
@@ -159,7 +128,7 @@ export default function StudentExaminations() {
             ].filter(Boolean);
 
             return (
-              <TiltCard3D key={e.id} className="p-5 flex flex-col justify-between gap-4" maxTilt={6}>
+              <div key={e.id} className="enterprise-card p-5 flex flex-col justify-between gap-4">
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-xs font-semibold px-2.5 py-1 rounded-md bg-primary/10 text-primary">
@@ -240,18 +209,25 @@ export default function StudentExaminations() {
                     >
                       <ShieldCheck className="w-3.5 h-3.5" /> Verify &amp; Enter
                     </Link>
+                  ) : e.status === 'SCHEDULED' || e.status === 'PUBLISHED' ? (
+                    <Link
+                      to={`/student/readiness/${e.id}`}
+                      className="btn-secondary text-xs flex-1"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" /> Complete Verification
+                    </Link>
                   ) : null}
                 </div>
-              </TiltCard3D>
+              </div>
             );
           })}
-        </SectionReveal3D>
+        </div>
       )}
 
-      {/* 3D Exam Details Modal */}
+      {/* Exam Details Modal */}
       {selectedExam && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <TiltCard3D className="max-w-lg w-full p-6 space-y-4" maxTilt={2}>
+          <div className="enterprise-card max-w-lg w-full p-6 space-y-4">
             <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
               <div>
                 <span className="font-mono text-xs font-semibold text-primary">{selectedExam.examCode}</span>
@@ -292,13 +268,14 @@ export default function StudentExaminations() {
                 <Link to={`/student/exam/${selectedExam.attemptId}`} className="btn-primary text-xs">
                   Resume Exam
                 </Link>
-              ) : selectedExam.status === 'ACTIVE' && selectedExam.attemptStatus !== 'EXPIRED' ? (
+              ) : (selectedExam.status === 'ACTIVE' || selectedExam.status === 'SCHEDULED' || selectedExam.status === 'PUBLISHED') && selectedExam.attemptStatus !== 'EXPIRED' ? (
                 <Link to={`/student/readiness/${selectedExam.id}`} className="btn-primary text-xs">
-                  <ShieldCheck className="w-3.5 h-3.5" /> Start Readiness Check
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {selectedExam.status === 'ACTIVE' ? 'Start Readiness Check' : 'Complete Verification Early'}
                 </Link>
               ) : null}
             </div>
-          </TiltCard3D>
+          </div>
         </div>
       )}
     </div>

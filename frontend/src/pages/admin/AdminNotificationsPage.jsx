@@ -3,10 +3,7 @@ import { Bell, Check, CheckCircle2, MailOpen } from 'lucide-react';
 import { api } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
+import StatCard from '../../components/StatCard';
 
 export default function AdminNotificationsPage() {
   const [items, setItems] = useState([]);
@@ -42,18 +39,11 @@ export default function AdminNotificationsPage() {
         description="System events, ID verification submissions, examination publications, and live proctoring alerts."
       />
 
-      <Scene3DBanner
-        scene="admin-notifications"
-        badge="3D Officer Alert Hub"
-        title="System & Proctoring Broadcasts"
-        subtitle="Track ID verification submissions, examination publications, and live monitoring alerts."
-      />
-
-      <SectionReveal3D className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <StatCard3D label="Total Alerts" value={items.length} icon={Bell} tone="text-primary bg-primary/10" />
-        <StatCard3D label="Unread" value={unreadCount} icon={MailOpen} tone="text-accent bg-accent/10" />
-        <StatCard3D label="Reviewed" value={items.length - unreadCount} icon={CheckCircle2} tone="text-success bg-emerald-500/10" />
-      </SectionReveal3D>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard label="Total Alerts" value={items.length} icon={Bell} tone="text-primary bg-primary/10" />
+        <StatCard label="Unread" value={unreadCount} icon={MailOpen} tone="text-accent bg-accent/10" />
+        <StatCard label="Reviewed" value={items.length - unreadCount} icon={CheckCircle2} tone="text-success bg-emerald-500/10" />
+      </div>
 
       <div className="enterprise-card p-3.5 flex flex-wrap gap-1.5">
         {['ALL', 'UNREAD', 'EXAMINATION', 'PROCTORING', 'SYSTEM'].map((cat) => (
@@ -77,16 +67,15 @@ export default function AdminNotificationsPage() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <TiltCard3D className="p-10 text-center text-sm text-ink-muted" maxTilt={2}>
+        <div className="enterprise-card p-10 text-center text-sm text-ink-muted">
           No administrative notifications found.
-        </TiltCard3D>
+        </div>
       ) : (
-        <SectionReveal3D className="grid grid-cols-1 gap-3.5">
+        <div className="grid grid-cols-1 gap-3.5">
           {filtered.map((n) => (
-            <TiltCard3D
+            <div
               key={n.id}
-              maxTilt={3}
-              className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 ${
+              className={`enterprise-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 ${
                 !n.isRead ? 'border-accent/50 bg-surface-alt/70' : ''
               }`}
             >
@@ -111,9 +100,9 @@ export default function AdminNotificationsPage() {
                   <Check className="w-3.5 h-3.5" /> Mark Read
                 </button>
               )}
-            </TiltCard3D>
+            </div>
           ))}
-        </SectionReveal3D>
+        </div>
       )}
     </div>
   );

@@ -80,9 +80,9 @@ class AutomaticExamSchedulingTest {
                                 Map.entry("endTime", now.plusMinutes(90).toString()),
                                 Map.entry("status", "DRAFT"),
                                 Map.entry("requireIdVerification", false),
-                                Map.entry("requireCamera", false),
-                                Map.entry("requireMicrophone", false),
-                                Map.entry("requireScreenShare", false),
+                                Map.entry("requireCamera", true),
+                                Map.entry("requireMicrophone", true),
+                                Map.entry("requireScreenShare", true),
                                 Map.entry("questionIds", List.of(qId)),
                                 Map.entry("eligibilityFilterJson", "{\"gender\":\"Female\",\"minCgpa\":\"9.0\"}")
                         ))))
@@ -98,15 +98,95 @@ class AutomaticExamSchedulingTest {
         mockMvc.perform(post("/api/examinations/" + examId + "/activate").header("Authorization", officerToken))
                 .andExpect(status().is4xxClientError());
 
-        // Student cannot enter before scheduled startTime
+        // 1b. Early verification BEFORE scheduled start time must SUCCEED
+        MvcResult preBeforeRes = mockMvc.perform(get("/api/proctoring/pre-exam/status")
+                        .header("Authorization", diyaToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("studentId", String.valueOf(diya.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.examStatus").value("SCHEDULED"))
+                .andExpect(jsonPath("$.data.canEnterExam").value(false))
+                .andExpect(jsonPath("$.data.cameraVerified").value(false))
+                .andExpect(jsonPath("$.data.micVerified").value(false))
+                .andExpect(jsonPath("$.data.screenShareVerified").value(false))
+                .andReturn();
+        JsonNode preBefore = objectMapper.readTree(preBeforeRes.getResponse().getContentAsString()).path("data");
+        assertThat(preBefore.path("serverTime").asText()).isNotBlank();
+        assertThat(preBefore.path("secondsUntilStart").asLong()).isGreaterThan(0L);
+
+        mockMvc.perform(post("/api/proctoring/pre-exam/camera-check")
+                        .header("Authorization", diyaToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("passed", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.cameraVerified").value(true));
+
+        mockMvc.perform(post("/api/proctoring/pre-exam/mic-check")
+                        .header("Authorization", diyaToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("passed", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.micVerified").value(true));
+
+        MvcResult ssStartRes = mockMvc.perform(post("/api/proctoring/screen-share/start")
+                        .header("Authorization", diyaToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "examinationId", examId,
+                                "displaySurface", "monitor"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"))
+                .andReturn();
+        String ssToken = objectMapper.readTree(ssStartRes.getResponse().getContentAsString())
+                .path("data").path("sessionToken").asText();
+        assertThat(ssToken).isNotBlank();
+
+        // Heartbeat while SCHEDULED must keep screen-share ACTIVE (not ENDED)
+        mockMvc.perform(post("/api/proctoring/screen-share/" + ssToken + "/heartbeat")
+                        .header("Authorization", diyaToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "trackAlive", true,
+                                "displaySurface", "monitor"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+
+        // Simulated page refresh before start: persisted verification states must remain true, entry still blocked
+        mockMvc.perform(get("/api/proctoring/pre-exam/status")
+                        .header("Authorization", diyaToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("studentId", String.valueOf(diya.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.examStatus").value("SCHEDULED"))
+                .andExpect(jsonPath("$.data.canEnterExam").value(false))
+                .andExpect(jsonPath("$.data.cameraVerified").value(true))
+                .andExpect(jsonPath("$.data.micVerified").value(true))
+                .andExpect(jsonPath("$.data.screenShareVerified").value(true));
+
+        // Student cannot enter before scheduled startTime even after completing all verification checks
         mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", diyaToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "cameraActive", true,
+                                "microphoneActive", true,
+                                "screenShareActive", true,
+                                "screenShareSessionToken", ssToken
                         ))))
                 .andExpect(status().isBadRequest());
+
+        // Student cannot fetch questions directly before start time
+        mockMvc.perform(get("/api/examinations/" + examId + "/questions")
+                        .header("Authorization", diyaToken))
+                .andExpect(status().isForbidden());
+
+        // No active attempt must be created prematurely
+        assertThat(attemptRepository.findByExaminationIdAndStudentIdAndStatus(examId, diya.getId(), AttemptStatus.IN_PROGRESS))
+                .isEmpty();
 
         // 2. Simulate start time arriving -> scheduler automatically transitions SCHEDULED -> ACTIVE (Ongoing)
         Examination exam = examinationRepository.findById(examId).orElseThrow();
@@ -119,13 +199,30 @@ class AutomaticExamSchedulingTest {
         Examination started = examinationRepository.findById(examId).orElseThrow();
         assertThat(started.getStatus()).isEqualTo(ExamStatus.ACTIVE);
 
+        // Pre-exam status now allows entry without repeating verification
+        mockMvc.perform(get("/api/proctoring/pre-exam/status")
+                        .header("Authorization", diyaToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("studentId", String.valueOf(diya.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.examStatus").value("ACTIVE"))
+                .andExpect(jsonPath("$.data.canEnterExam").value(true))
+                .andExpect(jsonPath("$.data.secondsUntilStart").value(0))
+                .andExpect(jsonPath("$.data.cameraVerified").value(true))
+                .andExpect(jsonPath("$.data.micVerified").value(true))
+                .andExpect(jsonPath("$.data.screenShareVerified").value(true));
+
         // 3. Eligible student enters during the permitted window and saves an answer
         MvcResult startRes = mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", diyaToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "cameraActive", true,
+                                "microphoneActive", true,
+                                "screenShareActive", true,
+                                "screenShareSessionToken", ssToken
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();

@@ -25,13 +25,19 @@ from PIL import Image
 
 
 # Matches numbered question starts like:
-# "1.", "1)", "(1)", "Q1.", "Q.1", "Q 1:", "Question 1.", "Question 1:"
+# "1.", "1)", "(1)", "Q1.", "Q.1", "Q.3", "Q 1:", "Question 1.", "Question 1:"
 _Q_START_RE = re.compile(
-    r"^\s*(?:(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[\.\)\:]|\(\s*(\d{1,3})\s*\)|(?:Q(?:uestion)?\.?\s*)(\d{1,3})\s+)(.*)$",
+    r"^\s*(?:(?:Q(?:uestion)?\.?\s*)?(\d{1,3})\s*[\.\)\:]|\(\s*(\d{1,3})\s*\)|(?:Q(?:uestion)?\.?\s*)(\d{1,3})(?:\s+(.*)|$))(.*)$",
     re.IGNORECASE,
 )
-# Matches explicit answer option starts like: "A.", "A)", "(A)", "(a)", "a."
-_OPT_START_RE = re.compile(r"^\s*(?:\(([A-Ea-e])\)|([A-Ea-e])[\.\)])\s+(.*)$")
+# Matches section range headers like "Q.1 - Q.5 Carry ONE mark Each"
+_Q_RANGE_HEADER_RE = re.compile(
+    r"^\s*Q\.?\s*(\d{1,3})\s*[-–—]\s*Q\.?\s*(\d{1,3})\b",
+    re.IGNORECASE,
+)
+_CARRY_MARKS_RE = re.compile(r"carry\s+(one|two|three|four|five|\d+)\s+marks?", re.IGNORECASE)
+# Matches explicit answer option starts like: "A.", "A)", "(A)", "(a)", "a.", or bare "(A)"
+_OPT_START_RE = re.compile(r"^\s*(?:\(([A-Ea-e])\)|([A-Ea-e])[\.\)])(?:\s+(.*)|$)")
 # Matches multiple options laid out on a single horizontal line: "A. foo   B. bar   C. baz   D. qux"
 _INLINE_OPT_SPLIT_RE = re.compile(r"(?:(?<=^)|(?<=\s{2})|(?<=\t))(?:\(([A-Ea-e])\)|([A-Ea-e])[\.\)])\s+")
 # Matches explicit answer key markers like "Answer: B", "Ans: (c)", "Correct Answer: A, C"
@@ -55,9 +61,10 @@ _FIGURE_REF_RE = re.compile(
 )
 # Section headers to skip when detecting questions
 _SECTION_HEADER_RE = re.compile(
-    r"^\s*(?:section|part|unit|instructions?|general\s+instructions?|answer\s+key|marking\s+scheme|time\s*[:\-]|max(?:imum)?\s*marks?\s*[:\-])\b",
+    r"^\s*(?:section|part|unit|instructions?|general\s+instructions?|general\s+aptitude|answer\s+key|marking\s+scheme|time\s*[:\-]|max(?:imum)?\s*marks?\s*[:\-])\b|carry\s+(?:one|two|three|four|five|\d+)\s+marks?\s+each",
     re.IGNORECASE,
 )
+_WORD_MARKS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 # Standalone answer-key table line like "1. B", "2) C", "10 - A,D"
 _KEY_TABLE_LINE_RE = re.compile(r"^\s*(?:Q\.?\s*)?(\d{1,3})\s*[\.\)\:\-]\s*([A-E](?:\s*,\s*[A-E])*|True|False)\s*$", re.IGNORECASE)
 
@@ -71,6 +78,7 @@ class PageLine:
     bbox: Tuple[float, float, float, float]  # PDF points (x0, y0, x1, y1)
     ocr: bool = False
     ocr_conf: float = 1.0
+    uncertain_math: bool = False
 
 
 @dataclass
@@ -79,6 +87,9 @@ class VisualRegion:
     bbox: Tuple[float, float, float, float]  # PDF points
     source_kind: str  # "EMBEDDED_IMAGE" | "VECTOR_REGION" | "SCANNED_REGION"
     xref: Optional[int] = None
+    smask: int = 0
+    has_layered_overlap: bool = False
+    is_dark_raw: bool = False
 
 
 @dataclass
@@ -92,6 +103,7 @@ class RawQuestion:
     notes: List[str] = field(default_factory=list)
     ocr_used: bool = False
     ocr_confs: List[float] = field(default_factory=list)
+    uncertain_math: bool = False
 
 
 def _normalize_bbox(b: Sequence[float]) -> Tuple[float, float, float, float]:
@@ -120,6 +132,19 @@ def _union_rect(a: Tuple[float, float, float, float], b: Tuple[float, float, flo
 
 
 def _extract_text_lines_from_page(page: fitz.Page, page_num: int) -> List[PageLine]:
+    # Prefer geometry-aware 2D mathematical reconstruction (fractions, integrals, limits, sup/sub, Greek/accent LaTeX)
+    try:
+        from AI.math_reconstructor import extract_math_aware_lines_from_page
+        math_lines = extract_math_aware_lines_from_page(page, page_num)
+        if math_lines:
+            return [
+                PageLine(page_num=page_num, text=txt, bbox=bbox, ocr=False, ocr_conf=1.0, uncertain_math=unc)
+                for txt, bbox, unc in math_lines
+                if txt and not _PAGE_NOISE_RE.match(txt.strip())
+            ]
+    except Exception:
+        pass
+
     data = page.get_text("dict", sort=True)
     lines: List[PageLine] = []
     for block in data.get("blocks", []):
@@ -137,6 +162,45 @@ def _extract_text_lines_from_page(page: fitz.Page, page_num: int) -> List[PageLi
             bbox = _normalize_bbox(ln.get("bbox", block.get("bbox", (0, 0, 0, 0))))
             lines.append(PageLine(page_num=page_num, text=txt, bbox=bbox, ocr=False, ocr_conf=1.0))
     # Sort top-to-bottom, left-to-right (rounded Y to keep inline spans grouped cleanly)
+    lines.sort(key=lambda l: (round(l.bbox[1] / 3.0), l.bbox[0]))
+    # Merge bare left-margin question labels ("Q.3", "Q.10") with their adjacent right-hand stem line
+    # even when superscripts/math push the right-hand line 2-9pt higher vertically.
+    q_label_only = re.compile(r"^\s*Q(?:uestion)?\.?\s*\d{1,3}\s*[\.\)\:]?\s*$", re.IGNORECASE)
+    merge_map: Dict[int, int] = {}
+    right_consumed: set = set()
+    for idx, ln in enumerate(lines):
+        if idx in right_consumed:
+            continue
+        if q_label_only.match(ln.text) and ln.bbox[0] < 130:
+            best_j = None
+            best_dy = 999.0
+            for j, cand in enumerate(lines):
+                if j == idx or j in right_consumed or j in merge_map:
+                    continue
+                if cand.bbox[0] >= ln.bbox[2] - 2.0 and not q_label_only.match(cand.text):
+                    dy = abs(cand.bbox[1] - ln.bbox[1])
+                    if dy <= 9.0 and dy < best_dy:
+                        best_dy = dy
+                        best_j = j
+            if best_j is not None:
+                merge_map[idx] = best_j
+                right_consumed.add(best_j)
+    pre_merged: List[PageLine] = []
+    for idx, ln in enumerate(lines):
+        if idx in right_consumed:
+            continue
+        if idx in merge_map:
+            cand = lines[merge_map[idx]]
+            pre_merged.append(PageLine(
+                page_num=page_num,
+                text=(ln.text.strip() + " " + cand.text.strip()).strip(),
+                bbox=(ln.bbox[0], min(ln.bbox[1], cand.bbox[1]), cand.bbox[2], max(ln.bbox[3], cand.bbox[3])),
+                ocr=False,
+                ocr_conf=1.0,
+            ))
+        else:
+            pre_merged.append(ln)
+    lines = pre_merged
     lines.sort(key=lambda l: (round(l.bbox[1] / 3.0), l.bbox[0]))
     # Merge lines sitting on nearly identical Y baseline if separated clearly
     merged: List[PageLine] = []
@@ -255,16 +319,22 @@ def _detect_native_visual_regions(
     page: fitz.Page,
     page_num: int,
     text_lines: List[PageLine],
+    repeated_xrefs: Optional[set] = None,
 ) -> List[VisualRegion]:
     """Detect real embedded raster images AND clustered vector drawings (circuits, graphs, figures)."""
     page_rect = page.rect
     page_area = float(page_rect.width * page_rect.height)
     candidates: List[VisualRegion] = []
+    skip_xrefs = repeated_xrefs or set()
 
-    # 1. Embedded raster images
+    # 1. Embedded raster images (skip repeating logos/watermarks across pages)
     seen_rects: List[Tuple[float, float, float, float]] = []
+    seen_regions: List[VisualRegion] = []
     for img_info in page.get_images(full=True):
-        xref = img_info[0]
+        xref = int(img_info[0])
+        smask = int(img_info[1] or 0)
+        if xref in skip_xrefs:
+            continue
         try:
             rects = page.get_image_rects(xref)
         except Exception:
@@ -278,10 +348,29 @@ def _detect_native_visual_regions(
                 continue
             if _rect_area(bbox) > page_area * 0.82:
                 continue
-            if any(_rects_overlap(bbox, sr, pad=-2.0) and abs(_rect_area(bbox) - _rect_area(sr)) < 50 for sr in seen_rects):
+            overlap_match = None
+            for idx_sr, sr in enumerate(seen_rects):
+                if _rects_overlap(bbox, sr, pad=-2.0) and abs(_rect_area(bbox) - _rect_area(sr)) < 200:
+                    overlap_match = idx_sr
+                    break
+            if overlap_match is not None:
+                # Stacked layers at the exact same bbox (e.g., composite shapes with /SMask):
+                # keep ONE region and mark it layered so we ALWAYS composite via PDF page render!
+                seen_regions[overlap_match].has_layered_overlap = True
+                seen_regions[overlap_match].bbox = _union_rect(seen_regions[overlap_match].bbox, bbox)
+                if smask:
+                    seen_regions[overlap_match].smask = smask
                 continue
             seen_rects.append(bbox)
-            candidates.append(VisualRegion(page_num=page_num, bbox=bbox, source_kind="EMBEDDED_IMAGE", xref=xref))
+            vr = VisualRegion(
+                page_num=page_num,
+                bbox=bbox,
+                source_kind="EMBEDDED_IMAGE",
+                xref=xref,
+                smask=smask,
+            )
+            seen_regions.append(vr)
+            candidates.append(vr)
 
     # 2. Vector drawings (circuits, graphs, plots, geometry diagrams, flowcharts)
     drawings = page.get_drawings() or []
@@ -352,6 +441,19 @@ def _detect_native_visual_regions(
         rh = bbox[3] - bbox[1]
         if rw < 38 or rh < 28:
             continue
+        # Skip running header/footer decorative bands in extreme top/bottom margins
+        if bbox[3] < 78 or bbox[1] > page_rect.height - 52:
+            continue
+        # Skip tall skinny table-column borders (e.g. left question-number/option-label margin column)
+        if rw < 70 and rh > rw * 2.5:
+            continue
+        if rh < 28 and rw > rh * 5.0:
+            continue
+        if bbox[2] <= 125 and rw < 60:
+            continue
+        # Skip tall left-margin table-grid borders (e.g. Q15 (A)/(B)/(C)/(D) row divider frame merged vertically)
+        if bbox[0] < 95 and rh > rw * 2.8 and rh > 220:
+            continue
         # Require at least 3 vector primitives (or a substantial single graphic path) to ignore simple underlines/boxes
         if prim_count < 3 and not (rw >= 80 and rh >= 55):
             continue
@@ -369,6 +471,70 @@ def _detect_native_visual_regions(
     return candidates
 
 
+def _normalize_image_bytes_white_bg(img_bytes: bytes) -> Optional[Tuple[bytes, int, int, str]]:
+    """Decode any image bytes, composite transparency/SMask onto pure white RGB, and reject blank/black images."""
+    try:
+        im = Image.open(io.BytesIO(img_bytes))
+        im.load()
+    except Exception:
+        return None
+
+    has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+    if has_alpha:
+        rgba = im.convert("RGBA")
+        white_bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        composited = Image.alpha_composite(white_bg, rgba).convert("RGB")
+    elif im.mode != "RGB":
+        composited = im.convert("RGB")
+    else:
+        composited = im
+
+    arr = np.asarray(composited)
+    if arr.size == 0:
+        return None
+    mean_val = float(arr.mean())
+    std_val = float(arr.std())
+    # Reject completely blank white or completely solid black / corrupted images
+    if std_val < 2.5:
+        return None
+    if mean_val < 14.0 and std_val < 12.0:
+        return None
+
+    out = io.BytesIO()
+    composited.save(out, format="PNG", optimize=False)
+    return out.getvalue(), int(composited.width), int(composited.height), "image/png"
+
+
+def _extend_bbox_for_figure_label(page: fitz.Page, bbox: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+    """Include short labels directly beneath a figure (e.g., P, Q, R, S, (I), Case-1) without grabbing prose."""
+    x0, y0, x1, y1 = bbox
+    fig_cx = (x0 + x1) * 0.5
+    label_re = re.compile(r"^\s*(?:[PQRS]|Case[\-\s]*\d+|\([IVX]+\)|Fig(?:ure)?\.?\s*\(?[a-z0-9]+\)?)\s*$", re.IGNORECASE)
+    try:
+        blocks = page.get_text("dict").get("blocks", [])
+    except Exception:
+        return bbox
+    nx0, ny0, nx1, ny1 = x0, y0, x1, y1
+    for b in blocks:
+        if b.get("type") != 0:
+            continue
+        for ln in b.get("lines", []):
+            d = ln.get("dir", (1.0, 0.0))
+            if abs(float(d[1])) > 0.15:
+                continue
+            txt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
+            if not txt or not label_re.match(txt):
+                continue
+            lx0, ly0, lx1, ly1 = [float(v) for v in ln.get("bbox", (0, 0, 0, 0))]
+            lcx = (lx0 + lx1) * 0.5
+            # Directly beneath this figure (within 24pt vertically and centered horizontally)
+            if 0.0 <= ly0 - y1 <= 24.0 and (x0 - 12.0) <= lcx <= (x1 + 12.0) and abs(lcx - fig_cx) <= (x1 - x0) * 0.55 + 16.0:
+                ny1 = max(ny1, ly1 + 2.0)
+                nx0 = min(nx0, lx0 - 2.0)
+                nx1 = max(nx1, lx1 + 2.0)
+    return (nx0, ny0, nx1, ny1)
+
+
 def _crop_region_to_png(page: fitz.Page, bbox: Tuple[float, float, float, float], pad: float = 8.0) -> Optional[Tuple[bytes, int, int]]:
     pr = page.rect
     clip = fitz.Rect(
@@ -379,20 +545,21 @@ def _crop_region_to_png(page: fitz.Page, bbox: Tuple[float, float, float, float]
     )
     if clip.width < 16 or clip.height < 16:
         return None
-    pix = page.get_pixmap(dpi=RENDER_DPI, clip=clip, alpha=False)
-    png_bytes = pix.tobytes("png")
-    # Sanity check: ignore completely blank/white crops
-    im = Image.open(io.BytesIO(png_bytes)).convert("L")
-    arr = np.asarray(im)
-    if arr.size == 0 or float(np.std(arr)) < 3.0:
+    # Explicit opaque sRGB white-background render composites ALL /SMask, transparency, and layered shapes!
+    pix = page.get_pixmap(dpi=RENDER_DPI, clip=clip, colorspace=fitz.csRGB, alpha=False)
+    raw_png = pix.tobytes("png")
+    norm = _normalize_image_bytes_white_bg(raw_png)
+    if norm is None:
         return None
-    return png_bytes, int(pix.width), int(pix.height)
+    png_bytes, w, h, _mime = norm
+    return png_bytes, w, h
 
 
 def _extract_embedded_or_crop(page: fitz.Page, vr: VisualRegion, doc: fitz.Document) -> Optional[Dict[str, Any]]:
     # For vector or scanned regions, always crop the exact PDF page region to preserve all labels/arrows/axes
     if vr.source_kind in ("VECTOR_REGION", "SCANNED_REGION"):
-        cropped = _crop_region_to_png(page, vr.bbox, pad=10.0)
+        labeled_bbox = _extend_bbox_for_figure_label(page, vr.bbox)
+        cropped = _crop_region_to_png(page, labeled_bbox, pad=10.0)
         if not cropped:
             return None
         png_bytes, w, h = cropped
@@ -403,47 +570,57 @@ def _extract_embedded_or_crop(page: fitz.Page, vr: VisualRegion, doc: fitz.Docum
             "pageNumber": vr.page_num,
             "width": w,
             "height": h,
-            "bbox": [round(x, 1) for x in vr.bbox],
+            "bbox": [round(x, 1) for x in labeled_bbox],
             "sourceKind": vr.source_kind,
         }
 
-    # For embedded images: prefer high-res region crop if vector annotations/labels sit nearby,
-    # otherwise extract the raw embedded image bytes natively to preserve full original quality.
-    cropped = _crop_region_to_png(page, vr.bbox, pad=10.0)
-    if vr.xref:
+    # For embedded images: ALWAYS use PDF page rendering (composites /SMask, /Mask, CMYK, transparency,
+    # stacked shape layers, and nearby P/Q/R/S labels cleanly onto pure white) whenever the image has
+    # an /SMask, layered overlaps, or a nearby label. Never dump raw unmasked RGB (which turns black!).
+    labeled_bbox = _extend_bbox_for_figure_label(page, vr.bbox)
+    has_label_ext = labeled_bbox != vr.bbox
+    must_render_page = bool(vr.smask or vr.has_layered_overlap or has_label_ext)
+
+    if not must_render_page and vr.xref:
         try:
             raw = doc.extract_image(vr.xref)
             if raw and raw.get("image"):
-                ext = (raw.get("ext") or "png").lower()
-                mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
-                img_bytes = raw["image"]
-                w = int(raw.get("width") or 0)
-                h = int(raw.get("height") or 0)
-                # Keep native bytes only when they are valid web-safe formats and adequate resolution
-                if ext in ("png", "jpg", "jpeg", "webp") and w >= 40 and h >= 30:
-                    return {
-                        "base64": base64.b64encode(img_bytes).decode("ascii"),
-                        "mimeType": mime,
-                        "filename": f"pdf_p{vr.page_num}_img{vr.xref}.{'jpg' if ext == 'jpeg' else ext}",
-                        "pageNumber": vr.page_num,
-                        "width": w,
-                        "height": h,
-                        "bbox": [round(x, 1) for x in vr.bbox],
-                        "sourceKind": "EMBEDDED_IMAGE",
-                    }
+                # Also verify no PDF /Mask or /SMask dictionary is attached
+                raw_smask = int(raw.get("smask") or 0)
+                if raw_smask == 0:
+                    ext = (raw.get("ext") or "png").lower()
+                    img_bytes = raw["image"]
+                    norm = _normalize_image_bytes_white_bg(img_bytes)
+                    if norm is not None:
+                        safe_bytes, w, h, mime = norm
+                        arr = np.asarray(Image.open(io.BytesIO(safe_bytes)).convert("L"))
+                        # If raw image is suspiciously dark (likely inverted/masked), fall back to page render!
+                        if float(arr.mean()) >= 35.0 and w >= 40 and h >= 30:
+                            # Preserve JPEG only if original had no alpha and wasn't re-encoded; PNG is lossless!
+                            return {
+                                "base64": base64.b64encode(safe_bytes).decode("ascii"),
+                                "mimeType": mime,
+                                "filename": f"pdf_p{vr.page_num}_img{vr.xref}.png",
+                                "pageNumber": vr.page_num,
+                                "width": w,
+                                "height": h,
+                                "bbox": [round(x, 1) for x in vr.bbox],
+                                "sourceKind": "EMBEDDED_IMAGE",
+                            }
         except Exception:
             pass
 
+    cropped = _crop_region_to_png(page, labeled_bbox, pad=8.0)
     if cropped:
         png_bytes, w, h = cropped
         return {
             "base64": base64.b64encode(png_bytes).decode("ascii"),
             "mimeType": "image/png",
-            "filename": f"pdf_p{vr.page_num}_img.png",
+            "filename": f"pdf_p{vr.page_num}_img{vr.xref or 'crop'}.png",
             "pageNumber": vr.page_num,
             "width": w,
             "height": h,
-            "bbox": [round(x, 1) for x in vr.bbox],
+            "bbox": [round(x, 1) for x in labeled_bbox],
             "sourceKind": "EMBEDDED_IMAGE",
         }
     return None
@@ -452,7 +629,9 @@ def _extract_embedded_or_crop(page: fitz.Page, vr: VisualRegion, doc: fitz.Docum
 def _is_question_start(line_text: str, last_num: Optional[int]) -> Optional[Tuple[str, int, str]]:
     """Return (label, num_int, remainder) if line starts a top-level numbered question."""
     stripped = line_text.strip()
-    if not stripped or len(stripped) < 3:
+    if not stripped or len(stripped) < 2:
+        return None
+    if _Q_RANGE_HEADER_RE.match(stripped):
         return None
     if _SECTION_HEADER_RE.match(stripped):
         return None
@@ -465,13 +644,13 @@ def _is_question_start(line_text: str, last_num: Optional[int]) -> Optional[Tupl
     if not m:
         return None
     raw_num = m.group(1) or m.group(2) or m.group(3)
-    rest = (m.group(4) or "").strip()
+    rest = (m.group(4) or m.group(5) or "").strip()
     if not raw_num:
         return None
     num = int(raw_num)
     if num <= 0 or num > 300:
         return None
-    # Explicit Q/Question prefix is almost always a question start
+    # Explicit Q/Question prefix (including standalone "Q.3" / "Q.10" / "Q.32") is a question start
     has_q_prefix = bool(re.match(r"^\s*Q(?:uestion)?\.?\s*\d", stripped, re.IGNORECASE))
     if not has_q_prefix:
         # Reject lines that look like plain numbers/years/measurements/short fragments
@@ -485,6 +664,12 @@ def _is_question_start(line_text: str, last_num: Optional[int]) -> Optional[Tupl
                 return None
             if num > last_num + 5 and not ("?" in rest or re.search(r"\b(?:what|which|find|calculate|determine|explain|state|derive|define|select|evaluate|solve)\b", rest, re.IGNORECASE)):
                 return None
+    else:
+        # Guard against "Q.1 - Q.5" or duplicate number glued to text
+        if re.match(r"^[-–—]\s*Q\.?\s*\d", rest, re.IGNORECASE):
+            return None
+        if last_num is not None and num == last_num:
+            return None
     return raw_num, num, rest
 
 
@@ -526,14 +711,14 @@ def _split_inline_options(text: str) -> List[Tuple[str, str]]:
     return out
 
 
-def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str]) -> Dict[str, Any]:
+def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str], section_marks: Optional[Dict[int, int]] = None) -> Dict[str, Any]:
     """Convert raw grouped lines into a structured verbatim question record without rewriting."""
     body_lines: List[str] = []
     options: List[Dict[str, Any]] = []
     current_opt: Optional[Dict[str, Any]] = None
     explicit_answer: Optional[str] = answer_map.get(rq.source_number)
-    marks = 1
-    marks_found = False
+    marks = (section_marks or {}).get(rq.source_num_int, 1)
+    marks_found = rq.source_num_int in (section_marks or {})
 
     for ln in rq.lines:
         txt = ln.text.strip()
@@ -559,11 +744,11 @@ def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str]) -> Dict[str,
             current_opt = options[-1] if options else None
             continue
 
-        # Check single option line
+        # Check single option line (including standalone "(A)" followed by text on next line)
         opt_m = _OPT_START_RE.match(txt)
         if opt_m:
             lbl = (opt_m.group(1) or opt_m.group(2)).upper()
-            val = opt_m.group(3).strip()
+            val = (opt_m.group(3) or "").strip()
             # Avoid treating "(a)" as option before question stem if no body text yet
             if body_lines or len(options) > 0:
                 opt_item = {"optionLabel": lbl, "optionText": val, "isCorrect": False, "sortOrder": len(options)}
@@ -696,6 +881,18 @@ def extract_questions_from_pdf(
     if page_count == 0:
         raise ValueError(f"PDF '{filename}' contains no pages.")
 
+    # Pre-scan multi-page PDFs to identify repeated logo/watermark images & running headers/footers
+    from collections import Counter
+    repeated_xrefs: set = set()
+    if page_count >= 4:
+        xref_page_counts: Counter = Counter()
+        for idx in range(page_count):
+            seen_on_page = {im[0] for im in doc[idx].get_images(full=True)}
+            for xr in seen_on_page:
+                xref_page_counts[xr] += 1
+        threshold = max(3, int(page_count * 0.4))
+        repeated_xrefs = {xr for xr, cnt in xref_page_counts.items() if cnt >= threshold}
+
     all_lines: List[PageLine] = []
     visuals_by_page: Dict[int, List[VisualRegion]] = {}
     any_ocr_used = False
@@ -708,7 +905,9 @@ def extract_questions_from_pdf(
         plain_chars = sum(len(l.text) for l in text_lines)
         if plain_chars >= 25:
             all_lines.extend(text_lines)
-            visuals_by_page[page_num] = _detect_native_visual_regions(page, page_num, text_lines)
+            visuals_by_page[page_num] = _detect_native_visual_regions(
+                page, page_num, text_lines, repeated_xrefs=repeated_xrefs
+            )
         else:
             # Scanned / image-based page -> run OCR
             ocr_lines, text_boxes_pdf, img_bgr = _ocr_scanned_page(page, page_num, ocr_fn)
@@ -725,6 +924,39 @@ def extract_questions_from_pdf(
     if not all_lines:
         doc.close()
         raise ValueError(f"PDF '{filename}' contains no readable questions or text.")
+
+    # Strip repeating running headers/footers/watermarks (appearing on >=55% of pages when page_count >= 4)
+    if page_count >= 4:
+        line_page_freq: Counter = Counter()
+        seen_per_page: Dict[int, set] = {}
+        for ln in all_lines:
+            norm = ln.text.strip()
+            if not norm or len(norm) <= 4:
+                continue
+            # Never strip option labels or True/False
+            if re.match(r"^\(?[A-Ea-e]\)?[\.\)]?$", norm) or norm.lower() in ("true", "false"):
+                continue
+            s = seen_per_page.setdefault(ln.page_num, set())
+            if norm not in s:
+                s.add(norm)
+                line_page_freq[norm] += 1
+        noise_threshold = max(3, int(page_count * 0.55))
+        repeated_noise_lines = {txt for txt, cnt in line_page_freq.items() if cnt >= noise_threshold}
+        if repeated_noise_lines:
+            all_lines = [ln for ln in all_lines if ln.text.strip() not in repeated_noise_lines]
+
+    # Detect section marks ranges like "Q.1 - Q.5 Carry ONE mark Each"
+    section_marks: Dict[int, int] = {}
+    for ln in all_lines:
+        rm = _Q_RANGE_HEADER_RE.match(ln.text.strip())
+        if rm:
+            a, b = int(rm.group(1)), int(rm.group(2))
+            cm = _CARRY_MARKS_RE.search(ln.text)
+            mw = cm.group(1).lower() if cm else ""
+            mval = _WORD_MARKS.get(mw) or (int(mw) if mw.isdigit() else None)
+            if mval and 1 <= a <= b <= 300:
+                for n in range(a, b + 1):
+                    section_marks[n] = mval
 
     # Peel off trailing Answer Key section if present
     content_lines, answer_map = _parse_answer_key_section(all_lines)
@@ -751,6 +983,8 @@ def extract_questions_from_pdf(
                 )
             raw_questions.append(current_q)
             last_num = q_num
+            if ln.uncertain_math:
+                current_q.uncertain_math = True
         elif current_q is not None:
             current_q.lines.append(ln)
             if ln.page_num not in current_q.pages:
@@ -758,6 +992,8 @@ def extract_questions_from_pdf(
             if ln.ocr:
                 current_q.ocr_used = True
                 current_q.ocr_confs.append(ln.ocr_conf)
+            if ln.uncertain_math:
+                current_q.uncertain_math = True
 
     if not raw_questions:
         doc.close()
@@ -824,9 +1060,48 @@ def extract_questions_from_pdf(
             else:
                 unassigned_images.append(extracted_img)
 
+    # Smart source-equation image fallback: if a question has uncertain/complex math (matrix, PUA glyph,
+    # or OCR-extracted math layout) and no visual was already attached, preserve a crisp crop of the
+    # original PDF equation region so students never see garbled or flattened OCR notation.
+    _complex_math_re = re.compile(r"([∫∬∭∮∑∏√∂∇≈≠≤≥]|\\begin\{|\\oint|\\int|\\sum|\bmatrix\b|\bdeterminant\b)", re.IGNORECASE)
+    for rq in raw_questions:
+        if rq.images:
+            continue
+        need_fallback = rq.uncertain_math or (
+            rq.ocr_used and any(_complex_math_re.search(ln.text) for ln in rq.lines)
+        )
+        if not need_fallback:
+            continue
+        eq_lines = [ln for ln in rq.lines if ln.uncertain_math or _complex_math_re.search(ln.text)]
+        if not eq_lines:
+            continue
+        target_page_num = eq_lines[0].page_num
+        target_page = doc[target_page_num - 1]
+        same_page_lines = [ln for ln in rq.lines if ln.page_num == target_page_num]
+        bx0 = min(ln.bbox[0] for ln in same_page_lines)
+        by0 = min(ln.bbox[1] for ln in eq_lines)
+        bx1 = max(ln.bbox[2] for ln in same_page_lines)
+        by1 = max(ln.bbox[3] for ln in eq_lines)
+        # Keep fallback crop readable and centered cleanly
+        eq_crop = _crop_region_to_png(target_page, (bx0, by0, bx1, by1), pad=10.0)
+        if eq_crop:
+            png_bytes, cw, ch = eq_crop
+            rq.images.append({
+                "base64": base64.b64encode(png_bytes).decode("ascii"),
+                "mimeType": "image/png",
+                "filename": f"pdf_p{target_page_num}_eq_q{rq.source_number}.png",
+                "pageNumber": target_page_num,
+                "width": cw,
+                "height": ch,
+                "bbox": [round(bx0, 1), round(by0, 1), round(bx1, 1), round(by1, 1)],
+                "sourceKind": "EQUATION_FALLBACK",
+            })
+            rq.needs_image_review = True
+            rq.notes.append("Original equation image preserved for accurate mathematical verification.")
+
     doc.close()
 
-    structured_questions = [_finalize_question(rq, answer_map) for rq in raw_questions]
+    structured_questions = [_finalize_question(rq, answer_map, section_marks) for rq in raw_questions]
     return {
         "filename": filename,
         "pageCount": page_count,

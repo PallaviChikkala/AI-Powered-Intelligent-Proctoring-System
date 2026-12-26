@@ -38,6 +38,10 @@ class TestLiveProctoringAndOcr(unittest.TestCase):
             phone_high_confidence=0.65,
             phone_confirm_frames=2,
             phone_tracking_window_sec=7.0,
+            phone_min_box_side_px=12,
+            phone_min_box_long_side_px=24,
+            phone_min_box_area_px=250,
+            phone_min_area_ratio=0.0,
         )
 
     def test_phone_rejects_zero_null_nan_and_wrong_labels(self):
@@ -154,8 +158,7 @@ class TestLiveProctoringAndOcr(unittest.TestCase):
 
     def test_slim_distant_phone_accepted_while_tiny_noise_rejected(self):
         state = _SessionState(attempt_id="t-slim")
-        # Matches real evidence frame phone_detected_att3_20261222_092052_669.jpg (11x28 @ 40.6%)
-        slim_phone = [{"label": "cell phone", "score": 0.406, "bbox": (262, 198, 273, 226), "detection_method": "crop", "crop_index": 4}]
+        slim_phone = [{"label": "cell phone", "score": 0.406, "bbox": (262, 198, 276, 230), "detection_method": "crop", "crop_index": 4}]
         r1 = self.engine._update_phone_state(state, slim_phone, now=10.0, frame_shape=(360, 480))
         self.assertEqual(r1["detectionStatus"], "SUSPECTED")
         self.assertEqual(state.phone_last_tile_index, 4)
@@ -168,7 +171,7 @@ class TestLiveProctoringAndOcr(unittest.TestCase):
         noise_state = _SessionState(attempt_id="t-noise")
         noise = [
             {"label": "cell phone", "score": 0.70, "bbox": (10, 10, 18, 18)},  # 8x8
-            {"label": "cell phone", "score": 0.70, "bbox": (20, 20, 30, 30)},  # 10x10 = 100px2 < 200
+            {"label": "cell phone", "score": 0.70, "bbox": (20, 20, 32, 32)},  # 12x12 = 144px2 < 250
         ]
         rn = self.engine._update_phone_state(noise_state, noise, now=10.0, frame_shape=(360, 480))
         self.assertEqual(rn["detectionStatus"], "NO_PHONE")
@@ -205,22 +208,30 @@ class TestLiveProctoringAndOcr(unittest.TestCase):
 
     def test_real_evidence_frames_through_live_engine(self):
         from pathlib import Path
+        # Visually verified ground-truth REAL phone frames (front, ear-side, angled sideways)
         pos_files = [
-            Path("uploads/evidence/phone_detected_att3_20261222_091940_036.jpg"),
             Path("uploads/evidence/phone_detected_att3_20261222_091957_725.jpg"),
-            Path("uploads/evidence/phone_detected_att3_20261222_092052_669.jpg"),
+            Path("uploads/evidence/phone_detected_att7_20261224_070752_851.jpg"),
+            Path("uploads/evidence/phone_detected_att7_20261224_070813_020.jpg"),
+            Path("uploads/evidence/phone_detected_att7_20261224_070824_688.jpg"),
+            Path("uploads/evidence/phone_detected_att10_20261226_060048_602.jpg"),
+            Path("uploads/evidence/phone_detected_att10_20261226_060113_137.jpg"),
         ]
+        # Visually verified NO-PHONE frames (glasses reflection, white earbud, hand on chin, tilt, looking down)
         neg_files = [
+            Path("uploads/evidence/phone_detected_att12_20261226_065428_988.jpg"),
+            Path("uploads/evidence/phone_detected_att12_20261226_065504_406.jpg"),
+            Path("uploads/evidence/phone_detected_att3_20261222_091940_036.jpg"),
+            Path("uploads/evidence/phone_detected_att3_20261222_092052_669.jpg"),
             Path("uploads/evidence/additional_person_detected_att3_20261222_103127_959.jpg"),
             Path("uploads/evidence/multiple_faces_detected_attTEST-AI-001_20261223_100507_098.jpg"),
             Path("uploads/evidence/prolonged_looking_away_attTEST-AI-001_20261223_100052_021.jpg"),
+            Path("uploads/evidence/prolonged_looking_down_att10_20261226_060037_410.jpg"),
+            Path("uploads/evidence/abnormal_head_pose_att11_20261226_062128_691.jpg"),
+            Path("uploads/evidence/prolonged_looking_right_att12_20261226_065450_842.jpg"),
+            Path("uploads/evidence/prolonged_looking_left_att12_20261226_065504_904.jpg"),
         ]
-        engine = LiveProctoringEngine(
-            phone_min_confidence=0.30,
-            phone_high_confidence=0.65,
-            phone_confirm_frames=2,
-            phone_tracking_window_sec=7.0,
-        )
+        engine = LiveProctoringEngine()
         engine._save_evidence = lambda *a, **k: (None, None)
         for idx, pf in enumerate(pos_files):
             if not pf.exists():

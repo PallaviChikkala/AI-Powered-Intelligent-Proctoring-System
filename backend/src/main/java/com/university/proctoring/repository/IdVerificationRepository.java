@@ -14,6 +14,7 @@ public interface IdVerificationRepository extends JpaRepository<IdVerification, 
     List<IdVerification> findAllByOrderBySubmittedAtDesc();
     List<IdVerification> findByStatusOrderBySubmittedAtDesc(VerificationStatus status);
     boolean existsByStudentId(Long studentId);
+    void deleteByExaminationId(Long examinationId);
 
     @Query("""
         SELECT v.student.id, v.status FROM IdVerification v

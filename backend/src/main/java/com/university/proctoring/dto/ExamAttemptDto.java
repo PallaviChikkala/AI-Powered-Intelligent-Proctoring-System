@@ -19,6 +19,9 @@ public class ExamAttemptDto {
         private Boolean screenShareActive = false;
         private String screenShareSessionToken;
         private String clientBrowserInfo;
+        private Integer batteryPercent;
+        private Boolean batteryCharging;
+        private Boolean batteryApiAvailable;
 
         public Long getExaminationId() { return examinationId; }
         public void setExaminationId(Long examinationId) { this.examinationId = examinationId; }
@@ -36,6 +39,12 @@ public class ExamAttemptDto {
         public void setScreenShareSessionToken(String screenShareSessionToken) { this.screenShareSessionToken = screenShareSessionToken; }
         public String getClientBrowserInfo() { return clientBrowserInfo; }
         public void setClientBrowserInfo(String clientBrowserInfo) { this.clientBrowserInfo = clientBrowserInfo; }
+        public Integer getBatteryPercent() { return batteryPercent; }
+        public void setBatteryPercent(Integer batteryPercent) { this.batteryPercent = batteryPercent; }
+        public Boolean getBatteryCharging() { return batteryCharging; }
+        public void setBatteryCharging(Boolean batteryCharging) { this.batteryCharging = batteryCharging; }
+        public Boolean getBatteryApiAvailable() { return batteryApiAvailable; }
+        public void setBatteryApiAvailable(Boolean batteryApiAvailable) { this.batteryApiAvailable = batteryApiAvailable; }
     }
 
     public static class SaveAnswerRequest {
@@ -65,6 +74,13 @@ public class ExamAttemptDto {
         private Boolean cameraActive;
         private Boolean microphoneActive;
         private Boolean screenShareActive;
+        private Integer batteryPercent;
+        private Boolean batteryCharging;
+        private Boolean batteryApiAvailable;
+        private Integer latencyMs;
+        private String connectionType;
+        private String networkEvent; // DISCONNECTED | RECONNECTED | HIGH_LATENCY
+        private String eventTimestamp;
 
         public Boolean getCameraActive() { return cameraActive; }
         public void setCameraActive(Boolean cameraActive) { this.cameraActive = cameraActive; }
@@ -72,6 +88,20 @@ public class ExamAttemptDto {
         public void setMicrophoneActive(Boolean microphoneActive) { this.microphoneActive = microphoneActive; }
         public Boolean getScreenShareActive() { return screenShareActive; }
         public void setScreenShareActive(Boolean screenShareActive) { this.screenShareActive = screenShareActive; }
+        public Integer getBatteryPercent() { return batteryPercent; }
+        public void setBatteryPercent(Integer batteryPercent) { this.batteryPercent = batteryPercent; }
+        public Boolean getBatteryCharging() { return batteryCharging; }
+        public void setBatteryCharging(Boolean batteryCharging) { this.batteryCharging = batteryCharging; }
+        public Boolean getBatteryApiAvailable() { return batteryApiAvailable; }
+        public void setBatteryApiAvailable(Boolean batteryApiAvailable) { this.batteryApiAvailable = batteryApiAvailable; }
+        public Integer getLatencyMs() { return latencyMs; }
+        public void setLatencyMs(Integer latencyMs) { this.latencyMs = latencyMs; }
+        public String getConnectionType() { return connectionType; }
+        public void setConnectionType(String connectionType) { this.connectionType = connectionType; }
+        public String getNetworkEvent() { return networkEvent; }
+        public void setNetworkEvent(String networkEvent) { this.networkEvent = networkEvent; }
+        public String getEventTimestamp() { return eventTimestamp; }
+        public void setEventTimestamp(String eventTimestamp) { this.eventTimestamp = eventTimestamp; }
     }
 
     public static class ExamQuestionItem {
@@ -139,6 +169,33 @@ public class ExamAttemptDto {
         public void setOptionText(String optionText) { this.optionText = optionText; }
     }
 
+    public record ViolationCountItem(
+        String violationType,
+        String label,
+        int count
+    ) {}
+
+    public record ViolationTimelineItem(
+        Long id,
+        String eventId,
+        String violationType,
+        String label,
+        String severity,
+        String description,
+        LocalDateTime occurredAt
+    ) {}
+
+    public record SubmissionSummary(
+        String status,
+        String submissionReason,
+        String reasonMessage,
+        int totalConfirmedViolations,
+        int maxWarnings,
+        LocalDateTime submittedAt,
+        List<ViolationCountItem> violationBreakdown,
+        List<ViolationTimelineItem> violationTimeline
+    ) {}
+
     public static class AttemptSessionResponse {
         private Long attemptId;
         private Long examinationId;
@@ -168,6 +225,21 @@ public class ExamAttemptDto {
         private String screenShareStatus;
         private String screenShareSessionToken;
         private String submissionReason;
+        private LocalDateTime submittedAt;
+        private Integer maxWarnings;
+        private String submissionSummaryMessage;
+        private List<ViolationCountItem> violationBreakdown;
+        private List<ViolationTimelineItem> violationTimeline;
+        private Boolean requireSafeExamBrowser;
+        private Boolean sebVerified;
+        private String sebMode;
+        private Integer batteryStartPercent;
+        private Integer batteryEndPercent;
+        private Integer batteryLastPercent;
+        private Boolean batteryCharging;
+        private Integer connectionInterruptionsCount;
+        private Integer lastLatencyMs;
+        private String lastConnectionType;
         private List<ExamQuestionItem> questions;
 
         public Long getAttemptId() { return attemptId; }
@@ -226,6 +298,36 @@ public class ExamAttemptDto {
         public void setScreenShareSessionToken(String screenShareSessionToken) { this.screenShareSessionToken = screenShareSessionToken; }
         public String getSubmissionReason() { return submissionReason; }
         public void setSubmissionReason(String submissionReason) { this.submissionReason = submissionReason; }
+        public LocalDateTime getSubmittedAt() { return submittedAt; }
+        public void setSubmittedAt(LocalDateTime submittedAt) { this.submittedAt = submittedAt; }
+        public Integer getMaxWarnings() { return maxWarnings; }
+        public void setMaxWarnings(Integer maxWarnings) { this.maxWarnings = maxWarnings; }
+        public String getSubmissionSummaryMessage() { return submissionSummaryMessage; }
+        public void setSubmissionSummaryMessage(String submissionSummaryMessage) { this.submissionSummaryMessage = submissionSummaryMessage; }
+        public List<ViolationCountItem> getViolationBreakdown() { return violationBreakdown; }
+        public void setViolationBreakdown(List<ViolationCountItem> violationBreakdown) { this.violationBreakdown = violationBreakdown; }
+        public List<ViolationTimelineItem> getViolationTimeline() { return violationTimeline; }
+        public void setViolationTimeline(List<ViolationTimelineItem> violationTimeline) { this.violationTimeline = violationTimeline; }
+        public Boolean getRequireSafeExamBrowser() { return requireSafeExamBrowser; }
+        public void setRequireSafeExamBrowser(Boolean requireSafeExamBrowser) { this.requireSafeExamBrowser = requireSafeExamBrowser; }
+        public Boolean getSebVerified() { return sebVerified; }
+        public void setSebVerified(Boolean sebVerified) { this.sebVerified = sebVerified; }
+        public String getSebMode() { return sebMode; }
+        public void setSebMode(String sebMode) { this.sebMode = sebMode; }
+        public Integer getBatteryStartPercent() { return batteryStartPercent; }
+        public void setBatteryStartPercent(Integer batteryStartPercent) { this.batteryStartPercent = batteryStartPercent; }
+        public Integer getBatteryEndPercent() { return batteryEndPercent; }
+        public void setBatteryEndPercent(Integer batteryEndPercent) { this.batteryEndPercent = batteryEndPercent; }
+        public Integer getBatteryLastPercent() { return batteryLastPercent; }
+        public void setBatteryLastPercent(Integer batteryLastPercent) { this.batteryLastPercent = batteryLastPercent; }
+        public Boolean getBatteryCharging() { return batteryCharging; }
+        public void setBatteryCharging(Boolean batteryCharging) { this.batteryCharging = batteryCharging; }
+        public Integer getConnectionInterruptionsCount() { return connectionInterruptionsCount; }
+        public void setConnectionInterruptionsCount(Integer connectionInterruptionsCount) { this.connectionInterruptionsCount = connectionInterruptionsCount; }
+        public Integer getLastLatencyMs() { return lastLatencyMs; }
+        public void setLastLatencyMs(Integer lastLatencyMs) { this.lastLatencyMs = lastLatencyMs; }
+        public String getLastConnectionType() { return lastConnectionType; }
+        public void setLastConnectionType(String lastConnectionType) { this.lastConnectionType = lastConnectionType; }
         public List<ExamQuestionItem> getQuestions() { return questions; }
         public void setQuestions(List<ExamQuestionItem> questions) { this.questions = questions; }
     }
