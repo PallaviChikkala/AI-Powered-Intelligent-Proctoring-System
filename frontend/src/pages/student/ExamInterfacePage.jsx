@@ -2,6 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  Battery,
+  BatteryCharging,
+  BatteryLow,
+  BatteryWarning,
   Bookmark,
   Camera,
   CheckCircle2,
@@ -14,11 +18,21 @@ import {
   Monitor,
   RefreshCw,
   Send,
-  ShieldAlert
+  ShieldAlert,
+  ShieldCheck,
+  Wifi,
+  WifiOff
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { createProctoringSocket } from '../../api/websocket';
 import { useProctoringStreams } from '../../context/ProctoringStreamContext';
+import { useBatteryStatus } from '../../hooks/useBatteryStatus';
+import { useNetworkMonitor } from '../../hooks/useNetworkMonitor';
+import { startAudioLevelMonitor } from '../../utils/audioMonitor';
+import { getStudentAlertContent } from '../../utils/studentAlerts';
 import StatusBadge from '../../components/StatusBadge';
+import SubmissionSummaryCard, { formatAlertTimestamp } from '../../components/SubmissionSummaryCard';
+import MathText from '../../components/MathText';
 import QuestionImage from '../../components/QuestionImage';
 
 function formatSeconds(sec) {
@@ -43,7 +57,9 @@ export default function ExamInterfacePage() {
   const navigate = useNavigate();
   const {
     cameraStreamRef,
+    micStreamRef,
     screenStreamRef,
+    micNoiseBaselineRef,
     cameraActive,
     micActive,
     screenActive,
@@ -51,6 +67,7 @@ export default function ExamInterfacePage() {
     screenShareStatus,
     updateScreenShareSession,
     setCameraActive,
+    setMicActive,
     setScreenActive,
     setScreenStream,
     stopAllStreams
@@ -65,13 +82,26 @@ export default function ExamInterfacePage() {
   const [showConfirmSubmit, setShowConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [alertBanner, setAlertBanner] = useState('');
+  const [infoBanner, setInfoBanner] = useState('');
+  const infoBannerTimerRef = useRef(null);
+  const [activeRedAlert, setActiveRedAlert] = useState(null); // { code, group, title, message, severity, extraCount, occurredAt, updatedAt, items }
+  const alertHoldTimerRef = useRef(null);
+  const autoSubmitFetchRef = useRef(false);
+  const maxWarnings = session?.maxWarnings || 5;
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
   const [warningCount, setWarningCount] = useState(0);
   const [fullscreenLost, setFullscreenLost] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(
+    () => Boolean(typeof document !== 'undefined' && (document.fullscreenElement || document.webkitFullscreenElement))
+  );
+  const [duplicateSessionDetected, setDuplicateSessionDetected] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState('');
-  const MAX_WARNINGS = 5;
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const MAX_WARNINGS = maxWarnings;
   const [resumingShare, setResumingShare] = useState(false);
   const [error, setError] = useState('');
+  const [audioEnvStatus, setAudioEnvStatus] = useState('MICROPHONE INACTIVE'); // QUIET | DISTURBANCE DETECTED | MICROPHONE INACTIVE
+  const micMonitorStopRef = useRef(null);
   const [aiTelemetry, setAiTelemetry] = useState({
     aiServiceStatus: 'INITIALIZING',
     faceCount: null,
@@ -80,9 +110,18 @@ export default function ExamInterfacePage() {
     phoneConfidence: null,
     phoneDetectionStatus: 'NO_PHONE',
     additionalPersonDetected: false,
-    gazeDirection: 'CENTER',
-    headPoseDirection: 'CENTER',
-    headPose: null
+    gazeDirection: 'UNKNOWN',
+    gazeInfo: null,
+    headPoseDirection: 'UNKNOWN',
+    headPose: null,
+    moduleStatuses: {
+      faceDetection: 'INITIALIZING',
+      phoneDetection: 'INITIALIZING',
+      eyeGaze: 'INITIALIZING',
+      headPose: 'INITIALIZING'
+    },
+    lastLatencyMs: null,
+    inferenceDurationMs: null
   });
   const [isFinalizing, setIsFinalizing] = useState(false);
 
@@ -95,6 +134,328 @@ export default function ExamInterfacePage() {
   const monitoringActiveRef = useRef(true);
   const aiIntervalRef = useRef(null);
   const heartbeatIntervalRef = useRef(null);
+  const lastRestrictionViolationRef = useRef({});
+  const seenEventIdsRef = useRef(new Set());
+  const applyAuthoritativeWarningCount = (serverCount, eventId = null) => {
+    if (eventId && seenEventIdsRef.current.has(eventId)) return;
+    if (eventId) seenEventIdsRef.current.add(eventId);
+    if (typeof serverCount === 'number' && Number.isFinite(serverCount)) {
+      setWarningCount((prev) => Math.max(prev, serverCount));
+    }
+  };
+  const batteryRef = useRef(null);
+  const networkRef = useRef(null);
+  const tabIdRef = useRef(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+  const pendingQueueKey = `uniproctor_pending_answers_${attemptId}`;
+
+  const readPendingQueue = () => {
+    try {
+      const raw = localStorage.getItem(pendingQueueKey);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const writePendingQueue = (queueObj) => {
+    try {
+      const keys = Object.keys(queueObj);
+      if (keys.length === 0) {
+        localStorage.removeItem(pendingQueueKey);
+      } else {
+        localStorage.setItem(pendingQueueKey, JSON.stringify(queueObj));
+      }
+      setPendingSyncCount(keys.length);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const reportViolationRateLimited = (type, severity, description, cooldownMs = 6000) => {
+    if (!session || session.status !== 'IN_PROGRESS') return;
+    const now = Date.now();
+    const last = lastRestrictionViolationRef.current[type] || 0;
+    if (now - last < cooldownMs) return;
+    lastRestrictionViolationRef.current[type] = now;
+    const eventId = `ui:${session.attemptId}:${type}:${now}:${Math.random().toString(36).slice(2, 8)}`;
+    api
+      .post('/violations', {
+        attemptId: session.attemptId,
+        studentId: session.studentId,
+        examinationId: session.examinationId,
+        violationType: type,
+        severity,
+        source: 'BROWSER_TELEMETRY',
+        description,
+        eventId
+      })
+      .then((res) => {
+        const d = res.data?.data;
+        if (d && typeof d.totalWarningCount === 'number' && !d.duplicate) {
+          applyAuthoritativeWarningCount(d.totalWarningCount, d.eventId || eventId);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const battery = useBatteryStatus();
+  batteryRef.current = battery;
+
+  const syncPendingAnswers = async () => {
+    const queue = readPendingQueue();
+    const entries = Object.entries(queue);
+    if (entries.length === 0) return;
+    let synced = 0;
+    const remaining = { ...queue };
+    for (const [qId, payload] of entries) {
+      try {
+        const res = await api.put(`/exam-attempts/${attemptId}/answer`, payload);
+        delete remaining[qId];
+        synced++;
+        if (typeof res.data?.data?.remainingSeconds === 'number') {
+          setRemainingSeconds(res.data.data.remainingSeconds);
+        }
+      } catch {
+        break;
+      }
+    }
+    writePendingQueue(remaining);
+    if (synced > 0) {
+      setSaveState(Object.keys(remaining).length === 0 ? 'Saved' : 'Retrying');
+      setRecoveryNotice(`Connection restored — answer synchronization resumed (${synced} answer(s) synced).`);
+    }
+  };
+
+  const sendTelemetrySnapshot = (extra = {}) => {
+    if (!session || session.status !== 'IN_PROGRESS' || !monitoringActiveRef.current) return;
+    const liveTrack = screenStreamRef.current?.getVideoTracks?.()?.[0];
+    const trackAlive = Boolean(liveTrack && liveTrack.readyState === 'live');
+    const b = batteryRef.current;
+    const n = networkRef.current;
+    api
+      .patch(`/exam-attempts/${session.attemptId}/telemetry`, {
+        cameraActive,
+        microphoneActive: micActive,
+        screenShareActive: trackAlive,
+        batteryPercent: b?.supported ? b.level : null,
+        batteryCharging: b?.supported ? b.charging : null,
+        batteryApiAvailable: Boolean(b?.supported),
+        latencyMs: n?.latencyMs ?? null,
+        connectionType: n?.effectiveType || n?.connectionType || null,
+        ...extra
+      })
+      .catch(() => {});
+  };
+
+  const network = useNetworkMonitor({
+    active: Boolean(session && session.status === 'IN_PROGRESS'),
+    pingIntervalMs: 15000,
+    onStateTransition: ({ prev, next, at, latencyMs, effectiveType, connectionType }) => {
+      if (next === 'DISCONNECTED') {
+        setSaveState('Offline (Queued)');
+        setAlertBanner('Internet/server connection lost. Your answers are safely saved locally and will sync automatically when reconnected.');
+        reportViolationRateLimited(
+          'CONNECTION_INTERRUPTED',
+          'MEDIUM',
+          `Connectivity to examination server lost at ${at}.`,
+          10000
+        );
+      } else if (next === 'CONNECTED' && prev === 'DISCONNECTED') {
+        sendTelemetrySnapshot({
+          networkEvent: 'RECONNECTED',
+          eventTimestamp: at,
+          latencyMs,
+          connectionType: effectiveType || connectionType || null
+        });
+        syncPendingAnswers();
+        setAlertBanner('');
+        setRecoveryNotice((curr) => curr || 'Connected to examination server. Answer synchronization resumed.');
+      } else if (next === 'UNSTABLE') {
+        sendTelemetrySnapshot({
+          networkEvent: 'HIGH_LATENCY',
+          eventTimestamp: at,
+          latencyMs,
+          connectionType: effectiveType || connectionType || null
+        });
+      }
+    }
+  });
+  networkRef.current = network;
+
+  useEffect(() => {
+    if (!session || session.status !== 'IN_PROGRESS' || !battery.supported) return;
+    sendTelemetrySnapshot();
+  }, [battery.charging, battery.severity, session?.attemptId]);
+
+  // Duplicate session tab detection via BroadcastChannel + localStorage heartbeat
+  useEffect(() => {
+    if (!session || session.status !== 'IN_PROGRESS') return;
+    const channelName = `uniproctor_exam_session_${attemptId}`;
+    const lockKey = `uniproctor_exam_lock_${attemptId}`;
+    let bc = null;
+
+    const claimLock = () => {
+      try {
+        localStorage.setItem(lockKey, JSON.stringify({ tabId: tabIdRef.current, at: Date.now() }));
+      } catch {
+        // ignore
+      }
+    };
+
+    try {
+      const existingRaw = localStorage.getItem(lockKey);
+      if (existingRaw) {
+        const parsed = JSON.parse(existingRaw);
+        if (parsed.tabId !== tabIdRef.current && Date.now() - Number(parsed.at || 0) < 12000) {
+          setDuplicateSessionDetected(true);
+          setAlertBanner('Duplicate examination session detected in another browser tab!');
+          reportViolationRateLimited(
+            'DUPLICATE_SESSION_ATTEMPT',
+            'HIGH',
+            'Student opened the active examination in more than one browser tab.',
+            15000
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+    claimLock();
+    const lockTimer = setInterval(claimLock, 4000);
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(channelName);
+      bc.postMessage({ type: 'PING_SESSION', tabId: tabIdRef.current });
+      bc.onmessage = (ev) => {
+        if (ev?.data?.tabId && ev.data.tabId !== tabIdRef.current) {
+          setDuplicateSessionDetected(true);
+          setAlertBanner('Duplicate examination session detected! Close the extra tab immediately.');
+          reportViolationRateLimited(
+            'DUPLICATE_SESSION_ATTEMPT',
+            'HIGH',
+            'BroadcastChannel detected concurrent open tab for the same attempt.',
+            15000
+          );
+          if (ev.data.type === 'PING_SESSION') {
+            bc.postMessage({ type: 'SESSION_EXISTS', tabId: tabIdRef.current });
+          }
+        }
+      };
+    }
+
+    return () => {
+      clearInterval(lockTimer);
+      bc?.close();
+      try {
+        const cur = JSON.parse(localStorage.getItem(lockKey) || '{}');
+        if (cur.tabId === tabIdRef.current) localStorage.removeItem(lockKey);
+      } catch {
+        // ignore
+      }
+    };
+  }, [session?.attemptId, session?.status, attemptId]);
+
+  const showInfoBanner = (message, durationMs = 4500) => {
+    if (infoBannerTimerRef.current) {
+      clearTimeout(infoBannerTimerRef.current);
+      infoBannerTimerRef.current = null;
+    }
+    setInfoBanner(message);
+    infoBannerTimerRef.current = setTimeout(() => {
+      infoBannerTimerRef.current = null;
+      setInfoBanner('');
+    }, durationMs);
+  };
+
+  // Browser navigation, right-click, copy/paste/cut, external links, and back-button restrictions
+  useEffect(() => {
+    if (!session || session.status !== 'IN_PROGRESS') return;
+
+    const CLIPBOARD_MSG = 'Copying and pasting are disabled during this examination.';
+
+    const onContextMenu = (e) => {
+      e.preventDefault();
+      // Informational restriction only — NEVER creates a violation or increments warnings
+      showInfoBanner(CLIPBOARD_MSG);
+    };
+
+    const onClipboard = (e) => {
+      e.preventDefault();
+      // Informational restriction only — NEVER creates a violation or increments warnings
+      showInfoBanner(CLIPBOARD_MSG);
+    };
+
+    const onKeyDown = (e) => {
+      const ctrl = e.ctrlKey || e.metaKey;
+      const key = String(e.key || '').toLowerCase();
+      if (ctrl && ['c', 'v', 'x'].includes(key)) {
+        e.preventDefault();
+        // Informational restriction only — NEVER creates a violation or increments warnings
+        showInfoBanner(CLIPBOARD_MSG);
+        return;
+      }
+      if (ctrl && ['r', 'l', 't', 'n', 'w', 'p', 's'].includes(key)) {
+        e.preventDefault();
+        showInfoBanner('Browser navigation shortcuts are disabled during this examination.');
+      } else if (e.key === 'F5' || e.key === 'F12') {
+        e.preventDefault();
+        showInfoBanner('Reload shortcuts are disabled during this examination.');
+      }
+    };
+
+    const onLinkClick = (e) => {
+      const anchor = e.target?.closest?.('a[href]');
+      if (!anchor) return;
+      const href = anchor.getAttribute('href') || '';
+      if (href.startsWith('http://') || href.startsWith('https://') || anchor.getAttribute('target') === '_blank') {
+        e.preventDefault();
+        showInfoBanner('Opening external links is disabled during this examination.');
+      }
+    };
+
+    window.history.pushState({ examLock: true }, '', window.location.href);
+    const onPopState = () => {
+      if (monitoringActiveRef.current && session.status === 'IN_PROGRESS') {
+        window.history.pushState({ examLock: true }, '', window.location.href);
+        showInfoBanner('Please remain on the examination page until you submit.');
+      }
+    };
+
+    const onBeforeUnloadWarn = (e) => {
+      if (monitoringActiveRef.current && session.status === 'IN_PROGRESS' && !autoSubmittedRef.current) {
+        e.preventDefault();
+        e.returnValue = 'Your examination is still in progress.';
+        return e.returnValue;
+      }
+      return undefined;
+    };
+
+    document.addEventListener('contextmenu', onContextMenu);
+    document.addEventListener('copy', onClipboard, true);
+    document.addEventListener('cut', onClipboard, true);
+    document.addEventListener('paste', onClipboard, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('click', onLinkClick, true);
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('beforeunload', onBeforeUnloadWarn);
+
+    return () => {
+      document.removeEventListener('contextmenu', onContextMenu);
+      document.removeEventListener('copy', onClipboard, true);
+      document.removeEventListener('cut', onClipboard, true);
+      document.removeEventListener('paste', onClipboard, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('click', onLinkClick, true);
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('beforeunload', onBeforeUnloadWarn);
+      if (infoBannerTimerRef.current) {
+        clearTimeout(infoBannerTimerRef.current);
+        infoBannerTimerRef.current = null;
+      }
+    };
+  }, [session?.attemptId, session?.status]);
 
   const shutdownProctoring = () => {
     monitoringActiveRef.current = false;
@@ -109,6 +470,10 @@ export default function ExamInterfacePage() {
     if (textDebounceRef.current) {
       clearTimeout(textDebounceRef.current);
       textDebounceRef.current = null;
+    }
+    if (micMonitorStopRef.current) {
+      micMonitorStopRef.current();
+      micMonitorStopRef.current = null;
     }
     if (previewVideoRef.current) {
       previewVideoRef.current.srcObject = null;
@@ -136,6 +501,18 @@ export default function ExamInterfacePage() {
           shutdownProctoring();
           return;
         }
+        const queued = readPendingQueue();
+        const queuedIds = Object.keys(queued);
+        if (queuedIds.length > 0) {
+          setPendingSyncCount(queuedIds.length);
+          setQuestions((prev) =>
+            prev.map((q) => {
+              const pending = queued[String(q.questionId)];
+              return pending ? { ...q, ...pending } : q;
+            })
+          );
+          setTimeout(() => syncPendingAnswers(), 800);
+        }
         monitoringActiveRef.current = true;
         // Automatically request fullscreen when exam is IN_PROGRESS
         if (s.status === 'IN_PROGRESS' && !document.fullscreenElement) {
@@ -147,32 +524,299 @@ export default function ExamInterfacePage() {
       .catch((err) => setError(err.message));
   }, [attemptId]);
 
+  const showRedAlertNow = (primary, extraCount = 0, items = null, options = {}) => {
+    if (alertHoldTimerRef.current) {
+      clearTimeout(alertHoldTimerRef.current);
+      alertHoldTimerRef.current = null;
+    }
+    const nowMs = Date.now();
+    const mapped = getStudentAlertContent(primary.code || primary.violationType);
+    const isConfirmedViolation =
+      Boolean(options.confirmed) || mapped.code !== 'POSSIBLE_PHONE_DETECTED';
+    const holdUntilMs = isConfirmedViolation ? nowMs + (options.holdMs || 6000) : 0;
+    const ts = primary.occurredAt || primary.timestamp || new Date().toISOString();
+
+    setActiveRedAlert((prev) => {
+      const preservedHold = Math.max(holdUntilMs, prev?.confirmedHoldUntilMs || 0);
+      const rawItems = Array.isArray(items) && items.length > 0
+        ? items.map((it) => {
+            const c = getStudentAlertContent(it.code || it.violationType);
+            return {
+              code: c.code,
+              group: c.group,
+              title: c.title,
+              message: c.message,
+              occurredAt: it.occurredAt || ts,
+              _atMs: it._atMs || nowMs
+            };
+          })
+        : [
+            {
+              code: mapped.code,
+              group: mapped.group,
+              title: mapped.title,
+              message: mapped.message,
+              occurredAt: ts,
+              _atMs: nowMs
+            },
+            ...((prev?.items || []).filter(
+              (it) => it.group !== mapped.group && nowMs - (it._atMs || 0) < 6000
+            ))
+          ];
+
+      // Deduplicate by logical group so multiple technical codes for the same issue never repeat
+      const seenGroups = new Set();
+      const dedupedItems = [];
+      for (const it of rawItems) {
+        if (seenGroups.has(it.group)) continue;
+        seenGroups.add(it.group);
+        dedupedItems.push(it);
+        if (dedupedItems.length >= 4) break;
+      }
+
+      return {
+        code: mapped.code,
+        group: mapped.group,
+        title: mapped.title,
+        message: mapped.message,
+        severity: primary.severity || 'HIGH',
+        occurredAt: ts,
+        extraCount: Math.max(0, dedupedItems.length - 1),
+        items: dedupedItems,
+        confirmedHoldUntilMs: preservedHold,
+        updatedAt: nowMs
+      };
+    });
+  };
+
+  const applyFinalizedSession = (payload) => {
+    autoSubmittedRef.current = true;
+    shutdownProctoring();
+    setSession((prev) => {
+      if (!prev) return prev;
+      const nextStatus = payload?.status || payload?.attemptStatus || 'AUTO_SUBMITTED';
+      return {
+        ...prev,
+        status: nextStatus,
+        submissionReason: payload?.submissionReason || prev.submissionReason,
+        submissionSummaryMessage: payload?.submissionSummaryMessage ?? prev.submissionSummaryMessage,
+        submittedAt: payload?.submittedAt || prev.submittedAt || new Date().toISOString(),
+        violationCount: typeof payload?.violationCount === 'number'
+          ? payload.violationCount
+          : typeof payload?.totalWarningCount === 'number'
+          ? payload.totalWarningCount
+          : prev.violationCount,
+        maxWarnings: payload?.maxWarnings || prev.maxWarnings || 5,
+        violationBreakdown: Array.isArray(payload?.violationBreakdown)
+          ? payload.violationBreakdown
+          : prev.violationBreakdown,
+        violationTimeline: Array.isArray(payload?.violationTimeline)
+          ? payload.violationTimeline
+          : prev.violationTimeline
+      };
+    });
+    if (!autoSubmitFetchRef.current && (!payload?.violationBreakdown || payload.violationBreakdown.length === 0)) {
+      autoSubmitFetchRef.current = true;
+      api.get(`/exam-attempts/${attemptId}`).then((res) => {
+        const s = res.data?.data;
+        if (s && s.status !== 'IN_PROGRESS') {
+          setSession(s);
+          setWarningCount(s.violationCount ?? 0);
+        }
+      }).catch(() => {});
+    }
+  };
+
+  // Real-time WebSocket/STOMP push subscription for instant per-attempt violation alerts & auto-submission
+  useEffect(() => {
+    if (!session?.attemptId || session.status !== 'IN_PROGRESS') return;
+    const disconnect = createProctoringSocket({
+      attemptId: session.attemptId,
+      onAttemptAlert: (msg) => {
+        if (!msg || !monitoringActiveRef.current) return;
+        if (msg.type === 'AUTO_SUBMITTED' || msg.type === 'SUBMITTED') {
+          if (typeof msg.totalWarningCount === 'number') {
+            applyAuthoritativeWarningCount(msg.totalWarningCount);
+          }
+          applyFinalizedSession(msg);
+          return;
+        }
+        const evId = msg.eventId || (msg.violationId ? `vid:${msg.violationId}` : null);
+        if (typeof msg.totalWarningCount === 'number') {
+          applyAuthoritativeWarningCount(msg.totalWarningCount, evId);
+        }
+        const friendly = getStudentAlertContent(msg.violationType || msg.code);
+        showRedAlertNow(
+          {
+            code: friendly.code,
+            severity: msg.severity || 'HIGH',
+            occurredAt: msg.occurredAt || new Date().toISOString()
+          },
+          0,
+          null,
+          { confirmed: true, holdMs: 6500 }
+        );
+        if (msg.autoSubmitted) {
+          applyFinalizedSession(msg);
+        }
+      }
+    });
+    return () => disconnect();
+  }, [session?.attemptId, session?.status, attemptId]);
+
   useEffect(() => {
     if (previewVideoRef.current && cameraStreamRef.current) {
       previewVideoRef.current.srcObject = cameraStreamRef.current;
     }
   }, [session, cameraActive]);
 
-  // Continuous live AI proctoring frame analysis while exam is IN_PROGRESS
+  // Real-time microphone ambient noise monitoring during active exam (no raw audio recorded or stored)
+  useEffect(() => {
+    if (!session || session.status !== 'IN_PROGRESS' || !monitoringActiveRef.current) return;
+    const stream = micStreamRef?.current;
+    if (!stream || !stream.getAudioTracks().some((t) => t.readyState === 'live')) {
+      setAudioEnvStatus('MICROPHONE INACTIVE');
+      return;
+    }
+
+    setAudioEnvStatus('QUIET');
+    const stopMonitor = startAudioLevelMonitor({
+      stream,
+      baselineRms: micNoiseBaselineRef?.current || 0,
+      onSample: (sample) => {
+        if (!monitoringActiveRef.current) return;
+        setAudioEnvStatus(sample.sustainedLoud || sample.noiseLevel === 'LOUD' ? 'DISTURBANCE DETECTED' : 'QUIET');
+      },
+      onSustainedLoud: ({ rms, thresholdRms, heldMs, occurredAt }) => {
+        if (!monitoringActiveRef.current || autoSubmittedRef.current) return;
+        setAudioEnvStatus('DISTURBANCE DETECTED');
+        // Technical details are persisted ONLY to backend/officer reports; student sees plain message
+        const techDesc = `Sustained excessive background noise detected for ${(heldMs / 1000).toFixed(1)}s (relative RMS ${rms.toFixed(3)}, threshold ${thresholdRms.toFixed(3)}).`;
+        showRedAlertNow(
+          {
+            code: 'EXCESSIVE_NOISE_DETECTED',
+            severity: 'MEDIUM',
+            occurredAt
+          },
+          0,
+          null,
+          { confirmed: true, holdMs: 6500 }
+        );
+        const eventId = `audio:${session.attemptId}:EXCESSIVE_NOISE:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+        api.post('/violations', {
+          attemptId: session.attemptId,
+          studentId: session.studentId,
+          examinationId: session.examinationId,
+          violationType: 'EXCESSIVE_NOISE_DETECTED',
+          severity: 'MEDIUM',
+          source: 'BROWSER_TELEMETRY',
+          description: techDesc,
+          eventId
+        }).then((res) => {
+          const d = res.data?.data;
+          if (d && typeof d.totalWarningCount === 'number' && !d.duplicate) {
+            applyAuthoritativeWarningCount(d.totalWarningCount, d.eventId || eventId);
+          }
+        }).catch(() => {});
+      },
+      onNoiseCleared: () => {
+        setAudioEnvStatus('QUIET');
+        setActiveRedAlert((prev) =>
+          prev && prev.code === 'EXCESSIVE_NOISE_DETECTED' ? null : prev
+        );
+      },
+      onTrackEnded: () => {
+        setMicActive(false);
+        setAudioEnvStatus('MICROPHONE INACTIVE');
+        showRedAlertNow(
+          {
+            code: 'MICROPHONE_DISCONNECTED',
+            severity: 'HIGH',
+            occurredAt: new Date().toISOString()
+          },
+          0,
+          null,
+          { confirmed: true, holdMs: 6500 }
+        );
+        reportViolationRateLimited(
+          'MICROPHONE_DISCONNECTED',
+          'HIGH',
+          'Microphone stream disconnected during examination.',
+          8000
+        );
+      }
+    });
+    micMonitorStopRef.current = stopMonitor;
+
+    return () => {
+      stopMonitor();
+      if (micMonitorStopRef.current === stopMonitor) {
+        micMonitorStopRef.current = null;
+      }
+    };
+  }, [session?.attemptId, session?.status, micActive]);
+
+  // Continuous real-time non-overlapping AI proctoring loop (never queues stale frames)
   useEffect(() => {
     if (!session || session.status !== 'IN_PROGRESS' || !cameraActive || !monitoringActiveRef.current) return;
 
+    let cancelled = false;
+    let nextTimer = null;
+    const captureCanvas = document.createElement('canvas');
+
+    const scheduleNext = (delayMs = 300) => {
+      if (cancelled || !monitoringActiveRef.current) return;
+      nextTimer = setTimeout(captureAndAnalyze, delayMs);
+    };
+
+    const showRedAlert = (primary, extraCount = 0, items = null, options = {}) => {
+      showRedAlertNow(primary, extraCount, items, options);
+    };
+
+    const clearRedAlertAfterHold = () => {
+      if (alertHoldTimerRef.current) return;
+      alertHoldTimerRef.current = setTimeout(() => {
+        alertHoldTimerRef.current = null;
+        setActiveRedAlert((prev) => {
+          if (!prev) return null;
+          // Never erase a confirmed violation warning before its minimum readable hold period finishes
+          if (prev.confirmedHoldUntilMs && Date.now() < prev.confirmedHoldUntilMs) {
+            return prev;
+          }
+          return null;
+        });
+      }, 4500);
+    };
+
     const captureAndAnalyze = async () => {
-      if (!monitoringActiveRef.current || aiInFlightRef.current) return;
+      if (cancelled || !monitoringActiveRef.current) return;
+      if (aiInFlightRef.current) {
+        scheduleNext(150);
+        return;
+      }
       const video = previewVideoRef.current;
-      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+        scheduleNext(300);
+        return;
+      }
 
       aiInFlightRef.current = true;
+      const tCaptured = performance.now();
       try {
-        const targetW = Math.min(480, video.videoWidth);
+        // 640px wide / 0.80 JPEG preserves phone edges, hands, and iris clarity for EfficientDet-Lite0 + FaceLandmarker
+        const targetW = Math.min(640, video.videoWidth);
         const targetH = Math.round((targetW / video.videoWidth) * video.videoHeight);
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        canvas.getContext('2d').drawImage(video, 0, 0, targetW, targetH);
+        if (captureCanvas.width !== targetW || captureCanvas.height !== targetH) {
+          captureCanvas.width = targetW;
+          captureCanvas.height = targetH;
+        }
+        captureCanvas.getContext('2d').drawImage(video, 0, 0, targetW, targetH);
 
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
-        if (!blob || !monitoringActiveRef.current) return;
+        const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, 'image/jpeg', 0.80));
+        if (!blob || cancelled || !monitoringActiveRef.current) {
+          scheduleNext(350);
+          return;
+        }
 
         const formData = new FormData();
         formData.append('attemptId', String(session.attemptId));
@@ -180,21 +824,39 @@ export default function ExamInterfacePage() {
 
         const res = await api.post('/proctoring/ai/analyze-frame', formData);
         const data = res.data?.data;
-        if (!data || !monitoringActiveRef.current) return;
+        const roundTripMs = Math.round(performance.now() - tCaptured);
+        if (!data || cancelled || !monitoringActiveRef.current) return;
 
         if (data.monitoringStopped || (data.attemptStatus && data.attemptStatus !== 'IN_PROGRESS')) {
-          shutdownProctoring();
-          setSession((prev) => prev ? { ...prev, status: data.attemptStatus || 'AUTO_SUBMITTED' } : prev);
+          applyFinalizedSession(data);
           return;
         }
 
         if (data.aiServiceStatus === 'UNAVAILABLE' || data.ok === false) {
-          setAiTelemetry((prev) => ({ ...prev, aiServiceStatus: 'UNAVAILABLE', phoneDetectionStatus: 'UNAVAILABLE' }));
+          setAiTelemetry((prev) => ({
+            ...prev,
+            aiServiceStatus: 'UNAVAILABLE',
+            phoneDetectionStatus: 'UNAVAILABLE',
+            moduleStatuses: {
+              faceDetection: 'UNAVAILABLE',
+              phoneDetection: 'UNAVAILABLE',
+              eyeGaze: 'UNAVAILABLE',
+              headPose: 'UNAVAILABLE'
+            },
+            lastLatencyMs: roundTripMs
+          }));
           return;
         }
 
         const detStatus = data.detectionStatus || 'NO_PHONE';
         const phoneConf = typeof data.phoneConfidence === 'number' && data.phoneConfidence > 0 ? data.phoneConfidence : null;
+        const moduleStatuses = data.moduleStatuses || {
+          faceDetection: data.faceStatus === 'MULTIPLE_FACES' || data.faceStatus === 'NO_FACE' ? 'ALERT' : 'ACTIVE',
+          phoneDetection: detStatus === 'UNAVAILABLE' ? 'UNAVAILABLE' : detStatus === 'CONFIRMED' ? 'ALERT' : detStatus === 'SUSPECTED' ? 'SUSPECTED' : 'ACTIVE',
+          eyeGaze: data.gazeDirection && data.gazeDirection !== 'UNKNOWN' ? 'ACTIVE' : 'UNAVAILABLE',
+          headPose: data.headPose?.detectionStatus === 'DETECTED' ? 'ACTIVE' : 'UNAVAILABLE'
+        };
+
         setAiTelemetry({
           aiServiceStatus: data.aiServiceStatus || 'ACTIVE',
           faceCount: typeof data.faceCount === 'number' ? data.faceCount : null,
@@ -203,44 +865,113 @@ export default function ExamInterfacePage() {
           phoneConfidence: phoneConf,
           phoneDetectionStatus: detStatus,
           additionalPersonDetected: Boolean(data.additionalPersonDetected),
-          gazeDirection: data.gazeDirection || 'CENTER',
-          headPoseDirection: data.headPoseDirection || 'CENTER',
-          headPose: data.headPose || null
+          gazeDirection: data.gazeDirection || 'UNKNOWN',
+          gazeInfo: data.gazeInfo || null,
+          headPoseDirection: data.headPoseDirection || 'UNKNOWN',
+          headPose: data.headPose || null,
+          roughWorkAllowed: Boolean(data.roughWorkAllowed),
+          moduleStatuses,
+          lastLatencyMs: roundTripMs,
+          inferenceDurationMs: typeof data.inferenceDurationMs === 'number' ? Math.round(data.inferenceDurationMs) : null
         });
 
+        // Display prominent RED ALERT IMMEDIATELY using student-friendly copy only (zero technical metrics)
+        const frameAlertTs = data.aiProcessedAtMs ? new Date(data.aiProcessedAtMs).toISOString() : new Date().toISOString();
+        const immediate = Array.isArray(data.immediateAlerts) ? data.immediateAlerts : [];
+        const hasPersisted = Array.isArray(data.persistedEvents) && data.persistedEvents.length > 0;
+        if (hasPersisted) {
+          const mappedItems = data.persistedEvents.map((ev) => ({
+            code: ev.violationType,
+            occurredAt: ev.occurredAt || frameAlertTs,
+            _atMs: Date.now()
+          }));
+          const ev = data.persistedEvents[0];
+          showRedAlert(
+            {
+              code: ev.violationType,
+              severity: ev.severity || 'HIGH',
+              occurredAt: ev.occurredAt || frameAlertTs
+            },
+            Math.max(0, data.persistedEvents.length - 1),
+            mappedItems,
+            { confirmed: true, holdMs: 6500 }
+          );
+        } else if (immediate.length > 0) {
+          const mappedItems = immediate.map((a) => ({
+            code: a.code,
+            occurredAt: a.occurredAt || frameAlertTs,
+            _atMs: Date.now()
+          }));
+          const primaryCode = immediate[0].code;
+          const isCaution = primaryCode === 'POSSIBLE_PHONE_DETECTED';
+          showRedAlert(
+            {
+              code: primaryCode,
+              occurredAt: immediate[0].occurredAt || frameAlertTs
+            },
+            Math.max(0, immediate.length - 1),
+            mappedItems,
+            { confirmed: !isCaution, holdMs: isCaution ? 4500 : 6500 }
+          );
+        } else {
+          // Only clear UNCERTAIN amber caution immediately on NO_PHONE;
+          // NEVER wipe a confirmed PHONE_DETECTED violation banner before its readable hold expires!
+          if (data.detectionStatus === 'NO_PHONE') {
+            setActiveRedAlert((prev) => {
+              if (!prev) return null;
+              if (prev.code === 'POSSIBLE_PHONE_DETECTED') return null;
+              if (
+                prev.code === 'PHONE_DETECTED' &&
+                (!prev.confirmedHoldUntilMs || Date.now() >= prev.confirmedHoldUntilMs)
+              ) {
+                return null;
+              }
+              return prev;
+            });
+          }
+          clearRedAlertAfterHold();
+        }
+
         if (typeof data.warningCount === 'number') {
-          setWarningCount(data.warningCount);
+          applyAuthoritativeWarningCount(data.warningCount);
           if (data.warningCount >= MAX_WARNINGS && !autoSubmittedRef.current) {
-            autoSubmittedRef.current = true;
-            shutdownProctoring();
-            setSession((prev) => prev ? { ...prev, status: 'AUTO_SUBMITTED', submissionReason: 'MAXIMUM_WARNINGS_REACHED' } : prev);
+            applyFinalizedSession({
+              ...data,
+              status: 'AUTO_SUBMITTED',
+              submissionReason: data.submissionReason || 'MAXIMUM_WARNINGS_REACHED'
+            });
             return;
           }
         }
-
-        if (Array.isArray(data.persistedEvents) && data.persistedEvents.length > 0) {
-          const latest = data.persistedEvents[0];
-          const confNote = latest.confidenceScore > 0 ? ` (${Number(latest.confidenceScore).toFixed(1)}%)` : '';
-          setAlertBanner(
-            `AI Warning (${String(latest.violationType || '').replace(/_/g, ' ')})${confNote}: ${latest.description || 'Recorded for officer review.'}`
-          );
-        }
       } catch {
-        if (monitoringActiveRef.current) {
-          setAiTelemetry((prev) => ({ ...prev, aiServiceStatus: 'UNAVAILABLE' }));
+        if (!cancelled && monitoringActiveRef.current) {
+          setAiTelemetry((prev) => ({
+            ...prev,
+            aiServiceStatus: 'UNAVAILABLE',
+            moduleStatuses: {
+              faceDetection: 'UNAVAILABLE',
+              phoneDetection: 'UNAVAILABLE',
+              eyeGaze: 'UNAVAILABLE',
+              headPose: 'UNAVAILABLE'
+            }
+          }));
         }
       } finally {
         aiInFlightRef.current = false;
+        // Schedule next frame promptly without queue buildup while preserving model accuracy
+        const elapsed = performance.now() - tCaptured;
+        const wait = Math.max(80, 300 - elapsed);
+        scheduleNext(wait);
       }
     };
 
-    const initialTimer = setTimeout(captureAndAnalyze, 1200);
-    aiIntervalRef.current = setInterval(captureAndAnalyze, 2500);
+    nextTimer = setTimeout(captureAndAnalyze, 150);
     return () => {
-      clearTimeout(initialTimer);
-      if (aiIntervalRef.current) {
-        clearInterval(aiIntervalRef.current);
-        aiIntervalRef.current = null;
+      cancelled = true;
+      if (nextTimer) clearTimeout(nextTimer);
+      if (alertHoldTimerRef.current) {
+        clearTimeout(alertHoldTimerRef.current);
+        alertHoldTimerRef.current = null;
       }
     };
   }, [session, cameraActive]);
@@ -283,13 +1014,9 @@ export default function ExamInterfacePage() {
         } else {
           setTabSwitchCount((c) => c + 1);
         }
-        setAlertBanner(
-          `Tab switch incident #${data?.incidentNumber || ''} recorded (${durationSeconds}s away).`
-        );
+        setAlertBanner('Please remain on the examination tab.');
         if (data?.autoSubmitted && !autoSubmittedRef.current) {
-          autoSubmittedRef.current = true;
-          stopAllStreams();
-          navigate('/student/results');
+          applyFinalizedSession({ status: 'AUTO_SUBMITTED' });
         }
       } catch {
         // Ignore if session already closed
@@ -300,7 +1027,7 @@ export default function ExamInterfacePage() {
       if (document.hidden) {
         if (hiddenSinceRef.current === null) {
           hiddenSinceRef.current = Date.now();
-          setAlertBanner('Exam window lost visibility. Returning now will record duration away.');
+          setAlertBanner('Please remain on the examination tab.');
         }
       } else if (hiddenSinceRef.current !== null) {
         const durationSeconds = Math.max(1, Math.round((Date.now() - hiddenSinceRef.current) / 1000));
@@ -312,7 +1039,7 @@ export default function ExamInterfacePage() {
     const onWindowBlur = () => {
       // Do not count ordinary window.blur alone as a confirmed tab switch; notify softly unless document becomes hidden
       if (!document.hidden && hiddenSinceRef.current === null) {
-        setAlertBanner('Please keep focus inside the active examination window.');
+        setAlertBanner('Please remain on the examination tab.');
       }
     };
 
@@ -344,19 +1071,17 @@ export default function ExamInterfacePage() {
     };
 
     const onFullscreenChange = () => {
-      if (!document.fullscreenElement) {
+      const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      setIsFullscreen(active);
+      if (!active) {
         setFullscreenLost(true);
-        setWarningCount((c) => c + 1);
-        setAlertBanner('Fullscreen exited! You must restore fullscreen mode to continue the examination.');
-        api.post('/violations', {
-          attemptId: session.attemptId,
-          studentId: session.studentId,
-          examinationId: session.examinationId,
-          violationType: 'FULL_SCREEN_EXIT',
-          severity: 'MEDIUM',
-          source: 'BROWSER_TELEMETRY',
-          description: 'Candidate exited full-screen examination mode.'
-        }).catch(() => {});
+        setAlertBanner('Please remain in full-screen mode during the examination.');
+        reportViolationRateLimited(
+          'FULL_SCREEN_EXIT',
+          'MEDIUM',
+          'Candidate exited full-screen examination mode.',
+          5000
+        );
       } else {
         setFullscreenLost(false);
       }
@@ -367,7 +1092,13 @@ export default function ExamInterfacePage() {
       setScreenActive(false);
       updateScreenShareSession(activeToken, 'INTERRUPTED');
       setRecoveryNotice('');
-      setAlertBanner(reason);
+      setAlertBanner('Screen sharing has stopped. Please enable it again.');
+      showRedAlertNow(
+        { code: 'SCREEN_SHARE_INTERRUPTED', severity: 'HIGH', occurredAt: new Date().toISOString() },
+        0,
+        null,
+        { confirmed: true, holdMs: 6500 }
+      );
       if (activeToken) {
         api.post(`/proctoring/screen-share/${activeToken}/interrupt`, { reason, eventSource }).catch(() => {});
       }
@@ -390,15 +1121,18 @@ export default function ExamInterfacePage() {
     if (camTrack) {
       camTrack.onended = () => {
         setCameraActive(false);
-        api.post('/violations', {
-          attemptId: session.attemptId,
-          studentId: session.studentId,
-          examinationId: session.examinationId,
-          violationType: 'CAMERA_DISCONNECTED',
-          severity: 'HIGH',
-          source: 'BROWSER_TELEMETRY',
-          description: 'Camera stream disconnected during examination.'
-        }).catch(() => {});
+        showRedAlertNow(
+          { code: 'CAMERA_DISCONNECTED', severity: 'HIGH', occurredAt: new Date().toISOString() },
+          0,
+          null,
+          { confirmed: true, holdMs: 6500 }
+        );
+        reportViolationRateLimited(
+          'CAMERA_DISCONNECTED',
+          'HIGH',
+          'Camera stream disconnected during examination.',
+          8000
+        );
       };
     }
 
@@ -407,20 +1141,11 @@ export default function ExamInterfacePage() {
     window.addEventListener('focus', onWindowFocus);
     window.addEventListener('beforeunload', onBeforeUnload);
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
-    heartbeatIntervalRef.current = setInterval(async () => {
-      if (!monitoringActiveRef.current) return;
+    const sendScreenHeartbeatNow = () => {
       const liveTrack = screenStreamRef.current?.getVideoTracks?.()?.[0];
       const trackAlive = Boolean(liveTrack && liveTrack.readyState === 'live');
-      if (!trackAlive && session.requireScreenShare && screenShareStatus === 'ACTIVE') {
-        notifyScreenInterrupted('Screen sharing video track is no longer live.', 'HEARTBEAT_TRACK_CHECK');
-      }
-      api.patch(`/exam-attempts/${session.attemptId}/telemetry`, {
-        cameraActive,
-        microphoneActive: micActive,
-        screenShareActive: trackAlive
-      }).catch(() => {});
-
       if (activeToken && trackAlive) {
         api.post(`/proctoring/screen-share/${activeToken}/heartbeat`, { trackAlive: true })
           .then((r) => {
@@ -430,6 +1155,21 @@ export default function ExamInterfacePage() {
           })
           .catch(() => {});
       }
+    };
+    sendScreenHeartbeatNow();
+    heartbeatIntervalRef.current = setInterval(async () => {
+      if (!monitoringActiveRef.current) return;
+      const liveTrack = screenStreamRef.current?.getVideoTracks?.()?.[0];
+      const trackAlive = Boolean(liveTrack && liveTrack.readyState === 'live');
+      if (!trackAlive && session.requireScreenShare && screenShareStatus === 'ACTIVE') {
+        notifyScreenInterrupted('Screen sharing video track is no longer live.', 'HEARTBEAT_TRACK_CHECK');
+      }
+      sendTelemetrySnapshot({
+        cameraActive,
+        microphoneActive: micActive,
+        screenShareActive: trackAlive
+      });
+      sendScreenHeartbeatNow();
     }, 10000);
 
     return () => {
@@ -438,6 +1178,7 @@ export default function ExamInterfacePage() {
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
       if (heartbeatIntervalRef.current) {
         clearInterval(heartbeatIntervalRef.current);
         heartbeatIntervalRef.current = null;
@@ -482,22 +1223,33 @@ export default function ExamInterfacePage() {
 
   const persistAnswerWithRetry = async (payload, retryCount = 0) => {
     const seq = ++pendingSaveSeqRef.current;
+    const qKey = String(payload.questionId);
+    const queueBefore = readPendingQueue();
+    writePendingQueue({ ...queueBefore, [qKey]: payload });
     setSaveState(retryCount > 0 ? 'Retrying' : 'Saving');
     try {
       const res = await api.put(`/exam-attempts/${attemptId}/answer`, payload);
+      const qAfter = readPendingQueue();
+      delete qAfter[qKey];
+      writePendingQueue(qAfter);
       if (seq === pendingSaveSeqRef.current) {
-        setSaveState('Saved');
+        setSaveState(Object.keys(qAfter).length === 0 ? 'Saved' : 'Retrying');
       }
       if (typeof res.data?.data?.remainingSeconds === 'number') {
         setRemainingSeconds(res.data.data.remainingSeconds);
       }
     } catch (err) {
-      if (retryCount < 2 && !err.message.toLowerCase().includes('expired')) {
+      if (err.message && err.message.toLowerCase().includes('expired')) {
+        setSaveState('Save failed');
+        setError(err.message);
+        return;
+      }
+      if (retryCount < 2) {
         setSaveState('Retrying');
         setTimeout(() => persistAnswerWithRetry(payload, retryCount + 1), 1500 * (retryCount + 1));
       } else {
-        setSaveState('Save failed');
-        setError(err.message);
+        setSaveState('Offline (Queued)');
+        setAlertBanner('Unable to reach server — answer preserved locally and will sync automatically when connection returns.');
       }
     }
   };
@@ -542,23 +1294,26 @@ export default function ExamInterfacePage() {
     setIsFinalizing(true);
     try {
       const token = screenShareSessionToken || session?.screenShareSessionToken;
-      // Confirm submission on backend FIRST before stopping media tracks.
+      await syncPendingAnswers();
+      sendTelemetrySnapshot();
       const submitRes = await api.post(`/exam-attempts/${attemptId}/submit?autoSubmit=${autoSubmit}`);
+      writePendingQueue({});
       if (token) {
         await api.post(`/proctoring/screen-share/${token}/stop?examEnded=true`).catch(() => {});
       }
       shutdownProctoring();
-      const submittedAt = submitRes.data?.data?.submittedAt || new Date().toISOString();
-      setSession((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: autoSubmit ? 'AUTO_SUBMITTED' : 'SUBMITTED',
-              submittedAt,
-              submissionReason: autoSubmit ? 'TIME_EXPIRED' : 'MANUAL_SUBMIT'
-            }
-          : prev
-      );
+      const submitData = submitRes.data?.data || {};
+      const submittedAt = submitData.submittedAt || new Date().toISOString();
+      applyFinalizedSession({
+        status: submitData.attemptStatus || (autoSubmit ? 'AUTO_SUBMITTED' : 'SUBMITTED'),
+        submittedAt,
+        submissionReason: submitData.submissionReason || (autoSubmit ? 'TIME_EXPIRED' : 'MANUAL_SUBMIT'),
+        submissionSummaryMessage: submitData.submissionSummaryMessage || null,
+        violationCount: submitData.violationCount,
+        maxWarnings: submitData.maxWarnings,
+        violationBreakdown: submitData.violationBreakdown || [],
+        violationTimeline: submitData.violationTimeline || []
+      });
       setShowConfirmSubmit(false);
     } catch (err) {
       setError(err.message);
@@ -568,7 +1323,19 @@ export default function ExamInterfacePage() {
   };
 
   const requestFullScreen = () => {
-    document.documentElement.requestFullscreen?.().catch(() => {});
+    const el = document.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (req) {
+      Promise.resolve(req.call(el))
+        .then(() => {
+          const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+          setIsFullscreen(active);
+          if (active) setFullscreenLost(false);
+        })
+        .catch(() => {
+          setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+        });
+    }
   };
 
   if (error && !session) {
@@ -590,21 +1357,51 @@ export default function ExamInterfacePage() {
   }
 
   if (session.status !== 'IN_PROGRESS') {
+    const isAuto = session.status === 'AUTO_SUBMITTED';
+    const isWarningAuto =
+      isAuto &&
+      (String(session.submissionReason || '').toUpperCase() === 'MAXIMUM_WARNINGS_REACHED' ||
+        String(session.submissionReason || '').toUpperCase() === 'TAB_SWITCH_LIMIT_EXCEEDED');
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
-        <div className="enterprise-card p-6 max-w-md w-full space-y-4 text-center">
-          <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
-          <h2 className="text-lg font-semibold text-ink">Exam Submitted Successfully</h2>
-          <p className="text-xs text-ink-muted">
-            Status: <strong>{session.status.replace(/_/g, ' ')}</strong>
-            {session.submittedAt ? ` • Submitted: ${new Date(session.submittedAt).toLocaleString()}` : ''}
+        <div className="enterprise-card p-6 max-w-lg w-full space-y-4">
+          <div className="text-center space-y-1.5">
+            {isWarningAuto ? (
+              <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
+            ) : (
+              <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
+            )}
+            <h2 className="text-lg font-bold text-ink">
+              {isAuto ? 'Examination automatically submitted' : 'Exam Submitted Successfully'}
+            </h2>
+            <p className="text-xs text-ink-muted">
+              {session.examCode} — {session.examTitle}
+            </p>
+          </div>
+
+          <SubmissionSummaryCard
+            status={session.status}
+            submissionReason={session.submissionReason}
+            submissionSummaryMessage={session.submissionSummaryMessage}
+            violationCount={session.violationCount ?? warningCount}
+            maxWarnings={session.maxWarnings || MAX_WARNINGS}
+            submittedAt={session.submittedAt}
+            violationBreakdown={session.violationBreakdown}
+            violationTimeline={session.violationTimeline}
+            showIcon={false}
+            hideTechnicalDetails={true}
+          />
+
+          <p className="text-[11px] text-ink-muted text-center">
+            All webcam, microphone, screen sharing, and AI proctoring monitoring have completely stopped.
           </p>
-          <p className="text-sm text-ink-muted">
-            Reason: {session.submissionReason || 'SUBMITTED'}. All webcam, microphone, screen sharing, and AI proctoring monitoring have completely stopped.
-          </p>
+
           <div className="flex flex-col gap-2">
             <button type="button" onClick={() => navigate('/student/results')} className="btn-primary w-full">
               Go to Results
+            </button>
+            <button type="button" onClick={() => navigate('/student/history')} className="btn-secondary w-full">
+              View Examination History
             </button>
             <button type="button" onClick={() => navigate('/student/exams')} className="btn-secondary w-full">
               Back to Examinations
@@ -624,59 +1421,173 @@ export default function ExamInterfacePage() {
     !screenActive;
 
   return (
-    <div className="min-h-screen bg-canvas bg-grid-3d text-ink flex flex-col">
-      <header className="sticky top-0 z-30 bg-navbar text-navbar-ink border-b border-navbar-border px-4 sm:px-6 py-2.5 shadow-md">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-[11px] uppercase tracking-wider opacity-75 font-medium">
-              {session.examCode} &bull; {session.studentCode} ({session.studentName})
-            </p>
-            <h1 className="text-sm sm:text-base font-semibold">{session.examTitle}</h1>
+    <div className="min-h-screen bg-canvas text-ink flex flex-col">
+      <header className="sticky top-0 z-30 bg-navbar text-navbar-ink border-b border-navbar-border px-3 sm:px-6 py-2 shadow-md">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-600/90 text-white text-[10px] font-bold uppercase tracking-wider shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+              Exam In Progress
+            </span>
+            <div className="min-w-0">
+              <h1 className="text-xs sm:text-sm font-semibold truncate max-w-[260px]">{session.examTitle}</h1>
+              <p className="text-[10px] opacity-75 truncate">{session.examCode} &bull; {session.studentCode}</p>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="px-2.5 py-1 rounded bg-black/15 border border-navbar-border text-xs font-medium flex items-center gap-1.5">
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Screen: {screenActive ? 'ACTIVE' : (screenShareStatus || 'INTERRUPTED')}</span>
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Live Laptop Battery Indicator */}
+            <div
+              className={`px-2 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 tabular-nums ${
+                battery.severity === 'CRITICAL'
+                  ? 'bg-red-600/85 border-red-200 text-white animate-pulse'
+                  : battery.severity === 'LOW'
+                  ? 'bg-amber-500/80 border-amber-200 text-white'
+                  : 'bg-black/15 border-navbar-border'
+              }`}
+              title={
+                !battery.supported
+                  ? 'Battery Status API not exposed by this browser'
+                  : `Laptop battery: ${battery.level}% (${battery.charging ? 'Charging' : 'On battery'})`
+              }
+            >
+              {!battery.supported ? (
+                <>
+                  <BatteryWarning className="w-3.5 h-3.5 opacity-80" />
+                  <span>Battery N/A</span>
+                </>
+              ) : battery.charging ? (
+                <>
+                  <BatteryCharging className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>{battery.level}% Charging</span>
+                </>
+              ) : battery.severity === 'CRITICAL' || battery.severity === 'LOW' ? (
+                <>
+                  <BatteryLow className="w-3.5 h-3.5" />
+                  <span>{battery.level}% {battery.severity === 'CRITICAL' ? 'Critical' : 'Low'}</span>
+                </>
+              ) : (
+                <>
+                  <Battery className="w-3.5 h-3.5" />
+                  <span>{battery.level}%</span>
+                </>
+              )}
             </div>
-            <div className={`px-2.5 py-1 rounded border text-xs font-semibold ${
+
+            {/* Live Wi-Fi / Examination Server Connectivity Indicator */}
+            <div
+              className={`px-2 py-1 rounded border text-[11px] font-semibold flex items-center gap-1 tabular-nums ${
+                network.status === 'DISCONNECTED'
+                  ? 'bg-red-600/90 border-red-200 text-white'
+                  : network.status === 'UNSTABLE' || network.status === 'RECONNECTING'
+                  ? 'bg-amber-500/85 border-amber-200 text-white'
+                  : 'bg-emerald-600/35 border-emerald-300/60 text-emerald-100'
+              }`}
+              title={
+                network.status === 'CONNECTED'
+                  ? 'Connected to examination server'
+                  : network.status === 'DISCONNECTED'
+                  ? 'Cannot reach examination server; answers preserved locally'
+                  : 'Connection unstable or reconnecting'
+              }
+            >
+              {network.status === 'DISCONNECTED' ? (
+                <>
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span>Connection Lost</span>
+                </>
+              ) : network.status === 'RECONNECTING' ? (
+                <>
+                  <RefreshCw className="w-3 h-3 animate-spin" />
+                  <span>Reconnecting</span>
+                </>
+              ) : network.status === 'UNSTABLE' ? (
+                <>
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>Unstable</span>
+                </>
+              ) : (
+                <>
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>Connected</span>
+                </>
+              )}
+            </div>
+
+            <div className="px-2 py-1 rounded bg-black/15 border border-navbar-border text-[11px] font-medium flex items-center gap-1">
+              <Monitor className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Screen:</span> {screenActive ? 'ON' : 'OFF'}
+            </div>
+            <div className={`px-2 py-1 rounded border text-[11px] font-semibold ${
               warningCount >= MAX_WARNINGS - 1
                 ? 'bg-red-600/80 border-red-300 text-white'
                 : 'bg-black/15 border-navbar-border'
             }`}>
               Warnings: <strong className="tabular-nums">{Math.min(warningCount, MAX_WARNINGS)}/{MAX_WARNINGS}</strong>
             </div>
-            <div className="px-2.5 py-1 rounded bg-black/15 border border-navbar-border text-xs font-medium">
-              Tab Switches: <strong className="tabular-nums">{tabSwitchCount}</strong>
-            </div>
-            <div className="px-3 py-1.5 rounded bg-black/15 dark:bg-white/15 border border-navbar-border flex items-center gap-2 font-mono text-sm font-semibold tabular-nums">
-              <Clock className="w-4 h-4 text-amber-300" />
+            <div className="px-2.5 py-1 rounded bg-black/20 dark:bg-white/15 border border-navbar-border flex items-center gap-1.5 font-mono text-xs sm:text-sm font-semibold tabular-nums">
+              <Clock className="w-3.5 h-3.5 text-amber-300" />
               <span>{formatSeconds(remainingSeconds)}</span>
             </div>
             <button
               type="button"
               onClick={() => setShowInstructions((v) => !v)}
-              className="px-3 py-1.5 rounded bg-black/10 dark:bg-white/10 hover:bg-black/20 text-xs font-medium flex items-center gap-1.5"
+              className="px-2 py-1 rounded bg-black/10 dark:bg-white/10 hover:bg-black/20 text-[11px] font-medium flex items-center gap-1"
             >
-              <Info className="w-3.5 h-3.5" /> Instructions
+              <Info className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Info</span>
             </button>
-            <button
-              type="button"
-              onClick={requestFullScreen}
-              className="hidden sm:inline-flex px-3 py-1.5 rounded bg-black/10 dark:bg-white/10 hover:bg-black/20 text-xs font-medium items-center gap-1.5"
-            >
-              <Maximize2 className="w-3.5 h-3.5" /> Full Screen
-            </button>
+            {!isFullscreen && (
+              <button
+                type="button"
+                onClick={requestFullScreen}
+                className="inline-flex px-2 py-1 rounded bg-black/15 dark:bg-white/15 hover:bg-black/25 text-[11px] font-medium items-center gap-1 border border-navbar-border"
+              >
+                <Maximize2 className="w-3.5 h-3.5" /> Full Screen
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowConfirmSubmit(true)}
-              className="btn-primary text-xs py-1.5 px-3 min-h-[34px]"
+              className="btn-primary text-xs py-1 px-2.5 min-h-[30px]"
             >
-              <Send className="w-3.5 h-3.5" /> Submit Exam
+              <Send className="w-3.5 h-3.5" /> Submit
             </button>
           </div>
         </div>
       </header>
+
+      {duplicateSessionDetected && (
+        <div className="bg-red-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            Duplicate examination session detected in another tab! Close extra tabs immediately to avoid disqualification.
+          </span>
+          <button type="button" onClick={() => setDuplicateSessionDetected(false)} className="underline text-[11px]">Dismiss</button>
+        </div>
+      )}
+
+      {network.status === 'DISCONNECTED' && (
+        <div className="bg-red-50 dark:bg-red-950/70 border-b border-red-300 px-4 py-2 text-xs text-red-900 dark:text-red-200 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2 font-medium">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            Connection to examination server lost. Your responses are saved locally{pendingSyncCount > 0 ? ` (${pendingSyncCount} pending sync)` : ''} and will sync automatically on reconnection.
+          </span>
+        </div>
+      )}
+
+      {battery.severity === 'CRITICAL' && (
+        <div className="bg-red-50 dark:bg-red-950/70 border-b border-red-300 px-4 py-1.5 text-xs text-red-900 dark:text-red-200 font-semibold flex items-center gap-2">
+          <BatteryLow className="w-4 h-4 shrink-0" />
+          Critical battery warning ({battery.level}%)! Connect your laptop charger immediately to prevent losing your session.
+        </div>
+      )}
+
+      {battery.severity === 'LOW' && (
+        <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-300 px-4 py-1.5 text-xs text-amber-900 dark:text-amber-200 font-medium flex items-center gap-2">
+          <BatteryLow className="w-4 h-4 shrink-0" />
+          Low battery warning ({battery.level}%). Please plug in your charger soon.
+        </div>
+      )}
 
       {recoveryNotice && (
         <div className="bg-emerald-50 dark:bg-emerald-950/60 border-b border-emerald-300 px-4 py-2 text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between">
@@ -685,13 +1596,120 @@ export default function ExamInterfacePage() {
         </div>
       )}
 
-      {alertBanner && (
-        <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-300 dark:border-amber-800 px-4 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between">
+      {/* PROMINENT RED ALERT (confirmed) or AMBER CAUTION (uncertain) WARNING BOX directly below header */}
+      {activeRedAlert && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className={`shadow-xl px-4 sm:px-6 py-3.5 ${
+            activeRedAlert.code === 'POSSIBLE_PHONE_DETECTED'
+              ? 'bg-amber-500 text-slate-950 border-b-4 border-amber-800'
+              : 'bg-red-600 text-white border-b-4 border-red-900'
+          }`}
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+              <div
+                className={`w-10 h-10 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                  activeRedAlert.code === 'POSSIBLE_PHONE_DETECTED'
+                    ? 'bg-amber-600/40 border-amber-900'
+                    : 'bg-red-800/80 border-red-200'
+                }`}
+              >
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm sm:text-base font-extrabold tracking-wide uppercase leading-tight flex flex-wrap items-center gap-2">
+                  <span>{activeRedAlert.title}</span>
+                  {activeRedAlert.occurredAt && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold tracking-normal normal-case ${
+                        activeRedAlert.code === 'POSSIBLE_PHONE_DETECTED'
+                          ? 'bg-amber-800/20 text-slate-950'
+                          : 'bg-red-950/70 text-red-100'
+                      }`}
+                    >
+                      {formatAlertTimestamp(activeRedAlert.occurredAt)}
+                    </span>
+                  )}
+                  {activeRedAlert.extraCount > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-bold tracking-normal normal-case ${
+                        activeRedAlert.code === 'POSSIBLE_PHONE_DETECTED'
+                          ? 'bg-amber-800/20'
+                          : 'bg-red-900/80'
+                      }`}
+                    >
+                      +{activeRedAlert.extraCount} more alert{activeRedAlert.extraCount === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </p>
+                <p
+                  className={`text-xs sm:text-sm font-medium mt-0.5 ${
+                    activeRedAlert.code === 'POSSIBLE_PHONE_DETECTED'
+                      ? 'text-slate-900'
+                      : 'text-red-50'
+                  }`}
+                >
+                  {activeRedAlert.message}
+                </p>
+                {Array.isArray(activeRedAlert.items) && activeRedAlert.items.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {activeRedAlert.items.slice(1).map((item, idx) => (
+                      <span
+                        key={`${item.code}-${idx}`}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-red-950/70 border border-red-300/40 text-[11px] font-semibold text-red-50"
+                      >
+                        <span>{item.title}</span>
+                        {item.occurredAt && (
+                          <span className="font-mono text-[10px] opacity-85">
+                            {formatAlertTimestamp(item.occurredAt)}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <span
+                className={`px-2.5 py-1 rounded border text-xs font-bold tabular-nums ${
+                  activeRedAlert.code === 'POSSIBLE_PHONE_DETECTED'
+                    ? 'bg-amber-800/15 border-amber-900/40 text-slate-950'
+                    : 'bg-red-900/80 border-red-300/60 text-white'
+                }`}
+              >
+                Warnings: {Math.min(warningCount, MAX_WARNINGS)}/{MAX_WARNINGS}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {infoBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-blue-50 dark:bg-blue-950/60 border-b border-blue-300 dark:border-blue-800 px-4 py-2 text-xs sm:text-sm text-blue-900 dark:text-blue-100 flex items-center justify-between gap-3"
+        >
           <span className="flex items-center gap-2 font-medium">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            Proctoring Notice: {alertBanner}
+            <Info className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-300" />
+            {infoBanner}
           </span>
-          <button type="button" onClick={() => setAlertBanner('')} className="underline ml-4">
+          <button type="button" onClick={() => setInfoBanner('')} className="underline text-xs ml-4 shrink-0">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {alertBanner && !activeRedAlert && (
+        <div className="bg-red-50 dark:bg-red-950/70 border-b-2 border-red-400 dark:border-red-700 px-4 py-2.5 text-xs sm:text-sm text-red-900 dark:text-red-100 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-300" />
+            {alertBanner}
+          </span>
+          <button type="button" onClick={() => setAlertBanner('')} className="underline text-xs ml-4 shrink-0">
             Dismiss
           </button>
         </div>
@@ -709,7 +1727,7 @@ export default function ExamInterfacePage() {
       <div className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-4 gap-6 relative">
         <div className="lg:col-span-3 space-y-4">
           {currentQ ? (
-            <div className="enterprise-card glass-3d p-5 sm:p-6 space-y-5">
+            <div className="enterprise-card p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
                 <div className="flex items-center gap-2.5">
                   <span className="px-2.5 py-0.5 rounded bg-primary text-white text-xs font-semibold tabular-nums">
@@ -735,9 +1753,10 @@ export default function ExamInterfacePage() {
                 </div>
               </div>
 
-              <p className="text-base font-medium text-ink leading-relaxed whitespace-pre-wrap">
-                {currentQ.questionText}
-              </p>
+              <MathText
+                text={currentQ.questionText}
+                className="text-base font-medium text-ink leading-relaxed select-none"
+              />
 
               {(currentQ.imageUrl || (currentQ.additionalImageUrls && currentQ.additionalImageUrls.length > 0)) && (
                 <div className="w-full flex flex-wrap gap-3 items-start">
@@ -791,14 +1810,17 @@ export default function ExamInterfacePage() {
                         key={opt.id}
                         type="button"
                         onClick={() => toggleCheckboxOption(currentQ, opt.id)}
-                        className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 min-h-[46px] ${
+                        className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 min-h-[46px] select-none ${
                           selected
                             ? 'border-accent bg-surface-alt ring-2 ring-accent/60 shadow-md'
                             : 'border-border bg-surface/60 hover:bg-surface-alt/70'
                         }`}
                       >
                         <input type="checkbox" readOnly checked={selected} className="mt-1" />
-                        <span className="text-sm text-ink">{opt.optionLabel}. {opt.optionText}</span>
+                        <span className="text-sm text-ink">
+                          <span className="font-semibold mr-1">{opt.optionLabel}.</span>
+                          <MathText text={opt.optionText} inline />
+                        </span>
                       </button>
                     );
                   })}
@@ -838,7 +1860,7 @@ export default function ExamInterfacePage() {
                                 : null
                           })
                         }
-                        className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 min-h-[46px] ${
+                        className={`w-full text-left p-3.5 rounded-xl border transition-all flex items-start gap-3 min-h-[46px] select-none ${
                           selected
                             ? 'border-accent bg-surface-alt ring-2 ring-accent/60 shadow-md -translate-y-0.5'
                             : 'border-border bg-surface/60 hover:bg-surface-alt/70 hover:-translate-y-0.5 hover:shadow-sm'
@@ -853,7 +1875,9 @@ export default function ExamInterfacePage() {
                         >
                           {opt.optionLabel}
                         </span>
-                        <span className="text-sm text-ink pt-0.5">{opt.optionText}</span>
+                        <span className="text-sm text-ink pt-0.5">
+                          <MathText text={opt.optionText} inline />
+                        </span>
                       </button>
                     );
                   })}
@@ -918,10 +1942,7 @@ export default function ExamInterfacePage() {
         </div>
 
         <div className="space-y-4">
-          <div className="enterprise-card glass-3d p-4 space-y-3">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-              Monitoring Status
-            </h3>
+          <div className="enterprise-card p-4 space-y-3">
             <div className="bg-slate-950 rounded overflow-hidden aspect-video border border-border flex items-center justify-center">
               <video
                 ref={previewVideoRef}
@@ -933,62 +1954,77 @@ export default function ExamInterfacePage() {
               {!cameraActive && <span className="text-xs text-slate-400">Webcam standby</span>}
             </div>
             <ul className="space-y-2 text-xs">
-              <li className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-ink-muted"><Camera className="w-3.5 h-3.5" /> Camera</span>
-                <StatusBadge status={cameraActive ? 'ACTIVE' : 'REJECTED'} label={cameraActive ? 'ACTIVE' : 'OFF'} />
+              <li className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-ink-muted font-medium">
+                  <Camera className="w-3.5 h-3.5" /> Camera
+                </span>
+                <StatusBadge
+                  status={cameraActive ? 'ACTIVE' : 'REJECTED'}
+                  label={cameraActive ? 'ACTIVE' : 'INACTIVE'}
+                />
               </li>
-              <li className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-ink-muted"><Mic className="w-3.5 h-3.5" /> Microphone</span>
-                <StatusBadge status={micActive ? 'ACTIVE' : 'REJECTED'} label={micActive ? 'ACTIVE' : 'OFF'} />
+              <li className="flex items-start justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-ink-muted font-medium">
+                  <Mic className="w-3.5 h-3.5 shrink-0" /> Microphone
+                </span>
+                <div className="flex flex-col items-end gap-1">
+                  <StatusBadge
+                    status={micActive ? 'ACTIVE' : 'REJECTED'}
+                    label={micActive ? 'ACTIVE' : 'INACTIVE'}
+                  />
+                  <span
+                    className={`text-[10px] font-semibold tracking-wide ${
+                      !micActive || audioEnvStatus === 'MICROPHONE INACTIVE'
+                        ? 'text-danger'
+                        : audioEnvStatus === 'DISTURBANCE DETECTED'
+                        ? 'text-danger'
+                        : 'text-success'
+                    }`}
+                  >
+                    {!micActive ? 'MICROPHONE INACTIVE' : audioEnvStatus}
+                  </span>
+                </div>
               </li>
-              <li className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-ink-muted"><Monitor className="w-3.5 h-3.5" /> Screen Share</span>
+              <li className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-ink-muted font-medium">
+                  <Monitor className="w-3.5 h-3.5" /> Screen Sharing
+                </span>
                 <StatusBadge
                   status={screenActive ? 'ACTIVE' : 'REJECTED'}
-                  label={screenActive ? 'ACTIVE' : (screenShareStatus || 'INTERRUPTED')}
+                  label={screenActive ? 'ACTIVE' : 'INACTIVE'}
                 />
               </li>
-              <li className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-ink-muted"><ShieldAlert className="w-3.5 h-3.5" /> Tab Switches</span>
-                <span className="font-mono font-semibold text-ink">{tabSwitchCount}</span>
-              </li>
-              <li className="flex items-center justify-between">
-                <span className="text-ink-muted">AI Engine</span>
+              <li className="flex items-center justify-between gap-2">
+                <span className="text-ink-muted font-medium">Face Detection</span>
                 <StatusBadge
-                  status={aiTelemetry.aiServiceStatus === 'ACTIVE' ? 'ACTIVE' : aiTelemetry.aiServiceStatus === 'UNAVAILABLE' ? 'REJECTED' : 'PENDING'}
-                  label={aiTelemetry.aiServiceStatus}
+                  status={
+                    !cameraActive || aiTelemetry.moduleStatuses?.faceDetection === 'UNAVAILABLE'
+                      ? 'REJECTED'
+                      : aiTelemetry.faceStatus === 'MULTIPLE_FACES'
+                      ? 'REJECTED'
+                      : aiTelemetry.faceStatus === 'NO_FACE'
+                      ? 'REJECTED'
+                      : aiTelemetry.faceStatus === 'SINGLE_FACE'
+                      ? 'ACTIVE'
+                      : 'PENDING'
+                  }
+                  label={
+                    !cameraActive || aiTelemetry.moduleStatuses?.faceDetection === 'UNAVAILABLE'
+                      ? 'NO FACE DETECTED'
+                      : aiTelemetry.faceStatus === 'MULTIPLE_FACES'
+                      ? 'MULTIPLE FACES'
+                      : aiTelemetry.faceStatus === 'NO_FACE'
+                      ? 'NO FACE DETECTED'
+                      : aiTelemetry.faceStatus === 'SINGLE_FACE'
+                      ? 'SINGLE FACE'
+                      : 'NO FACE DETECTED'
+                  }
                 />
-              </li>
-              <li className="flex items-center justify-between">
-                <span className="text-ink-muted">Face Status</span>
-                <span className={`font-semibold ${aiTelemetry.faceStatus === 'SINGLE_FACE' ? 'text-success' : aiTelemetry.faceStatus === 'MULTIPLE_FACES' || aiTelemetry.faceStatus === 'NO_FACE' ? 'text-danger' : 'text-ink-muted'}`}>
-                  {aiTelemetry.faceCount != null ? `${aiTelemetry.faceCount} (${aiTelemetry.faceStatus.replace(/_/g, ' ')})` : 'Scanning...'}
-                </span>
-              </li>
-              {(aiTelemetry.phoneDetected || aiTelemetry.additionalPersonDetected) && (
-                <li className="p-2 rounded bg-red-50 dark:bg-red-950/40 border border-red-300 text-danger text-[11px] font-medium">
-                  {aiTelemetry.phoneDetected && aiTelemetry.phoneConfidence != null
-                    ? `Phone confirmed (${aiTelemetry.phoneConfidence.toFixed(1)}%). `
-                    : ''}
-                  {aiTelemetry.additionalPersonDetected ? 'Additional person detected.' : ''}
-                </li>
-              )}
-              {aiTelemetry.headPose && aiTelemetry.headPose.detectionStatus === 'DETECTED' && (
-                <li className="flex items-center justify-between text-[11px]">
-                  <span className="text-ink-muted">Head Pose (Y/P/R)</span>
-                  <span className="font-mono text-ink">
-                    {aiTelemetry.headPose.yaw}° / {aiTelemetry.headPose.pitch}° / {aiTelemetry.headPose.roll}°
-                  </span>
-                </li>
-              )}
-              <li className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-ink-muted"><CheckCircle2 className="w-3.5 h-3.5" /> Status</span>
-                <StatusBadge status={session.status} />
               </li>
             </ul>
           </div>
 
-          <div className="enterprise-card glass-3d p-4 space-y-3">
+          <div className="enterprise-card p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 Question Palette
@@ -1046,11 +2082,7 @@ export default function ExamInterfacePage() {
             </p>
             <button
               type="button"
-              onClick={() => {
-                document.documentElement.requestFullscreen?.()
-                  .then(() => setFullscreenLost(false))
-                  .catch(() => setFullscreenLost(false));
-              }}
+              onClick={requestFullScreen}
               className="btn-primary w-full"
             >
               <Maximize2 className="w-4 h-4" /> Restore Fullscreen &amp; Continue
@@ -1096,7 +2128,7 @@ export default function ExamInterfacePage() {
 
       {showConfirmSubmit && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
             <h3 className="text-base font-semibold text-ink">Confirm Examination Submission</h3>
             <p className="text-sm text-ink-muted">
               You have answered <strong>{answeredCount}</strong> of <strong>{questions.length}</strong> questions

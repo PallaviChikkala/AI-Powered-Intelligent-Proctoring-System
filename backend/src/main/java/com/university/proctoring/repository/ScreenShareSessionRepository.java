@@ -15,4 +15,6 @@ public interface ScreenShareSessionRepository extends JpaRepository<ScreenShareS
     List<ScreenShareSession> findByStatusAndLastHeartbeatAtBefore(ScreenShareStatus status, LocalDateTime cutoff);
     List<ScreenShareSession> findByAttemptId(Long attemptId);
     boolean existsByStudentId(Long studentId);
+    void deleteByExaminationId(Long examinationId);
+    void deleteByAttemptIdIn(List<Long> attemptIds);
 }

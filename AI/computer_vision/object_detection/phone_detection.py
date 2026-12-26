@@ -276,7 +276,7 @@ class _SharedObjectDetector:
         try:
             options = mp.tasks.vision.ObjectDetectorOptions(
                 base_options=mp.tasks.BaseOptions(model_asset_path=str(self.model_path)),
-                running_mode=mp.tasks.vision.RunningMode.VIDEO,
+                running_mode=mp.tasks.vision.RunningMode.IMAGE,
                 score_threshold=self.score_threshold,
                 max_results=self.max_results,
             )
@@ -289,17 +289,12 @@ class _SharedObjectDetector:
             self.available = False
 
     def detect(self, rgb_frame: np.ndarray, timestamp_ms: Optional[int] = None) -> List[DetectedObject]:
-        """Run object detection on an RGB frame; returns empty list if unavailable."""
+        """Run stateless object detection on an RGB frame or crop; returns empty list if unavailable."""
         if not self.available or self._detector is None or rgb_frame is None:
             return []
 
-        ts = (time.monotonic_ns() // 1_000_000) if timestamp_ms is None else int(timestamp_ms)
-        if ts <= self._last_timestamp_ms:
-            ts = self._last_timestamp_ms + 1
-        self._last_timestamp_ms = ts
-
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-        result = self._detector.detect_for_video(mp_image, ts)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_frame, dtype=np.uint8))
+        result = self._detector.detect(mp_image)
 
         detected: List[DetectedObject] = []
         if not result.detections:

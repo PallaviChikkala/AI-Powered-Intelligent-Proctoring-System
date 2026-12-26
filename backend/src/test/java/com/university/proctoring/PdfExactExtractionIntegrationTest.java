@@ -106,11 +106,13 @@ class PdfExactExtractionIntegrationTest {
             extractedList.add(q);
         }
 
-        when(aiEngineClient.extractQuestionsFromPdf(any())).thenReturn(Map.of(
+        when(aiEngineClient.extractQuestionsFromDocumentBytes(any(), any(), any(), any(), any())).thenReturn(Map.of(
                 "jobReference", "PDF-EXT-TEST30",
                 "pageCount", 3,
                 "ocrUsed", false,
                 "answerKeyDetected", true,
+                "totalDetectedInSource", 30,
+                "appliedFilter", "ALL",
                 "questions", extractedList,
                 "unassignedImages", List.of(),
                 "warnings", List.of()

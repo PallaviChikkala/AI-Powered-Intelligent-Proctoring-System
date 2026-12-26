@@ -6,6 +6,7 @@ export function ProctoringStreamProvider({ children }) {
   const cameraStreamRef = useRef(null);
   const micStreamRef = useRef(null);
   const screenStreamRef = useRef(null);
+  const micNoiseBaselineRef = useRef(0);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [micActive, setMicActive] = useState(false);
@@ -73,6 +74,7 @@ export function ProctoringStreamProvider({ children }) {
         cameraStreamRef,
         micStreamRef,
         screenStreamRef,
+        micNoiseBaselineRef,
         cameraActive,
         micActive,
         screenActive,

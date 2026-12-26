@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { CheckCircle2, GraduationCap, MailCheck } from 'lucide-react';
 import { api } from '../../api/client';
-import TiltCard3D from '../../components/3d/TiltCard3D';
 
 export default function StudentRegisterPage() {
   const navigate = useNavigate();
@@ -83,8 +82,8 @@ export default function StudentRegisterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-canvas bg-grid-3d flex items-center justify-center p-4 sm:p-6">
-      <TiltCard3D className="glass-3d max-w-xl w-full p-6 sm:p-8 space-y-5" maxTilt={3}>
+    <div className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
+      <div className="enterprise-card max-w-xl w-full p-6 sm:p-8 space-y-5">
         <div className="flex items-center justify-between border-b border-border pb-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-primary text-white flex items-center justify-center">
@@ -172,7 +171,7 @@ export default function StudentRegisterPage() {
             </div>
           </form>
         )}
-      </TiltCard3D>
+      </div>
     </div>
   );
 }

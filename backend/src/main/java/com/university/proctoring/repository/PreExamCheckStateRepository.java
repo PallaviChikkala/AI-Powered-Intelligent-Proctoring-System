@@ -6,4 +6,5 @@ import java.util.Optional;
 
 public interface PreExamCheckStateRepository extends JpaRepository<PreExamCheckState, Long> {
     Optional<PreExamCheckState> findByStudentIdAndExaminationId(Long studentId, Long examinationId);
+    void deleteByExaminationId(Long examinationId);
 }

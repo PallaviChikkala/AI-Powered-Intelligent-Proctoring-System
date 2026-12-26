@@ -17,4 +17,6 @@ public interface ExamResultRepository extends JpaRepository<ExamResult, Long> {
     List<ExamResult> findAllWithDetails(@Param("examId") Long examId);
 
     boolean existsByStudentId(Long studentId);
+    void deleteByExaminationId(Long examinationId);
+    void deleteByAttemptIdIn(List<Long> attemptIds);
 }

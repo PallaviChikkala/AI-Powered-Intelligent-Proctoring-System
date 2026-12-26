@@ -1,0 +1,46 @@
+-- Migration V9: Add SEB verification metadata, laptop battery snapshots, and network connectivity telemetry
+ALTER TABLE exam_attempts
+    ADD COLUMN seb_verified BIT(1) NOT NULL DEFAULT b'0',
+    ADD COLUMN seb_mode VARCHAR(32) NULL,
+    ADD COLUMN battery_start_percent INT NULL,
+    ADD COLUMN battery_end_percent INT NULL,
+    ADD COLUMN battery_last_percent INT NULL,
+    ADD COLUMN battery_charging BIT(1) NULL,
+    ADD COLUMN battery_api_available BIT(1) NULL,
+    ADD COLUMN connection_interruptions_count INT NOT NULL DEFAULT 0,
+    ADD COLUMN last_latency_ms INT NULL,
+    ADD COLUMN last_connection_type VARCHAR(32) NULL,
+    ADD COLUMN network_events_json TEXT NULL;
+
+ALTER TABLE violations
+    MODIFY COLUMN violation_type ENUM(
+        'ABNORMAL_HEAD_POSE',
+        'ADDITIONAL_PERSON_DETECTED',
+        'AI_SERVICE_UNAVAILABLE',
+        'CAMERA_DISCONNECTED',
+        'CONNECTION_INTERRUPTED',
+        'CONNECTION_RESTORED',
+        'COPY_PASTE_ATTEMPT',
+        'DUPLICATE_SESSION_ATTEMPT',
+        'FACE_NOT_DETECTED',
+        'FULL_SCREEN_EXIT',
+        'MICROPHONE_DISCONNECTED',
+        'MOBILE_PHONE_DETECTED',
+        'MULTIPLE_FACES_DETECTED',
+        'NAVIGATION_ATTEMPT',
+        'OTHER_AI_ALERT',
+        'PHONE_DETECTED',
+        'PROLONGED_LOOKING_AWAY',
+        'PROLONGED_LOOKING_DOWN',
+        'PROLONGED_LOOKING_LEFT',
+        'PROLONGED_LOOKING_RIGHT',
+        'PROLONGED_LOOKING_UP',
+        'SCREEN_SHARE_INTERRUPTED',
+        'SCREEN_SHARING_STOPPED',
+        'SEB_VALIDATION_FAILED',
+        'SUSPICIOUS_EYE_GAZE',
+        'SUSPICIOUS_HEAD_MOVEMENT',
+        'TAB_SWITCHING',
+        'TAB_SWITCH_DETECTED',
+        'WINDOW_FOCUS_LOST'
+    ) NOT NULL;

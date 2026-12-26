@@ -100,4 +100,29 @@ public class ViolationController {
         violationService.purgeEvidence(id);
         return ApiResponse.ok("Evidence screenshot deleted per retention policy", null);
     }
+
+    @GetMapping("/evidence/count")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<Map<String, Object>> getEvidenceCount(
+            @RequestParam(required = false) Long studentId,
+            @RequestParam(required = false) Long examinationId,
+            @RequestParam(required = false) ReviewStatus reviewStatus,
+            @RequestParam(required = false) String search
+    ) {
+        return ApiResponse.ok(violationService.getEvidenceSummary(studentId, examinationId, reviewStatus, search));
+    }
+
+    @DeleteMapping("/evidence")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<Map<String, Object>> clearAllEvidence(
+            @RequestParam(required = false) Long studentId,
+            @RequestParam(required = false) Long examinationId,
+            @RequestParam(required = false) ReviewStatus reviewStatus,
+            @RequestParam(required = false) String search,
+            @RequestParam(name = "confirm", required = false) String confirm
+    ) {
+        Map<String, Object> result = violationService.clearAllEvidence(studentId, examinationId, reviewStatus, search, confirm);
+        int cleared = result.get("clearedCount") instanceof Number n ? n.intValue() : 0;
+        return ApiResponse.ok("Cleared " + cleared + " evidence image(s). Violation records preserved.", result);
+    }
 }

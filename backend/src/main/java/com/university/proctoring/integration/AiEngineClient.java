@@ -282,34 +282,75 @@ public class AiEngineClient {
     }
 
     public Map<String, Object> extractQuestionsFromPdf(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BadRequestException("Uploaded PDF file is empty.");
+        }
+        try {
+            return extractQuestionsFromPdfBytes(file.getBytes(), file.getOriginalFilename());
+        } catch (BadRequestException bre) {
+            throw bre;
+        } catch (Exception ex) {
+            throw new BadRequestException("Unable to read uploaded PDF bytes: " + ex.getMessage());
+        }
+    }
+
+    public Map<String, Object> extractQuestionsFromPdfBytes(byte[] pdfBytes, String originalFilename) {
+        return extractQuestionsFromDocumentBytes(pdfBytes, originalFilename, null, null, null);
+    }
+
+    public Map<String, Object> extractQuestionsFromDocumentBytes(
+            byte[] fileBytes,
+            String originalFilename,
+            Integer startQuestion,
+            Integer endQuestion,
+            String individualNumbers
+    ) {
         if (!isConfigured()) {
             throw new BadRequestException("AI microservice URL (AI_ENGINE_BASE_URL) is not configured.");
         }
+        Map<String, Object> health = checkHealth();
+        if (!Boolean.TRUE.equals(health.get("up"))) {
+            String reason = health.get("error") != null ? String.valueOf(health.get("error")) : "Connection refused";
+            throw new BadRequestException(
+                    "Question extraction is unavailable because the AI microservice at " + getAiBaseUrl()
+                            + " is not reachable (" + reason + "). Start FastAPI using .\\start_all.ps1 and try again."
+            );
+        }
         try {
             MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
-            byte[] bytes = file.getBytes();
-            String filename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "question_paper.pdf";
-            body.add("file", new ByteArrayResource(bytes) {
+            String filename = (originalFilename != null && !originalFilename.isBlank()) ? originalFilename : "question_paper.pdf";
+            body.add("file", new ByteArrayResource(fileBytes) {
                 @Override
                 public String getFilename() {
                     return filename;
                 }
             });
+            if (startQuestion != null) body.add("startQuestion", String.valueOf(startQuestion));
+            if (endQuestion != null) body.add("endQuestion", String.valueOf(endQuestion));
+            if (individualNumbers != null && !individualNumbers.isBlank()) {
+                body.add("individualNumbers", individualNumbers.trim());
+            }
 
             HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
             ResponseEntity<Map<String, Object>> response = generationRestTemplate.exchange(
-                    endpoint("/v1/questions/extract-pdf"),
+                    endpoint("/v1/questions/extract-document"),
                     HttpMethod.POST,
                     new HttpEntity<>(body, headers),
                     new ParameterizedTypeReference<>() {}
             );
             return response.getBody();
         } catch (HttpStatusCodeException ex) {
-            throw new BadRequestException(extractFastApiDetail(ex.getResponseBodyAsString(), "PDF question extraction failed"));
+            int code = ex.getStatusCode().value();
+            if (code == 404) {
+                throw new BadRequestException(
+                        "FastAPI endpoint /v1/questions/extract-document returned 404 Not Found. Restart FastAPI from the latest repository code (start_all.ps1)."
+                );
+            }
+            throw new BadRequestException(extractFastApiDetail(ex.getResponseBodyAsString(), "Question extraction failed (HTTP " + code + ")"));
         } catch (ResourceAccessException ex) {
-            throw new BadRequestException(unreachableMessage("PDF question extraction", ex));
+            throw new BadRequestException(unreachableMessage("Question extraction", ex));
         } catch (Exception ex) {
-            throw new BadRequestException("PDF question extraction error: " + ex.getMessage());
+            throw new BadRequestException("Question extraction error: " + ex.getMessage());
         }
     }
 

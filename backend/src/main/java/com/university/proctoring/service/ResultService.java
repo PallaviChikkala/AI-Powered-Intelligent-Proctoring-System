@@ -1,5 +1,6 @@
 package com.university.proctoring.service;
 
+import com.university.proctoring.dto.ExamAttemptDto;
 import com.university.proctoring.dto.ResultDto;
 import com.university.proctoring.entity.*;
 import com.university.proctoring.entity.enums.*;
@@ -160,6 +161,10 @@ public class ResultService {
                 notAttendedCount++;
             }
 
+            ExamAttemptDto.SubmissionSummary summary = (att != null && (att.getStatus() == AttemptStatus.SUBMITTED || att.getStatus() == AttemptStatus.AUTO_SUBMITTED))
+                    ? examAttemptService.getOrDeriveSubmissionSummary(att)
+                    : null;
+
             rows.add(new ResultDto.OfficerStudentExamRow(
                     s.getId(),
                     s.getStudentCode(),
@@ -185,7 +190,11 @@ public class ResultService {
                             res.getTotalMarks() != null ? res.getTotalMarks() : 0
                     ) : null,
                     res != null ? res.getPublicationStatus() : null,
-                    pendingSubjective
+                    pendingSubjective,
+                    examAttemptService.getMaxWarnings(),
+                    summary != null ? summary.reasonMessage() : null,
+                    summary != null ? summary.violationBreakdown() : List.of(),
+                    summary != null ? summary.violationTimeline() : List.of()
             ));
         }
 

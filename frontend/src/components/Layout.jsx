@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity,
   Award,
   Bell,
   Check,
@@ -44,10 +43,25 @@ const ADMIN_NAV = [
   { to: '/admin/students', label: 'Master Sheet', icon: Users },
   { to: '/admin/examinations', label: 'Examinations', icon: ClipboardList },
   { to: '/admin/ai-generator', label: 'AI Question Generator', icon: Sparkles },
-  { to: '/admin/monitoring', label: 'Live Monitoring', icon: Activity },
   { to: '/admin/violations', label: 'Violations & Reports', icon: FileWarning },
   { to: '/admin/results', label: 'Results', icon: Award },
   { to: '/admin/settings', label: 'Settings', icon: Settings }
+];
+
+const ADMIN_MOBILE_PATHS = [
+  '/admin',
+  '/admin/examinations',
+  '/admin/violations',
+  '/admin/results',
+  '/admin/settings'
+];
+
+const STUDENT_MOBILE_PATHS = [
+  '/student',
+  '/student/exams',
+  '/student/results',
+  '/student/profile',
+  '/student/settings'
 ];
 
 export default function Layout({ children }) {
@@ -124,9 +138,9 @@ export default function Layout({ children }) {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
   };
 
-  const mobileQuickNav = isAdmin
-    ? [ADMIN_NAV[0], ADMIN_NAV[2], ADMIN_NAV[4], ADMIN_NAV[5], ADMIN_NAV[7]]
-    : [STUDENT_NAV[0], STUDENT_NAV[1], STUDENT_NAV[3], STUDENT_NAV[4], STUDENT_NAV[5]];
+  const mobileQuickNav = (isAdmin ? ADMIN_MOBILE_PATHS : STUDENT_MOBILE_PATHS)
+    .map((path) => navItems.find((item) => item.to === path))
+    .filter((item) => item && item.icon);
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
@@ -494,7 +508,7 @@ export default function Layout({ children }) {
         )}
 
         {/* Main Workspace */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 pb-20 md:pb-8 overflow-y-auto bg-grid-3d">
+        <main className="flex-1 min-w-0 p-4 sm:p-6 pb-20 md:pb-8 overflow-y-auto">
           <div className="max-w-7xl mx-auto">{children}</div>
         </main>
       </div>
@@ -506,8 +520,6 @@ export default function Layout({ children }) {
           const shortLabel =
             item.label === 'Dashboard'
               ? 'Home'
-              : item.label === 'Live Monitoring'
-              ? 'Monitor'
               : item.label === 'Violations & Reports'
               ? 'Reports'
               : item.label.split(' ')[0];

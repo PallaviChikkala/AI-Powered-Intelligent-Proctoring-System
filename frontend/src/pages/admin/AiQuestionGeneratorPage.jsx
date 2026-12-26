@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -22,12 +22,9 @@ import { api } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
 import QuestionImage from '../../components/QuestionImage';
+import MathText from '../../components/MathText';
 import { validateQuestionImageFile } from '../../components/admin/ExamQuestionsEditor';
 import PdfExtractionPanel from '../../components/admin/PdfExtractionPanel';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
 
 function isQuestionValidForApproval(q) {
   if (!q || !q.questionText || !q.questionText.trim()) return false;
@@ -560,15 +557,8 @@ export default function AiQuestionGeneratorPage() {
         description="Generate questions and technical diagrams from study materials, review & edit images, approve all questions, and publish scheduled examinations."
       />
 
-      <Scene3DBanner
-        scene="admin-ai"
-        badge="3D AI Neural Engine"
-        title="Intelligent Question & Diagram Generation"
-        subtitle="Synthesize difficulty-calibrated questions with automatic circuit, logic gate, physics, math, and CS diagrams."
-      />
-
       {/* Live AI Microservice Health Bar */}
-      <TiltCard3D className="glass-3d p-4 flex flex-wrap items-center justify-between gap-4 text-xs" maxTilt={2}>
+      <div className="enterprise-card p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
         <div className="flex items-start gap-3">
           <Activity className={`w-5 h-5 shrink-0 mt-0.5 ${aiHealth.up ? 'text-success' : 'text-danger'}`} />
           <div>
@@ -602,13 +592,8 @@ export default function AiQuestionGeneratorPage() {
             <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
             Check Status
           </button>
-          <div className="hidden md:block w-16 h-16 shrink-0">
-            <Suspense fallback={null}>
-              <FeatureScene3D variant="ai-brain" className="w-16 h-16" />
-            </Suspense>
-          </div>
         </div>
-      </TiltCard3D>
+      </div>
 
       {/* Primary Workflow Mode Switcher: Mode A (Extract Exact PDF) vs Mode B (Generate New Questions) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -622,11 +607,11 @@ export default function AiQuestionGeneratorPage() {
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-bold text-ink">Mode A: Extract Existing Questions from PDF</span>
+            <span className="text-sm font-bold text-ink">Mode A: Extract Questions from File (PDF / Word / Excel)</span>
             <span className="px-2 py-0.5 rounded bg-primary/15 text-primary text-[10px] font-bold uppercase">Primary</span>
           </div>
           <p className="text-xs text-ink-muted mt-1">
-            Upload a question-paper PDF to extract exact verbatim questions, options, and real embedded/vector diagrams. Select ranges or individual questions.
+            Upload a PDF, Word, or Excel question paper, select exact ranges or individual numbers before extraction, then review, edit, add images, approve, and publish.
           </p>
         </button>
         <button
@@ -974,7 +959,7 @@ export default function AiQuestionGeneratorPage() {
                     </div>
                   </div>
 
-                  <p className="text-sm font-medium text-ink whitespace-pre-wrap">{q.questionText}</p>
+                  <MathText text={q.questionText} className="text-sm font-medium text-ink" />
 
                   {q.imageUrl && (
                     <div>
@@ -995,7 +980,8 @@ export default function AiQuestionGeneratorPage() {
                           key={o.id || `${o.optionLabel}-${oi}`}
                           className={`p-2 rounded border ${o.isCorrect ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
                         >
-                          {o.optionLabel}. {o.optionText}
+                          <span className="font-semibold mr-1">{o.optionLabel}.</span>
+                          <MathText text={o.optionText} inline />
                         </div>
                       ))}
                     </div>
@@ -1112,7 +1098,7 @@ export default function AiQuestionGeneratorPage() {
                       <Eye className="w-3 h-3" /> Preview
                     </button>
                   </div>
-                  <p className="text-sm font-medium text-ink whitespace-pre-wrap">{q.questionText}</p>
+                  <MathText text={q.questionText} className="text-sm font-medium text-ink" />
                   {q.imageUrl && (
                     <QuestionImage
                       key={`${q.id}-${q.imageUrl}`}
@@ -1145,7 +1131,7 @@ export default function AiQuestionGeneratorPage() {
               <StatusBadge status={previewQuestion.difficulty} />
               <span className="font-semibold text-accent">{previewQuestion.marks} Marks</span>
             </div>
-            <p className="text-sm font-medium text-ink whitespace-pre-wrap leading-relaxed">{previewQuestion.questionText}</p>
+            <MathText text={previewQuestion.questionText} className="text-sm font-medium text-ink leading-relaxed" />
             {previewQuestion.imageUrl && (
               <QuestionImage
                 src={previewQuestion.imageUrl}
@@ -1161,7 +1147,8 @@ export default function AiQuestionGeneratorPage() {
                     key={oi}
                     className={`p-2.5 rounded-lg border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
                   >
-                    {o.optionLabel}. {o.optionText}
+                    <span className="font-semibold mr-1">{o.optionLabel}.</span>
+                    <MathText text={o.optionText} inline />
                   </div>
                 ))}
               </div>

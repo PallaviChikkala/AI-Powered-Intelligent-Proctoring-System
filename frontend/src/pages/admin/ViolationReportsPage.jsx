@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,12 +15,6 @@ import { api } from '../../api/client';
 import { createProctoringSocket } from '../../api/websocket';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
 
 export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   const [activeTab, setActiveTab] = useState(defaultTab);
@@ -39,7 +33,20 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   const [remarks, setRemarks] = useState('');
   const [screenshotModal, setScreenshotModal] = useState('');
   const [evidenceThumbs, setEvidenceThumbs] = useState({});
+  const [evidenceSummary, setEvidenceSummary] = useState({
+    referencedCount: 0,
+    existingReferencedFilesCount: 0,
+    orphanedFilesCount: 0,
+    totalAvailableImages: 0
+  });
+  const evidenceThumbsRef = useRef({});
+  const loadSeqRef = useRef(0);
   const [evidenceError, setEvidenceError] = useState('');
+  const [evidenceSuccess, setEvidenceSuccess] = useState('');
+  const [showClearAllImagesModal, setShowClearAllImagesModal] = useState(false);
+  const [clearingAllImages, setClearingAllImages] = useState(false);
+  const [deleteEvidenceTarget, setDeleteEvidenceTarget] = useState(null);
+  const [deletingSingleEvidence, setDeletingSingleEvidence] = useState(false);
 
   const [reportExamId, setReportExamId] = useState('');
 
@@ -47,7 +54,33 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
     setActiveTab(defaultTab);
   }, [defaultTab]);
 
+  const revokeAllEvidenceThumbs = () => {
+    Object.values(evidenceThumbsRef.current).forEach((u) => {
+      if (u && u !== 'UNAVAILABLE') {
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+    });
+    evidenceThumbsRef.current = {};
+    setEvidenceThumbs({});
+  };
+
+  useEffect(() => {
+    evidenceThumbsRef.current = evidenceThumbs;
+  }, [evidenceThumbs]);
+
+  useEffect(() => {
+    return () => {
+      loadSeqRef.current += 1;
+      Object.values(evidenceThumbsRef.current).forEach((u) => {
+        if (u && u !== 'UNAVAILABLE') {
+          try { URL.revokeObjectURL(u); } catch {}
+        }
+      });
+    };
+  }, []);
+
   const loadData = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const params = {};
@@ -56,30 +89,51 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
       if (reviewStatus) params.reviewStatus = reviewStatus;
       if (search) params.search = search;
 
-      const [vRes, sRes, eRes, rRes] = await Promise.all([
+      const [vRes, sRes, eRes, rRes, ecRes] = await Promise.all([
         api.get('/violations', { params }),
         api.get('/students'),
         api.get('/examinations'),
-        api.get('/results', { params: reportExamId ? { examinationId: reportExamId } : {} })
+        api.get('/results', { params: reportExamId ? { examinationId: reportExamId } : {} }),
+        api.get('/violations/evidence/count', { params }).catch(() => ({
+          data: { data: { referencedCount: 0, existingReferencedFilesCount: 0, orphanedFilesCount: 0, totalAvailableImages: 0 } }
+        }))
       ]);
+      if (seq !== loadSeqRef.current) return;
       const vList = vRes.data?.data || [];
+      revokeAllEvidenceThumbs();
       setViolations(vList);
-      // Preload authenticated thumbnails for violations that have evidence URLs
-      vList.filter((v) => v.screenshotUrl).forEach((v) => {
-        api.get(`/violations/${v.id}/evidence-image`, { responseType: 'blob' })
-          .then((imgRes) => {
-            const url = URL.createObjectURL(imgRes.data);
-            setEvidenceThumbs((prev) => ({ ...prev, [v.id]: url }));
-          })
-          .catch(() => {
-            setEvidenceThumbs((prev) => ({ ...prev, [v.id]: 'UNAVAILABLE' }));
-          });
-      });
       setStudents(sRes.data?.data || []);
       setExams(eRes.data?.data || []);
       setResults(rRes.data?.data || []);
+      setEvidenceSummary(ecRes.data?.data || {
+        referencedCount: 0,
+        existingReferencedFilesCount: 0,
+        orphanedFilesCount: 0,
+        totalAvailableImages: 0
+      });
+      // Preload authenticated thumbnails only for violations that still have evidence URLs
+      vList.filter((v) => v.screenshotUrl).forEach((v) => {
+        api.get(`/violations/${v.id}/evidence-image`, { responseType: 'blob' })
+          .then((imgRes) => {
+            if (seq !== loadSeqRef.current) return;
+            const url = URL.createObjectURL(imgRes.data);
+            setEvidenceThumbs((prev) => {
+              const old = prev[v.id];
+              if (old && old !== 'UNAVAILABLE' && old !== url) {
+                try { URL.revokeObjectURL(old); } catch {}
+              }
+              return { ...prev, [v.id]: url };
+            });
+          })
+          .catch(() => {
+            if (seq !== loadSeqRef.current) return;
+            setEvidenceThumbs((prev) => ({ ...prev, [v.id]: 'UNAVAILABLE' }));
+          });
+      });
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -104,10 +158,83 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
     loadData();
   };
 
-  const purgeScreenshot = async (id) => {
-    if (!window.confirm('Delete the evidence screenshot for this incident per retention policy?')) return;
-    await api.delete(`/violations/${id}/evidence`);
-    loadData();
+  const confirmPurgeScreenshot = async () => {
+    if (!deleteEvidenceTarget) return;
+    setDeletingSingleEvidence(true);
+    setEvidenceError('');
+    setEvidenceSuccess('');
+    loadSeqRef.current += 1;
+    try {
+      await api.delete(`/violations/${deleteEvidenceTarget.id}/evidence`);
+      const prevUrl = evidenceThumbsRef.current[deleteEvidenceTarget.id];
+      if (prevUrl && prevUrl !== 'UNAVAILABLE') {
+        try { URL.revokeObjectURL(prevUrl); } catch {}
+      }
+      setScreenshotModal('');
+      setEvidenceThumbs((prev) => {
+        const next = { ...prev };
+        delete next[deleteEvidenceTarget.id];
+        return next;
+      });
+      setEvidenceSuccess(`Evidence image removed for incident #${deleteEvidenceTarget.id}. Violation record preserved.`);
+      setDeleteEvidenceTarget(null);
+      await loadData();
+    } catch (err) {
+      setEvidenceError(err.message || 'Failed to delete evidence image.');
+      setDeleteEvidenceTarget(null);
+    } finally {
+      setDeletingSingleEvidence(false);
+    }
+  };
+
+  const totalAvailableImages = evidenceSummary?.totalAvailableImages ?? 0;
+  const orphanedFilesCount = evidenceSummary?.orphanedFilesCount ?? 0;
+  const hasActiveFilters = Boolean(studentId || examinationId || reviewStatus || search.trim());
+
+  const confirmClearAllImages = async () => {
+    setClearingAllImages(true);
+    setEvidenceError('');
+    setEvidenceSuccess('');
+    loadSeqRef.current += 1;
+    try {
+      const params = { confirm: 'CLEAR_ALL' };
+      if (studentId) params.studentId = studentId;
+      if (examinationId) params.examinationId = examinationId;
+      if (reviewStatus) params.reviewStatus = reviewStatus;
+      if (search.trim()) params.search = search.trim();
+      const res = await api.delete('/violations/evidence', { params });
+      const d = res.data?.data || {};
+      const cleared = d.clearedCount ?? 0;
+      const deletedFiles = d.deletedFilesCount ?? 0;
+      const orphanedDeleted = d.orphanedFilesDeletedCount ?? 0;
+      const missingFiles = d.missingFilesCount ?? 0;
+      const failedFiles = d.failedFilesCount ?? 0;
+      const remainingReferenced = d.remainingReferencedCount ?? 0;
+      setScreenshotModal('');
+      revokeAllEvidenceThumbs();
+      const parts = [
+        `${deletedFiles} referenced file(s) deleted`,
+        ...(orphanedDeleted > 0 ? [`${orphanedDeleted} orphaned file(s) deleted`] : []),
+        ...(missingFiles > 0 ? [`${missingFiles} already missing`] : [])
+      ];
+      if (failedFiles > 0 || remainingReferenced > 0) {
+        setEvidenceError(
+          `Partial cleanup: cleared ${cleared} reference(s) (${parts.join(', ')}). ` +
+          `${failedFiles} file(s) failed to delete; ${remainingReferenced} reference(s) still remain.`
+        );
+      } else {
+        setEvidenceSuccess(
+          `Cleared ${cleared} evidence image reference(s) (${parts.join(', ')}). All violation records and audit history are preserved.`
+        );
+      }
+      setShowClearAllImagesModal(false);
+      await loadData();
+    } catch (err) {
+      setEvidenceError(err.message || 'Failed to clear evidence images.');
+      setShowClearAllImagesModal(false);
+    } finally {
+      setClearingAllImages(false);
+    }
   };
 
   const totalCount = results.length;
@@ -132,37 +259,44 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         description="Review proctoring alerts and captured evidence, or export official university assessment reports in CSV and PDF."
       />
 
-      <Scene3DBanner
-        scene="admin-violations"
-        badge="3D Security & Evidence Vault"
-        title="Violation Review & Official Reports"
-        subtitle="Inspect captured evidence screenshots, adjudicate AI alerts, and export CSV/PDF reports."
-      />
-
-      <SectionReveal3D className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <TiltCard3D className="lg:col-span-4 glass-3d p-5 flex items-center justify-between gap-4" maxTilt={4}>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <div className="enterprise-card p-4 flex items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-secondary">
-              3D Integrity Review
-            </p>
-            <h3 className="text-base font-bold text-ink mt-1">Evidence &amp; Reports</h3>
-            <p className="text-xs text-ink-muted mt-1">
-              AI alerts are indicators for human officer review; export official CSV &amp; PDF reports.
-            </p>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Total Alerts</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{violations.length}</p>
           </div>
-          <div className="w-20 h-20 shrink-0">
-            <Suspense fallback={null}>
-              <FeatureScene3D variant="camera-shield" className="w-20 h-20" />
-            </Suspense>
+          <div className="w-9 h-9 rounded-lg flex items-center justify-center text-primary bg-primary/10 shrink-0">
+            <AlertTriangle className="w-4 h-4" />
           </div>
-        </TiltCard3D>
-        <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-          <StatCard3D label="Total Alerts" value={violations.length} icon={AlertTriangle} tone="text-primary bg-primary/10" />
-          <StatCard3D label="Pending Review" value={violations.filter((v) => v.reviewStatus === 'PENDING_REVIEW').length} icon={ShieldAlert} tone="text-warning bg-amber-500/10" />
-          <StatCard3D label="Confirmed" value={violations.filter((v) => v.reviewStatus === 'REVIEWED_CONFIRMED').length} tone="text-danger bg-red-500/10" />
-          <StatCard3D label="Dismissed" value={violations.filter((v) => v.reviewStatus === 'REVIEWED_DISMISSED').length} icon={CheckCircle2} tone="text-success bg-emerald-500/10" />
         </div>
-      </SectionReveal3D>
+        <div className="enterprise-card p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Pending Review</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{violations.filter((v) => v.reviewStatus === 'PENDING_REVIEW').length}</p>
+          </div>
+          <div className="w-9 h-9 rounded-lg flex items-center justify-center text-warning bg-amber-500/10 shrink-0">
+            <ShieldAlert className="w-4 h-4" />
+          </div>
+        </div>
+        <div className="enterprise-card p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Confirmed</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{violations.filter((v) => v.reviewStatus === 'REVIEWED_CONFIRMED').length}</p>
+          </div>
+          <div className="w-9 h-9 rounded-lg flex items-center justify-center text-danger bg-red-500/10 shrink-0">
+            <AlertTriangle className="w-4 h-4" />
+          </div>
+        </div>
+        <div className="enterprise-card p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Dismissed</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{violations.filter((v) => v.reviewStatus === 'REVIEWED_DISMISSED').length}</p>
+          </div>
+          <div className="w-9 h-9 rounded-lg flex items-center justify-center text-success bg-emerald-500/10 shrink-0">
+            <CheckCircle2 className="w-4 h-4" />
+          </div>
+        </div>
+      </div>
 
       <div className="flex border-b border-border gap-5">
         <button
@@ -229,7 +363,34 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
               <option value="REVIEWED_CONFIRMED">Confirmed</option>
               <option value="REVIEWED_DISMISSED">Dismissed</option>
             </select>
+
+            <button
+              type="button"
+              disabled={totalAvailableImages === 0}
+              onClick={() => {
+                setEvidenceError('');
+                setEvidenceSuccess('');
+                setShowClearAllImagesModal(true);
+              }}
+              title={
+                totalAvailableImages === 0
+                  ? 'No evidence image files found in this scope'
+                  : hasActiveFilters
+                  ? `Clear ${totalAvailableImages} evidence image file(s) matching current filters`
+                  : `Clear all ${totalAvailableImages} evidence image file(s)` + (orphanedFilesCount > 0 ? ` (${orphanedFilesCount} orphaned)` : '')
+              }
+              className="btn-secondary text-xs text-danger border-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50 shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Clear All Images ({totalAvailableImages})
+            </button>
           </div>
+
+          {evidenceSuccess && (
+            <div className="enterprise-card p-3 text-xs text-emerald-800 dark:text-emerald-200 border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 flex items-center justify-between gap-2">
+              <span>{evidenceSuccess}</span>
+              <button type="button" onClick={() => setEvidenceSuccess('')}><X className="w-4 h-4" /></button>
+            </div>
+          )}
 
           {evidenceError && (
         <div className="enterprise-card p-3 text-xs text-danger border-danger flex items-center justify-between">
@@ -285,52 +446,40 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
                           )}
                         </td>
                         <td className="px-4 py-3"><StatusBadge status={v.severity} /></td>
-                        <td className="px-4 py-3 text-xs">
-                          {v.screenshotUrl ? (
-                            <div className="flex items-center gap-2">
-                              {evidenceThumbs[v.id] && evidenceThumbs[v.id] !== 'UNAVAILABLE' ? (
+                        <td className="px-4 py-3 text-xs align-top">
+                          {v.screenshotUrl && evidenceThumbs[v.id] && evidenceThumbs[v.id] !== 'UNAVAILABLE' ? (
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-[190px]">
+                              <img
+                                src={evidenceThumbs[v.id]}
+                                alt={`Evidence #${v.id}`}
+                                onClick={() => setScreenshotModal(evidenceThumbs[v.id])}
+                                onError={() => {
+                                  setEvidenceThumbs((prev) => ({ ...prev, [v.id]: 'UNAVAILABLE' }));
+                                }}
+                                className="w-14 h-10 object-cover rounded border border-border cursor-pointer hover:ring-2 hover:ring-accent shrink-0"
+                                title="Click to enlarge evidence"
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => setScreenshotModal(evidenceThumbs[v.id])}
-                                  className="inline-flex items-center gap-2 group"
-                                  title="Click to inspect full-size evidence"
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-border bg-surface hover:bg-surface-alt text-accent font-semibold whitespace-nowrap transition shrink-0"
                                 >
-                                  <img
-                                    src={evidenceThumbs[v.id]}
-                                    alt="Evidence thumbnail"
-                                    className="w-12 h-9 object-cover rounded border border-border group-hover:ring-2 group-hover:ring-accent"
-                                  />
-                                  <span className="text-accent font-semibold hover:underline">View</span>
+                                  <Image className="w-3.5 h-3.5 shrink-0" />
+                                  <span>View Image</span>
                                 </button>
-                              ) : evidenceThumbs[v.id] === 'UNAVAILABLE' ? (
-                                <span className="text-ink-muted italic">Evidence unavailable</span>
-                              ) : (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    setEvidenceError('');
-                                    try {
-                                      const imgRes = await api.get(`/violations/${v.id}/evidence-image`, { responseType: 'blob' });
-                                      const url = URL.createObjectURL(imgRes.data);
-                                      setEvidenceThumbs((prev) => ({ ...prev, [v.id]: url }));
-                                      setScreenshotModal(url);
-                                    } catch {
-                                      setEvidenceThumbs((prev) => ({ ...prev, [v.id]: 'UNAVAILABLE' }));
-                                      setEvidenceError(`Evidence unavailable for incident #${v.id}.`);
-                                    }
-                                  }}
-                                  className="text-accent font-semibold inline-flex items-center gap-1 hover:underline"
+                                  title={`Delete evidence image for incident #${v.id}`}
+                                  onClick={() => setDeleteEvidenceTarget(v)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-red-300 dark:border-red-800 bg-surface hover:bg-red-50 dark:hover:bg-red-950/40 text-danger font-semibold whitespace-nowrap transition shrink-0"
                                 >
-                                  <Image className="w-3.5 h-3.5" /> View
+                                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Delete</span>
                                 </button>
-                              )}
-                              <button type="button" title="Purge Evidence" onClick={() => purgeScreenshot(v.id)} className="text-danger">
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              </div>
                             </div>
-                          ) : (
-                            <span className="text-ink-muted italic">No image</span>
-                          )}
+                          ) : null}
                         </td>
                         <td className="px-4 py-3"><StatusBadge status={v.reviewStatus} /></td>
                         <td className="px-4 py-3 text-right">
@@ -435,6 +584,64 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         </div>
       )}
 
+      {deleteEvidenceTarget && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-2">
+              <h3 className="font-semibold text-base text-danger flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Delete Evidence Image
+              </h3>
+              <button type="button" onClick={() => setDeleteEvidenceTarget(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <p className="text-xs text-ink-muted leading-relaxed">
+              Delete the stored evidence screenshot for incident <strong>#{deleteEvidenceTarget.id}</strong> (
+              <strong>{deleteEvidenceTarget.studentName}</strong> — {deleteEvidenceTarget.violationType.replace(/_/g, ' ')})?
+              The violation record and audit timestamp will be preserved.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteEvidenceTarget(null)} className="btn-secondary text-xs" disabled={deletingSingleEvidence}>
+                Cancel
+              </button>
+              <button type="button" onClick={confirmPurgeScreenshot} disabled={deletingSingleEvidence} className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs">
+                <Trash2 className="w-3.5 h-3.5" /> {deletingSingleEvidence ? 'Deleting...' : 'Delete Image'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showClearAllImagesModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-border pb-2">
+              <h3 className="font-semibold text-base text-danger flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Clear All Evidence Images
+              </h3>
+              <button type="button" onClick={() => setShowClearAllImagesModal(false)}><X className="w-5 h-5" /></button>
+            </div>
+            <div className="text-xs text-ink-muted space-y-2 leading-relaxed">
+              <p>
+                This will permanently delete <strong>{totalAvailableImages}</strong> evidence image file(s)
+                {hasActiveFilters ? ' matching your currently applied filters.' : ' across all evidence storage directories.'}
+                {orphanedFilesCount > 0 && ` (Includes ${orphanedFilesCount} orphaned file(s) with no active database reference.)`}
+              </p>
+              <p>
+                Examination records, student accounts, and all violation metadata/timestamps will remain <strong>intact</strong>.
+                {hasActiveFilters && ' Evidence images outside your current filter scope will not be affected.'}
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowClearAllImagesModal(false)} className="btn-secondary text-xs" disabled={clearingAllImages}>
+                Cancel
+              </button>
+              <button type="button" onClick={confirmClearAllImages} disabled={clearingAllImages} className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs">
+                <Trash2 className="w-3.5 h-3.5" /> {clearingAllImages ? 'Clearing...' : `Clear ${totalAvailableImages} Image(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {screenshotModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="enterprise-card max-w-2xl w-full p-4 space-y-3">
@@ -442,7 +649,12 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
               <h3 className="font-semibold text-sm text-ink">Captured Evidence Frame</h3>
               <button type="button" onClick={() => setScreenshotModal('')}><X className="w-5 h-5" /></button>
             </div>
-            <img src={screenshotModal} alt="Incident evidence" className="w-full max-h-[70vh] object-contain rounded border border-border" />
+            <img
+              src={screenshotModal}
+              alt="Incident evidence"
+              onError={() => setScreenshotModal('')}
+              className="w-full max-h-[70vh] object-contain rounded border border-border"
+            />
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -25,12 +25,7 @@ import {
 import { api } from '../../api/client';
 import { useTheme } from '../../context/ThemeContext';
 import StatusBadge from '../../components/StatusBadge';
-import StatCard3D from '../../components/3d/StatCard3D';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
+import StatCard from '../../components/StatCard';
 
 function getTimeGreeting() {
   const hr = new Date().getHours();
@@ -102,57 +97,39 @@ export default function AdminDashboard() {
     { label: 'Add / Manage Students', to: '/admin/students', icon: Users, tone: 'text-primary bg-primary/10' },
     { label: 'Schedule Examination', to: '/admin/examinations', icon: ClipboardList, tone: 'text-secondary bg-secondary/10' },
     { label: 'AI Question Generator', to: '/admin/ai-generator', icon: Sparkles, tone: 'text-accent bg-accent/10' },
-    { label: 'Live Monitoring', to: '/admin/monitoring', icon: Activity, tone: 'text-secondary bg-secondary/10' },
     { label: 'Violations & Reports', to: '/admin/violations', icon: FileWarning, tone: 'text-primary bg-primary/10' }
   ];
 
   return (
     <div className="space-y-6">
-      <Scene3DBanner
-        scene="admin-dashboard"
-        badge="3D Placement Command Center"
-        title="University Assessment Analytics"
-        subtitle="Real-time overview of cohorts, active examinations, participation metrics, and proctoring alerts."
-      />
+      <div className="enterprise-card p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-secondary">
+            {getTimeGreeting()}, Placement Officer
+          </p>
+          <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight mt-0.5">
+            University Placement &amp; Assessment Control Center
+          </h2>
+          <p className="text-xs sm:text-sm text-ink-muted mt-1">
+            {summary.totalExaminations} configured assessments &bull; {summary.totalAttempts} candidate attempts &bull;{' '}
+            <span className="font-semibold text-ink">{summary.pendingViolationReviews} alerts awaiting review</span>
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2.5 shrink-0">
+          <Link to="/admin/examinations" className="btn-primary">
+            Schedule Assessment
+          </Link>
+          <Link to="/admin/violations" className="btn-secondary">
+            <FileWarning className="w-4 h-4" />
+            Violations &amp; Reports
+          </Link>
+        </div>
+      </div>
 
-      {/* 3D Welcome Banner Card */}
-      <SectionReveal3D>
-        <TiltCard3D className="glass-3d p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4" maxTilt={3}>
-          <div className="flex items-center gap-4">
-            <div className="hidden sm:block w-16 h-16 shrink-0">
-              <Suspense fallback={null}>
-                <FeatureScene3D variant="analytics-orb" className="w-16 h-16" />
-              </Suspense>
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-secondary">
-                {getTimeGreeting()}, Placement Officer
-              </p>
-              <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight mt-0.5">
-                University Placement &amp; Assessment Control Center
-              </h2>
-              <p className="text-xs sm:text-sm text-ink-muted mt-1">
-                {summary.totalExaminations} configured assessments &bull; {summary.totalAttempts} candidate attempts &bull;{' '}
-                <span className="font-semibold text-ink">{summary.pendingViolationReviews} alerts awaiting review</span>
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2.5 shrink-0">
-            <Link to="/admin/examinations" className="btn-secondary">
-              Schedule Assessment
-            </Link>
-            <Link to="/admin/monitoring" className="btn-primary">
-              <Activity className="w-4 h-4" />
-              Open Live Monitoring
-            </Link>
-          </div>
-        </TiltCard3D>
-      </SectionReveal3D>
-
-      {/* 5 Animated 3D KPI Statistic Cards */}
-      <SectionReveal3D delay={0.05} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+      {/* 5 KPI Statistic Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         {kpis.map((card) => (
-          <StatCard3D
+          <StatCard
             key={card.label}
             label={card.label}
             value={card.value}
@@ -160,7 +137,7 @@ export default function AdminDashboard() {
             tone={card.tone}
           />
         ))}
-      </SectionReveal3D>
+      </div>
 
       {/* Quick-Access Management Feature Cards */}
       <section className="enterprise-card p-4 sm:p-5">
@@ -170,7 +147,7 @@ export default function AdminDashboard() {
           </h3>
           <span className="text-[11px] text-ink-muted">Direct Workflows</span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {quickActions.map((item) => {
             const Icon = item.icon;
             return (

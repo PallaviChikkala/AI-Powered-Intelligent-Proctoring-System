@@ -2,8 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Monitor, Moon, RotateCcw, Save, Sliders, Sun } from 'lucide-react';
 import { PREDEFINED_THEMES, useTheme } from '../context/ThemeContext';
 import PageHeader from './PageHeader';
-import TiltCard3D from './3d/TiltCard3D';
-import Scene3DBanner from './3d/Scene3DBanner';
 
 const COLOR_FIELDS = [
   { key: 'primary', label: 'Primary Colour', hint: 'Active navigation items & headings' },
@@ -125,13 +123,6 @@ export default function ThemeSettingsPanel() {
         </div>
       )}
 
-      <Scene3DBanner
-        scene="settings"
-        badge="3D Theme & Colour Studio"
-        title="Live Appearance Customisation"
-        subtitle="Customize Light/Dark mode, 12 institutional palettes, and individual HEX colour tokens."
-      />
-
       {/* 1. Display Mode */}
       <section className="enterprise-card p-5 space-y-3">
         <div>
@@ -188,13 +179,11 @@ export default function ThemeSettingsPanel() {
             const selected = !draft.useCustomColors && draft.presetId === preset.id;
             const swatch = effectiveDraftDark ? preset.dark : preset.light;
             return (
-              <TiltCard3D
+              <button
                 key={preset.id}
-                as="button"
                 type="button"
                 onClick={() => handleSelectPreset(preset)}
-                maxTilt={6}
-                className={`p-3.5 text-left transition ${
+                className={`enterprise-card p-3.5 text-left transition ${
                   selected
                     ? 'border-accent bg-surface-alt ring-2 ring-accent/70'
                     : 'border-border hover:bg-surface-alt/60'
@@ -214,7 +203,7 @@ export default function ThemeSettingsPanel() {
                 </div>
                 <p className="text-xs font-semibold text-ink">{preset.name}</p>
                 <p className="text-[11px] text-ink-muted mt-0.5 line-clamp-1">{preset.description}</p>
-              </TiltCard3D>
+              </button>
             );
           })}
         </div>

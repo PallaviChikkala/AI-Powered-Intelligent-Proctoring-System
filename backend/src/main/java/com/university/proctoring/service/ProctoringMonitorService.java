@@ -107,16 +107,21 @@ public class ProctoringMonitorService {
         Examination exam = examinationRepo.findById(req.examinationId())
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + req.examinationId()));
 
+        examinationService.reconcileStatusIfNeeded(exam);
         examinationService.assertStudentEligible(exam.getId(), student.getId());
-        if (exam.getStatus() != ExamStatus.ACTIVE) {
-            throw new BadRequestException("Examination must be ACTIVE to initialize screen sharing.");
+        LocalDateTime now = LocalDateTime.now();
+        if (exam.getStatus() == ExamStatus.DRAFT) {
+            throw new BadRequestException("Examination has not been published yet.");
+        }
+        if (exam.getStatus() == ExamStatus.COMPLETED || exam.getStatus() == ExamStatus.CLOSED || exam.getStatus() == ExamStatus.EXPIRED
+                || (exam.getEndTime() != null && !now.isBefore(exam.getEndTime()))) {
+            throw new BadRequestException("Examination deadline has passed. Screen sharing cannot be started.");
         }
 
         // Prevent duplicate active sessions for the same student and examination
         List<ScreenShareSession> existingActives = screenShareRepo.findByStudentIdAndExaminationIdAndStatusIn(
                 student.getId(), exam.getId(), List.of(ScreenShareStatus.ACTIVE, ScreenShareStatus.INTERRUPTED)
         );
-        LocalDateTime now = LocalDateTime.now();
         for (ScreenShareSession prev : existingActives) {
             prev.setStatus(ScreenShareStatus.ENDED);
             prev.setEndedAt(now);
@@ -174,9 +179,29 @@ public class ProctoringMonitorService {
         boolean otpDone = !Boolean.TRUE.equals(exam.getRequireIdVerification())
                 || Boolean.TRUE.equals(state.getOtpVerified());
 
+        examinationService.reconcileStatusIfNeeded(exam);
+        LocalDateTime serverNow = LocalDateTime.now();
+        long secondsUntilStart = 0L;
+        if (exam.getStartTime() != null && serverNow.isBefore(exam.getStartTime())) {
+            secondsUntilStart = Math.max(0L, java.time.Duration.between(serverNow, exam.getStartTime()).getSeconds());
+        }
+        long secondsUntilEnd = 0L;
+        if (exam.getEndTime() != null && serverNow.isBefore(exam.getEndTime())) {
+            secondsUntilEnd = Math.max(0L, java.time.Duration.between(serverNow, exam.getEndTime()).getSeconds());
+        }
+
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("examinationId", examinationId);
         map.put("studentId", studentId);
+        map.put("examStatus", exam.getStatus().name());
+        map.put("examStartTime", exam.getStartTime());
+        map.put("examEndTime", exam.getEndTime());
+        map.put("serverTime", serverNow);
+        map.put("secondsUntilStart", secondsUntilStart);
+        map.put("secondsUntilEnd", secondsUntilEnd);
+        map.put("canEnterExam", exam.getStatus() == com.university.proctoring.entity.enums.ExamStatus.ACTIVE
+                && (exam.getStartTime() == null || !serverNow.isBefore(exam.getStartTime()))
+                && (exam.getEndTime() == null || serverNow.isBefore(exam.getEndTime())));
         map.put("otpRequired", Boolean.TRUE.equals(exam.getRequireIdVerification()));
         map.put("otpVerified", otpDone);
         map.put("otpVerifiedAt", state.getOtpVerifiedAt());
@@ -436,20 +461,6 @@ public class ProctoringMonitorService {
                     ViolationSeverity sev = parseSeverity(String.valueOf(evMap.get("severity")));
                     String desc = evMap.get("description") != null ? String.valueOf(evMap.get("description")) : type.name();
                     String shot = evMap.get("screenshotUrl") != null ? String.valueOf(evMap.get("screenshotUrl")) : null;
-                    // Prefer persisting base64 evidence through Spring Boot's own StorageService
-                    // so evidence is ALWAYS stored reliably regardless of FastAPI working directory.
-                    if (evMap.get("evidenceBase64") instanceof String b64 && !b64.isBlank()) {
-                        try {
-                            byte[] rawImg = java.util.Base64.getDecoder().decode(b64);
-                            String hint = type.name().toLowerCase() + "_att" + attempt.getId() + ".jpg";
-                            com.university.proctoring.util.StorageService.StoredFile stored =
-                                    storageService.storeImageBytes(rawImg, "evidence", hint);
-                            if (stored != null && stored.url() != null) {
-                                shot = stored.url();
-                            }
-                        } catch (Exception ignored) {
-                        }
-                    }
                     java.math.BigDecimal conf = evMap.get("confidenceScore") instanceof Number cn
                             ? java.math.BigDecimal.valueOf(cn.doubleValue())
                             : null;
@@ -460,6 +471,7 @@ public class ProctoringMonitorService {
                         continue;
                     }
 
+                    // Persist & push real-time alert FIRST so disk evidence writes never delay student warnings
                     ViolationDto.ReportRequest req = new ViolationDto.ReportRequest();
                     req.setAttemptId(attempt.getId());
                     req.setStudentId(attempt.getStudent().getId());
@@ -471,7 +483,33 @@ public class ProctoringMonitorService {
                     req.setScreenshotUrl(shot);
                     req.setConfidenceScore(conf);
                     req.setOccurredAt(now);
-                    emitted.add(violationService.recordIncident(req));
+                    if (evMap.get("eventId") instanceof String eid && !eid.isBlank()) {
+                        req.setEventId(eid.trim());
+                    }
+                    ViolationDto.Response savedDto = violationService.recordIncident(req);
+                    emitted.add(savedDto);
+
+                    // Persist base64 evidence through Spring Boot's StorageService only for non-duplicate events
+                    if (!Boolean.TRUE.equals(savedDto.getDuplicate())
+                            && savedDto.getId() != null
+                            && evMap.get("evidenceBase64") instanceof String b64
+                            && !b64.isBlank()) {
+                        try {
+                            byte[] rawImg = java.util.Base64.getDecoder().decode(b64);
+                            String hint = type.name().toLowerCase() + "_att" + attempt.getId() + ".jpg";
+                            com.university.proctoring.util.StorageService.StoredFile stored =
+                                    storageService.storeImageBytes(rawImg, "evidence", hint);
+                            if (stored != null && stored.url() != null) {
+                                violationService.attachScreenshot(savedDto.getId(), stored.url());
+                                savedDto.setScreenshotUrl(stored.url());
+                                // Remove FastAPI's duplicate file once canonical copy is stored
+                                if (shot != null && !shot.isBlank() && !shot.equals(stored.url())) {
+                                    storageService.deleteLocalFileIfPresent(shot);
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
                 }
             }
         }
@@ -486,6 +524,16 @@ public class ProctoringMonitorService {
         resp.put("persistedEvents", emitted);
         resp.put("attemptStatus", refreshed.getStatus().name());
         resp.put("warningCount", refreshed.getViolationCount());
+        resp.put("maxWarnings", violationService.getMaxWarnings());
+        resp.put("deliveredAtMs", System.currentTimeMillis());
+        if (refreshed.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+            var summary = examAttemptService.getOrDeriveSubmissionSummary(refreshed);
+            resp.put("submissionReason", refreshed.getSubmissionReason());
+            resp.put("submittedAt", refreshed.getSubmittedAt());
+            resp.put("submissionSummaryMessage", summary.reasonMessage());
+            resp.put("violationBreakdown", summary.violationBreakdown());
+            resp.put("violationTimeline", summary.violationTimeline());
+        }
         return resp;
     }
 
@@ -526,7 +574,13 @@ public class ProctoringMonitorService {
         if (session.getStatus() == ScreenShareStatus.STOPPED || session.getStatus() == ScreenShareStatus.ENDED) {
             throw new ConflictException("Screen sharing session is already closed (" + session.getStatus() + ").");
         }
-        if (session.getExamination().getStatus() != ExamStatus.ACTIVE) {
+        Examination exam = examinationService.reconcileStatusIfNeeded(session.getExamination());
+        boolean examClosed = exam.getStatus() == ExamStatus.DRAFT
+                || exam.getStatus() == ExamStatus.COMPLETED
+                || exam.getStatus() == ExamStatus.CLOSED
+                || exam.getStatus() == ExamStatus.EXPIRED
+                || (exam.getEndTime() != null && !now.isBefore(exam.getEndTime()));
+        if (examClosed) {
             session.setStatus(ScreenShareStatus.ENDED);
             session.setEndedAt(now);
             appendHistory(session, "ENDED", "Examination is no longer active.", now);
@@ -685,11 +739,19 @@ public class ProctoringMonitorService {
 
         if (attempt != null) {
             long totalForAttempt = violationRepo.countByAttemptId(attempt.getId());
-            attempt.setViolationCount((int) totalForAttempt);
-            if (totalForAttempt >= 5) attempt.setRiskLevel(RiskLevel.HIGH);
+            int totalCount = (int) totalForAttempt;
+            attempt.setViolationCount(totalCount);
+            if (totalForAttempt >= violationService.getMaxWarnings()) attempt.setRiskLevel(RiskLevel.HIGH);
             else if (attempt.getRiskLevel() == RiskLevel.LOW) attempt.setRiskLevel(RiskLevel.MEDIUM);
             attemptRepo.save(attempt);
-            messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+            boolean autoSub = totalForAttempt >= violationService.getMaxWarnings() && attempt.getStatus() == AttemptStatus.IN_PROGRESS;
+            if (autoSub) {
+                examAttemptService.finalizeAttempt(attempt, AttemptStatus.AUTO_SUBMITTED, "MAXIMUM_WARNINGS_REACHED");
+            }
+            violationService.broadcastAttemptAlert(attempt, savedV, totalCount, autoSub);
+            if (!autoSub) {
+                messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+            }
         }
 
         ViolationDto.Response vDto = violationService.toDto(savedV);
@@ -771,8 +833,9 @@ public class ProctoringMonitorService {
         if (attempt != null) {
             attempt.setTabSwitchCount(incidentNum);
             long totalForAttempt = violationRepo.countByAttemptId(attempt.getId());
-            attempt.setViolationCount((int) totalForAttempt);
-            if (incidentNum >= 3 || totalForAttempt >= 5) attempt.setRiskLevel(RiskLevel.HIGH);
+            int totalCount = (int) totalForAttempt;
+            attempt.setViolationCount(totalCount);
+            if (incidentNum >= 3 || totalForAttempt >= violationService.getMaxWarnings()) attempt.setRiskLevel(RiskLevel.HIGH);
             else if (attempt.getRiskLevel() == RiskLevel.LOW) attempt.setRiskLevel(RiskLevel.MEDIUM);
             attemptRepo.save(attempt);
 
@@ -781,8 +844,15 @@ public class ProctoringMonitorService {
                 examAttemptService.submit(attempt.getId(), true, "TAB_SWITCH_LIMIT_EXCEEDED");
                 autoSubmitted = true;
                 policyAction = "AUTO_SUBMITTED";
+            } else if (totalForAttempt >= violationService.getMaxWarnings() && attempt.getStatus() == AttemptStatus.IN_PROGRESS) {
+                examAttemptService.finalizeAttempt(attempt, AttemptStatus.AUTO_SUBMITTED, "MAXIMUM_WARNINGS_REACHED");
+                autoSubmitted = true;
+                policyAction = "AUTO_SUBMITTED";
             }
-            messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+            violationService.broadcastAttemptAlert(attempt, saved, totalCount, autoSubmitted);
+            if (!autoSubmitted) {
+                messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+            }
         }
 
         messagingTemplate.convertAndSend("/topic/violations", violationService.toDto(saved));

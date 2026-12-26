@@ -32,6 +32,13 @@ public class ResultDto {
         private PublicationStatus publicationStatus;
         private LocalDateTime publishedAt;
         private LocalDateTime evaluatedAt;
+        private String submissionReason;
+        private LocalDateTime submittedAt;
+        private Integer violationCount;
+        private Integer maxWarnings;
+        private String submissionSummaryMessage;
+        private List<ExamAttemptDto.ViolationCountItem> violationBreakdown;
+        private List<ExamAttemptDto.ViolationTimelineItem> violationTimeline;
 
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
@@ -73,6 +80,20 @@ public class ResultDto {
         public void setPublishedAt(LocalDateTime publishedAt) { this.publishedAt = publishedAt; }
         public LocalDateTime getEvaluatedAt() { return evaluatedAt; }
         public void setEvaluatedAt(LocalDateTime evaluatedAt) { this.evaluatedAt = evaluatedAt; }
+        public String getSubmissionReason() { return submissionReason; }
+        public void setSubmissionReason(String submissionReason) { this.submissionReason = submissionReason; }
+        public LocalDateTime getSubmittedAt() { return submittedAt; }
+        public void setSubmittedAt(LocalDateTime submittedAt) { this.submittedAt = submittedAt; }
+        public Integer getViolationCount() { return violationCount; }
+        public void setViolationCount(Integer violationCount) { this.violationCount = violationCount; }
+        public Integer getMaxWarnings() { return maxWarnings; }
+        public void setMaxWarnings(Integer maxWarnings) { this.maxWarnings = maxWarnings; }
+        public String getSubmissionSummaryMessage() { return submissionSummaryMessage; }
+        public void setSubmissionSummaryMessage(String submissionSummaryMessage) { this.submissionSummaryMessage = submissionSummaryMessage; }
+        public List<ExamAttemptDto.ViolationCountItem> getViolationBreakdown() { return violationBreakdown; }
+        public void setViolationBreakdown(List<ExamAttemptDto.ViolationCountItem> violationBreakdown) { this.violationBreakdown = violationBreakdown; }
+        public List<ExamAttemptDto.ViolationTimelineItem> getViolationTimeline() { return violationTimeline; }
+        public void setViolationTimeline(List<ExamAttemptDto.ViolationTimelineItem> violationTimeline) { this.violationTimeline = violationTimeline; }
     }
 
     public record AnswerDetailView(
@@ -118,7 +139,11 @@ public class ResultDto {
         Integer totalMarks,
         BigDecimal percentage,
         PublicationStatus publicationStatus,
-        Integer subjectivePendingCount
+        Integer subjectivePendingCount,
+        Integer maxWarnings,
+        String submissionSummaryMessage,
+        List<ExamAttemptDto.ViolationCountItem> violationBreakdown,
+        List<ExamAttemptDto.ViolationTimelineItem> violationTimeline
     ) {}
 
     public record OfficerExamReportResponse(

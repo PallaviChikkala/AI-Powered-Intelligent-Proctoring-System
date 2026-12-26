@@ -11,22 +11,36 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @Service
 public class StorageService {
 
+    public enum FileDeleteResult { DELETED, MISSING, FAILED }
+
+    private static final Pattern ATTEMPT_IN_FILENAME = Pattern.compile("_att(\\d+)(?:_|\\.)");
+
     private static final Set<String> ALLOWED_IMAGE_EXTENSIONS = Set.of("png", "jpg", "jpeg", "webp");
     private static final Set<String> ALLOWED_IMAGE_CONTENT_TYPES = Set.of("image/png", "image/jpeg", "image/jpg", "image/webp");
     private static final long MAX_QUESTION_IMAGE_BYTES = 5L * 1024L * 1024L; // 5 MB
-    private static final Set<String> ALLOWED_DOC_EXTENSIONS = Set.of("pdf", "doc", "docx", "txt");
+    private static final Set<String> ALLOWED_DOC_EXTENSIONS = Set.of("pdf", "doc", "docx", "txt", "xlsx", "xls");
 
     @Value("${app.storage.provider:LOCAL}")
     private String provider;
 
     @Value("${app.storage.local-dir:uploads}")
     private String localDir;
+
+    @Value("${app.storage.scan-fallback-dirs:true}")
+    private boolean scanFallbackDirs;
 
     public record StoredFile(String url, String provider, String originalFilename) {}
 
@@ -122,7 +136,7 @@ public class StorageService {
 
     public StoredFile storeDocument(MultipartFile file, String folder) {
         return storeWithAllowlist(file, folder, ALLOWED_DOC_EXTENSIONS,
-                "Only PDF, DOC, DOCX, or TXT study material files are permitted.");
+                "Only PDF, DOC, DOCX, XLSX, XLS, or TXT files are permitted.");
     }
 
     public StoredFile storeImageBytes(byte[] bytes, String folder, String filenameHint) {
@@ -156,6 +170,17 @@ public class StorageService {
         }
     }
 
+    private List<Path> getUploadBases() {
+        Set<Path> unique = new LinkedHashSet<>();
+        unique.add(Paths.get(localDir).toAbsolutePath().normalize());
+        if (scanFallbackDirs) {
+            unique.add(Paths.get("uploads").toAbsolutePath().normalize());
+            unique.add(Paths.get("backend", "uploads").toAbsolutePath().normalize());
+            unique.add(Paths.get("..", "uploads").toAbsolutePath().normalize());
+        }
+        return List.copyOf(unique);
+    }
+
     public Path resolveLocalPath(String url) {
         if (url == null || !url.startsWith("/uploads/")) {
             return null;
@@ -166,13 +191,7 @@ public class StorageService {
         }
         // Check configured localDir plus common repo-root/backend fallback directories
         // so evidence written before path unification remains resolvable.
-        Path[] bases = new Path[] {
-                Paths.get(localDir).toAbsolutePath().normalize(),
-                Paths.get("uploads").toAbsolutePath().normalize(),
-                Paths.get("backend", "uploads").toAbsolutePath().normalize(),
-                Paths.get("..", "uploads").toAbsolutePath().normalize()
-        };
-        for (Path base : bases) {
+        for (Path base : getUploadBases()) {
             Path target = base.resolve(relative).normalize();
             if (target.startsWith(base) && Files.exists(target)) {
                 return target;
@@ -183,19 +202,222 @@ public class StorageService {
         return fallback.startsWith(defaultBase) ? fallback : null;
     }
 
-    public void deleteLocalFileIfPresent(String url) {
+    public boolean evidenceFileExists(String url) {
         if (url == null || !url.startsWith("/uploads/")) {
-            return;
+            return false;
         }
-        try {
-            String relative = url.substring("/uploads/".length());
-            Path base = Paths.get(localDir).toAbsolutePath().normalize();
+        String relative = url.substring("/uploads/".length()).replace('\\', '/');
+        if (relative.contains("..") || relative.isBlank()) {
+            return false;
+        }
+        for (Path base : getUploadBases()) {
             Path target = base.resolve(relative).normalize();
-            if (target.startsWith(base)) {
-                Files.deleteIfExists(target);
+            if (target.startsWith(base) && Files.isRegularFile(target)) {
+                return true;
             }
-        } catch (IOException ignored) {
         }
+        return false;
+    }
+
+    public List<String> getEvidenceDirectories() {
+        List<String> dirs = new java.util.ArrayList<>();
+        for (Path base : getUploadBases()) {
+            Path evidenceDir = base.resolve("evidence").normalize();
+            if (evidenceDir.startsWith(base) && Files.isDirectory(evidenceDir)) {
+                dirs.add(evidenceDir.toString());
+            }
+        }
+        return dirs;
+    }
+
+    public int countAllOrphanEvidenceFiles(Set<String> preservedFilenames) {
+        int count = 0;
+        Set<String> safePreserved = preservedFilenames != null ? preservedFilenames : Set.of();
+        for (Path base : getUploadBases()) {
+            Path evidenceDir = base.resolve("evidence").normalize();
+            if (!evidenceDir.startsWith(base) || !Files.isDirectory(evidenceDir)) {
+                continue;
+            }
+            try (Stream<Path> stream = Files.list(evidenceDir)) {
+                for (Path file : stream.filter(Files::isRegularFile).toList()) {
+                    if (!safePreserved.contains(file.getFileName().toString())) {
+                        count++;
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return count;
+    }
+
+    public int countAttemptOrphanEvidenceFiles(Set<Long> attemptIds, Set<String> preservedFilenames) {
+        if (attemptIds == null || attemptIds.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        Set<String> safePreserved = preservedFilenames != null ? preservedFilenames : Set.of();
+        for (Path base : getUploadBases()) {
+            Path evidenceDir = base.resolve("evidence").normalize();
+            if (!evidenceDir.startsWith(base) || !Files.isDirectory(evidenceDir)) {
+                continue;
+            }
+            try (Stream<Path> stream = Files.list(evidenceDir)) {
+                for (Path file : stream.filter(Files::isRegularFile).toList()) {
+                    String name = file.getFileName().toString();
+                    if (safePreserved.contains(name)) {
+                        continue;
+                    }
+                    Matcher m = ATTEMPT_IN_FILENAME.matcher(name);
+                    if (!m.find()) {
+                        continue;
+                    }
+                    try {
+                        if (attemptIds.contains(Long.parseLong(m.group(1)))) {
+                            count++;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        return count;
+    }
+
+    public FileDeleteResult deleteEvidenceFileWithResult(String url) {
+        if (url == null || !url.startsWith("/uploads/")) {
+            return FileDeleteResult.MISSING;
+        }
+        String relative = url.substring("/uploads/".length()).replace('\\', '/');
+        if (relative.contains("..") || relative.isBlank()) {
+            return FileDeleteResult.FAILED;
+        }
+        boolean deletedAny = false;
+        boolean failedAny = false;
+        for (Path base : getUploadBases()) {
+            try {
+                Path target = base.resolve(relative).normalize();
+                if (target.startsWith(base) && Files.exists(target)) {
+                    boolean deleted = Files.deleteIfExists(target);
+                    if (Files.exists(target)) {
+                        failedAny = true;
+                    } else if (deleted) {
+                        deletedAny = true;
+                    }
+                }
+            } catch (IOException ex) {
+                failedAny = true;
+            }
+        }
+        if (failedAny) {
+            return FileDeleteResult.FAILED;
+        }
+        return deletedAny ? FileDeleteResult.DELETED : FileDeleteResult.MISSING;
+    }
+
+    public boolean deleteLocalFileIfPresent(String url) {
+        return deleteEvidenceFileWithResult(url) == FileDeleteResult.DELETED;
+    }
+
+    /**
+     * Deletes orphaned regular files directly inside every supported "<base>/evidence" directory.
+     * Never touches question-images, id-cards, or documents.
+     */
+    public Map<String, Integer> purgeAllOrphanEvidenceFiles(Set<String> preservedFilenames) {
+        int deleted = 0;
+        int failed = 0;
+        Set<String> safePreserved = preservedFilenames != null ? preservedFilenames : Set.of();
+        for (Path base : getUploadBases()) {
+            Path evidenceDir = base.resolve("evidence").normalize();
+            if (!evidenceDir.startsWith(base) || !Files.isDirectory(evidenceDir)) {
+                continue;
+            }
+            try (Stream<Path> stream = Files.list(evidenceDir)) {
+                List<Path> files = stream.filter(Files::isRegularFile).toList();
+                for (Path file : files) {
+                    String name = file.getFileName().toString();
+                    if (safePreserved.contains(name)) {
+                        continue;
+                    }
+                    try {
+                        boolean removed = Files.deleteIfExists(file);
+                        if (Files.exists(file)) {
+                            failed++;
+                        } else if (removed) {
+                            deleted++;
+                        }
+                    } catch (IOException ex) {
+                        failed++;
+                    }
+                }
+            } catch (IOException ex) {
+                failed++;
+            }
+        }
+        Map<String, Integer> stats = new LinkedHashMap<>();
+        stats.put("deleted", deleted);
+        stats.put("failed", failed);
+        return stats;
+    }
+
+    /**
+     * Deletes orphaned evidence files inside "<base>/evidence" whose filename references
+     * one of the given attemptIds (e.g., "_att12_" or "_att12."), skipping preservedFilenames.
+     */
+    public Map<String, Integer> purgeAttemptEvidenceFiles(Set<Long> attemptIds, Set<String> preservedFilenames) {
+        int deleted = 0;
+        int failed = 0;
+        if (attemptIds == null || attemptIds.isEmpty()) {
+            Map<String, Integer> empty = new LinkedHashMap<>();
+            empty.put("deleted", 0);
+            empty.put("failed", 0);
+            return empty;
+        }
+        Set<String> safePreserved = preservedFilenames != null ? preservedFilenames : Set.of();
+        for (Path base : getUploadBases()) {
+            Path evidenceDir = base.resolve("evidence").normalize();
+            if (!evidenceDir.startsWith(base) || !Files.isDirectory(evidenceDir)) {
+                continue;
+            }
+            try (Stream<Path> stream = Files.list(evidenceDir)) {
+                List<Path> files = stream.filter(Files::isRegularFile).toList();
+                for (Path file : files) {
+                    String name = file.getFileName().toString();
+                    if (safePreserved.contains(name)) {
+                        continue;
+                    }
+                    Matcher m = ATTEMPT_IN_FILENAME.matcher(name);
+                    if (!m.find()) {
+                        continue;
+                    }
+                    long fileAttemptId;
+                    try {
+                        fileAttemptId = Long.parseLong(m.group(1));
+                    } catch (NumberFormatException ignored) {
+                        continue;
+                    }
+                    if (!attemptIds.contains(fileAttemptId)) {
+                        continue;
+                    }
+                    try {
+                        boolean removed = Files.deleteIfExists(file);
+                        if (Files.exists(file)) {
+                            failed++;
+                        } else if (removed) {
+                            deleted++;
+                        }
+                    } catch (IOException ex) {
+                        failed++;
+                    }
+                }
+            } catch (IOException ex) {
+                failed++;
+            }
+        }
+        Map<String, Integer> stats = new LinkedHashMap<>();
+        stats.put("deleted", deleted);
+        stats.put("failed", failed);
+        return stats;
     }
 
     private StoredFile storeWithAllowlist(

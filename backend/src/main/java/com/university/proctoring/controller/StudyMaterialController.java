@@ -40,10 +40,26 @@ public class StudyMaterialController {
     public ApiResponse<StudyMaterialDto.Response> extractPdf(
             @RequestParam(required = false) String title,
             @RequestParam(required = false) String subject,
-            @RequestParam("file") MultipartFile file
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false) Integer startQuestion,
+            @RequestParam(required = false) Integer endQuestion,
+            @RequestParam(required = false) String individualNumbers
     ) {
-        return ApiResponse.ok("Exact questions extracted from PDF",
-                studyMaterialService.extractPdfQuestionPaper(title, subject, file));
+        return ApiResponse.ok("Exact questions extracted from document",
+                studyMaterialService.extractQuestionDocument(title, subject, file, startQuestion, endQuestion, individualNumbers));
+    }
+
+    @PostMapping(value = "/extract-document", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<StudyMaterialDto.Response> extractDocument(
+            @RequestParam(required = false) String title,
+            @RequestParam(required = false) String subject,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(required = false) Integer startQuestion,
+            @RequestParam(required = false) Integer endQuestion,
+            @RequestParam(required = false) String individualNumbers
+    ) {
+        return ApiResponse.ok("Exact questions extracted from document",
+                studyMaterialService.extractQuestionDocument(title, subject, file, startQuestion, endQuestion, individualNumbers));
     }
 
     @GetMapping("/{id}/pages/{pageNumber}")

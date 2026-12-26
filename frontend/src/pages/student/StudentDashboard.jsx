@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -19,11 +19,6 @@ import {
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
-
-const FeatureScene3D = lazy(() => import('../../components/3d/FeatureScene3D'));
 
 function getTimeGreeting() {
   const hr = new Date().getHours();
@@ -131,19 +126,11 @@ export default function StudentDashboard() {
 
   return (
     <div className="space-y-6">
-      <Scene3DBanner
-        scene="student-dashboard"
-        badge="3D Academic Environment"
-        title="Candidate Placement Workspace"
-        subtitle="Explore your upcoming proctored assessments, readiness status, and academic progress in real time."
-      />
-
-      {/* 3D Welcome & Profile Hero Card */}
-      <SectionReveal3D>
-        <TiltCard3D className="glass-3d p-5 sm:p-6" maxTilt={3.5}>
+      {/* Welcome & Profile Hero Card */}
+      <div className="enterprise-card p-5 sm:p-6">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
             <div className="flex items-start sm:items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-primary text-white flex items-center justify-center text-lg font-bold shrink-0 shadow-lg icon-badge-3d">
+              <div className="w-14 h-14 rounded-2xl bg-primary text-white flex items-center justify-center text-lg font-bold shrink-0 shadow-lg">
                 {getInitials(student.fullName)}
               </div>
               <div className="min-w-0">
@@ -163,11 +150,6 @@ export default function StudentDashboard() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-3 lg:pt-0 border-t lg:border-t-0 border-border">
-              <div className="hidden xl:block w-16 h-16">
-                <Suspense fallback={null}>
-                  <FeatureScene3D variant="exam-cube" className="w-16 h-16" />
-                </Suspense>
-              </div>
               <div className="px-3.5 py-2 rounded-xl bg-surface-alt/80 border border-border flex items-center gap-2.5 shadow-sm">
                 {idStatus === 'VERIFIED' ? (
                   <ShieldCheck className="w-4 h-4 text-success shrink-0" />
@@ -196,12 +178,10 @@ export default function StudentDashboard() {
               )}
             </div>
           </div>
-        </TiltCard3D>
-      </SectionReveal3D>
+      </div>
 
       {/* Mobile-First Quick Access Feature Grid */}
-      <SectionReveal3D delay={0.05}>
-        <section className="enterprise-card p-4 sm:p-5">
+      <section className="enterprise-card p-4 sm:p-5">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Quick Access
@@ -222,7 +202,7 @@ export default function StudentDashboard() {
                       {item.badge}
                     </span>
                   )}
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center icon-badge-3d ${item.tone}`}>
+                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${item.tone}`}>
                     <Icon className="w-4 h-4" />
                   </div>
                   <span className="text-xs font-medium text-ink leading-tight">{item.label}</span>
@@ -230,13 +210,12 @@ export default function StudentDashboard() {
               );
             })}
           </div>
-        </section>
-      </SectionReveal3D>
+      </section>
 
       {/* Varied Dashboard Cards: Assessment Progress + Key Counts */}
-      <SectionReveal3D delay={0.1} className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Progress Card */}
-        <TiltCard3D className="p-5 flex flex-col justify-between" maxTilt={5}>
+        <div className="enterprise-card p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-ink">Assessment Progress</h3>
@@ -267,9 +246,9 @@ export default function StudentDashboard() {
               <p className="text-[11px] text-ink-muted">Results</p>
             </div>
           </div>
-        </TiltCard3D>
+        </div>
 
-        {/* Upcoming & Active Examinations as 3D Cards */}
+        {/* Upcoming & Active Examinations */}
         <div className="lg:col-span-2 enterprise-card p-5 space-y-3.5">
           <div className="flex items-center justify-between">
             <div>
@@ -288,10 +267,9 @@ export default function StudentDashboard() {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {[...activeExaminations, ...upcomingExaminations].slice(0, 4).map((exam) => (
-                <TiltCard3D
+                <div
                   key={exam.id}
-                  className="p-4 bg-surface-alt/40 flex flex-col justify-between gap-3"
-                  maxTilt={6}
+                  className="enterprise-card p-4 bg-surface-alt/40 flex flex-col justify-between gap-3"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -316,17 +294,26 @@ export default function StudentDashboard() {
                     <Link to={`/student/readiness/${exam.id}`} className="btn-primary w-full text-xs py-1.5 min-h-[34px]">
                       Start Readiness Check
                     </Link>
+                  ) : exam.status === 'SCHEDULED' || exam.status === 'PUBLISHED' ? (
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] text-ink-muted font-medium">
+                        Scheduled for {new Date(exam.startTime).toLocaleString()}
+                      </span>
+                      <Link to={`/student/readiness/${exam.id}`} className="btn-secondary w-full text-xs py-1.5 min-h-[34px]">
+                        Complete Verification Early
+                      </Link>
+                    </div>
                   ) : (
                     <span className="text-[11px] text-ink-muted font-medium">
                       Scheduled for {new Date(exam.startTime).toLocaleString()}
                     </span>
                   )}
-                </TiltCard3D>
+                </div>
               ))}
             </div>
           )}
         </div>
-      </SectionReveal3D>
+      </div>
 
       {/* Bottom 3-Column Card Grid: Results, Notifications, Recent Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

@@ -75,6 +75,9 @@ public class ExamAttempt {
     @Column(name = "submission_reason", length = 48)
     private String submissionReason;
 
+    @Column(name = "submission_summary_json", columnDefinition = "TEXT")
+    private String submissionSummaryJson;
+
     @Column(name = "live_face_count")
     private Integer liveFaceCount = 0;
 
@@ -98,6 +101,39 @@ public class ExamAttempt {
 
     @Column(name = "ai_last_analyzed_at")
     private LocalDateTime aiLastAnalyzedAt;
+
+    @Column(name = "seb_verified", nullable = false)
+    private Boolean sebVerified = false;
+
+    @Column(name = "seb_mode", length = 32)
+    private String sebMode = "BROWSER_MONITORED";
+
+    @Column(name = "battery_start_percent")
+    private Integer batteryStartPercent;
+
+    @Column(name = "battery_end_percent")
+    private Integer batteryEndPercent;
+
+    @Column(name = "battery_last_percent")
+    private Integer batteryLastPercent;
+
+    @Column(name = "battery_charging")
+    private Boolean batteryCharging;
+
+    @Column(name = "battery_api_available")
+    private Boolean batteryApiAvailable;
+
+    @Column(name = "connection_interruptions_count", nullable = false)
+    private Integer connectionInterruptionsCount = 0;
+
+    @Column(name = "last_latency_ms")
+    private Integer lastLatencyMs;
+
+    @Column(name = "last_connection_type", length = 32)
+    private String lastConnectionType;
+
+    @Column(name = "network_events_json", columnDefinition = "TEXT")
+    private String networkEventsJson;
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -137,6 +173,8 @@ public class ExamAttempt {
     public void setScreenShareInterruptionCount(Integer screenShareInterruptionCount) { this.screenShareInterruptionCount = screenShareInterruptionCount; }
     public String getSubmissionReason() { return submissionReason; }
     public void setSubmissionReason(String submissionReason) { this.submissionReason = submissionReason; }
+    public String getSubmissionSummaryJson() { return submissionSummaryJson; }
+    public void setSubmissionSummaryJson(String submissionSummaryJson) { this.submissionSummaryJson = submissionSummaryJson; }
     public Integer getLiveFaceCount() { return liveFaceCount; }
     public void setLiveFaceCount(Integer liveFaceCount) { this.liveFaceCount = liveFaceCount; }
     public String getLiveFaceStatus() { return liveFaceStatus; }
@@ -153,4 +191,26 @@ public class ExamAttempt {
     public void setAiServiceStatus(String aiServiceStatus) { this.aiServiceStatus = aiServiceStatus; }
     public LocalDateTime getAiLastAnalyzedAt() { return aiLastAnalyzedAt; }
     public void setAiLastAnalyzedAt(LocalDateTime aiLastAnalyzedAt) { this.aiLastAnalyzedAt = aiLastAnalyzedAt; }
+    public Boolean getSebVerified() { return sebVerified; }
+    public void setSebVerified(Boolean sebVerified) { this.sebVerified = sebVerified; }
+    public String getSebMode() { return sebMode; }
+    public void setSebMode(String sebMode) { this.sebMode = sebMode; }
+    public Integer getBatteryStartPercent() { return batteryStartPercent; }
+    public void setBatteryStartPercent(Integer batteryStartPercent) { this.batteryStartPercent = batteryStartPercent; }
+    public Integer getBatteryEndPercent() { return batteryEndPercent; }
+    public void setBatteryEndPercent(Integer batteryEndPercent) { this.batteryEndPercent = batteryEndPercent; }
+    public Integer getBatteryLastPercent() { return batteryLastPercent; }
+    public void setBatteryLastPercent(Integer batteryLastPercent) { this.batteryLastPercent = batteryLastPercent; }
+    public Boolean getBatteryCharging() { return batteryCharging; }
+    public void setBatteryCharging(Boolean batteryCharging) { this.batteryCharging = batteryCharging; }
+    public Boolean getBatteryApiAvailable() { return batteryApiAvailable; }
+    public void setBatteryApiAvailable(Boolean batteryApiAvailable) { this.batteryApiAvailable = batteryApiAvailable; }
+    public Integer getConnectionInterruptionsCount() { return connectionInterruptionsCount; }
+    public void setConnectionInterruptionsCount(Integer connectionInterruptionsCount) { this.connectionInterruptionsCount = connectionInterruptionsCount; }
+    public Integer getLastLatencyMs() { return lastLatencyMs; }
+    public void setLastLatencyMs(Integer lastLatencyMs) { this.lastLatencyMs = lastLatencyMs; }
+    public String getLastConnectionType() { return lastConnectionType; }
+    public void setLastConnectionType(String lastConnectionType) { this.lastConnectionType = lastConnectionType; }
+    public String getNetworkEventsJson() { return networkEventsJson; }
+    public void setNetworkEventsJson(String networkEventsJson) { this.networkEventsJson = networkEventsJson; }
 }

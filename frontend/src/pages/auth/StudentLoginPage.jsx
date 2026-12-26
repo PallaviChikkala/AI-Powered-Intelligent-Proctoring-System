@@ -1,11 +1,8 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, GraduationCap, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { api } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-
-const PageEnvironment3D = lazy(() => import('../../components/3d/PageEnvironment3D'));
 
 export default function StudentLoginPage() {
   const navigate = useNavigate();
@@ -140,11 +137,11 @@ export default function StudentLoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-canvas bg-grid-3d flex items-center justify-center p-4 sm:p-6">
-      <div className="max-w-5xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-        {/* Left 3D Student Branding */}
-        <div className="lg:col-span-6 space-y-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface/80 text-xs font-semibold text-primary">
+    <div className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
+      <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+        {/* Left Student Branding */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface text-xs font-semibold text-primary">
             <GraduationCap className="w-4 h-4" />
             <span>UniProctor • Student Portal</span>
           </div>
@@ -154,16 +151,11 @@ export default function StudentLoginPage() {
           <p className="text-sm text-ink-muted leading-relaxed">
             Welcome to UniProctor – Your University Placement Assessment Portal.
           </p>
-          <div className="rounded-2xl border border-border glass-3d overflow-hidden h-[240px] sm:h-[280px]">
-            <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-ink-muted">Loading 3D Scene...</div>}>
-              <PageEnvironment3D scene="student-dashboard" className="h-full" />
-            </Suspense>
-          </div>
         </div>
 
         {/* Right Login Form */}
-        <div className="lg:col-span-6">
-          <TiltCard3D className="glass-3d p-6 sm:p-8 space-y-5" maxTilt={3}>
+        <div className="lg:col-span-7">
+          <div className="enterprise-card p-6 sm:p-8 space-y-5">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-primary text-white flex items-center justify-center">
@@ -252,13 +244,13 @@ export default function StudentLoginPage() {
               <br />
               Initial password is the part of your registered email before <span className="font-mono font-semibold">@</span>.
             </div>
-          </TiltCard3D>
+          </div>
         </div>
       </div>
 
       {forceChangeOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
             <div className="border-b border-border pb-2.5">
               <h3 className="font-bold text-sm text-ink flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-primary" /> Change Temporary Password
@@ -297,7 +289,7 @@ export default function StudentLoginPage() {
 
       {activateOpen && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
               <h3 className="font-bold text-sm text-ink flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-secondary" /> First-Time Student Activation
@@ -352,7 +344,7 @@ export default function StudentLoginPage() {
 
       {forgotOpen && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card glass-3d max-w-md w-full p-6 space-y-4">
+          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-2.5">
               <h3 className="font-bold text-sm text-ink flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-primary" /> Student Password Reset

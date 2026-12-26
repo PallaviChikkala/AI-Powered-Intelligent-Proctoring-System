@@ -4,10 +4,8 @@ import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
-import TiltCard3D from '../../components/3d/TiltCard3D';
-import StatCard3D from '../../components/3d/StatCard3D';
-import SectionReveal3D from '../../components/3d/SectionReveal3D';
-import Scene3DBanner from '../../components/3d/Scene3DBanner';
+import SubmissionSummaryCard from '../../components/SubmissionSummaryCard';
+import StatCard from '../../components/StatCard';
 
 export default function StudentHistoryPage() {
   const { selectedStudentId } = usePortal();
@@ -52,23 +50,16 @@ export default function StudentHistoryPage() {
       <PageHeader
         eyebrow="Candidate Audit Log"
         title="Examination History"
-        description="Complete 3D audit trail of placement examination attempts, timestamps, and proctoring integrity review statuses."
+        description="Complete audit trail of placement examination attempts, timestamps, and proctoring integrity review statuses."
       />
 
-      <Scene3DBanner
-        scene="student-history"
-        badge="3D Spatial Timeline"
-        title="Assessment Attempt Timeline"
-        subtitle="Review every recorded examination attempt, submission timestamp, and proctoring risk status."
-      />
-
-      {/* 3D History KPIs */}
-      <SectionReveal3D className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard3D label="Total Attempts" value={stats.total} icon={History} tone="text-primary bg-primary/10" />
-        <StatCard3D label="Completed" value={stats.submitted} icon={CheckCircle2} tone="text-success bg-emerald-500/10" />
-        <StatCard3D label="Clean Sessions" value={stats.lowRisk} icon={ShieldCheck} tone="text-secondary bg-secondary/10" />
-        <StatCard3D label="Total Alerts" value={stats.alerts} icon={AlertTriangle} tone="text-warning bg-amber-500/10" />
-      </SectionReveal3D>
+      {/* History KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard label="Total Attempts" value={stats.total} icon={History} tone="text-primary bg-primary/10" />
+        <StatCard label="Completed" value={stats.submitted} icon={CheckCircle2} tone="text-success bg-emerald-500/10" />
+        <StatCard label="Clean Sessions" value={stats.lowRisk} icon={ShieldCheck} tone="text-secondary bg-secondary/10" />
+        <StatCard label="Total Alerts" value={stats.alerts} icon={AlertTriangle} tone="text-warning bg-amber-500/10" />
+      </div>
 
       {/* Search & Filter */}
       <div className="enterprise-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -99,7 +90,7 @@ export default function StudentHistoryPage() {
         </div>
       </div>
 
-      {/* 3D Attempt Cards */}
+      {/* Attempt Cards */}
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[1, 2].map((i) => (
@@ -107,13 +98,13 @@ export default function StudentHistoryPage() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <TiltCard3D className="p-10 text-center text-sm text-ink-muted" maxTilt={2}>
+        <div className="enterprise-card p-10 text-center text-sm text-ink-muted">
           No examination attempts recorded for the current filter.
-        </TiltCard3D>
+        </div>
       ) : (
-        <SectionReveal3D className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filtered.map((h) => (
-            <TiltCard3D key={h.attemptId} className="p-5 space-y-3" maxTilt={5}>
+            <div key={h.attemptId} className="enterprise-card p-5 space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
@@ -152,9 +143,24 @@ export default function StudentHistoryPage() {
                   <StatusBadge status={h.riskLevel} />
                 </div>
               </div>
-            </TiltCard3D>
+
+              {(h.status === 'SUBMITTED' || h.status === 'AUTO_SUBMITTED') && (
+                <SubmissionSummaryCard
+                  status={h.status}
+                  submissionReason={h.submissionReason}
+                  submissionSummaryMessage={h.submissionSummaryMessage}
+                  violationCount={h.violationCount}
+                  maxWarnings={h.maxWarnings || 5}
+                  submittedAt={h.submittedAt}
+                  violationBreakdown={h.violationBreakdown}
+                  violationTimeline={h.violationTimeline}
+                  compact={h.status === 'SUBMITTED'}
+                  hideTechnicalDetails={true}
+                />
+              )}
+            </div>
           ))}
-        </SectionReveal3D>
+        </div>
       )}
     </div>
   );
