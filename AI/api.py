@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from AI.diagram_generation import generate_diagram_for_question
@@ -711,7 +712,12 @@ async def analyze_monitoring_frame(
     attemptId: str = Form(...),
 ) -> Dict[str, Any]:
     data = await file.read()
-    return live_proctoring_engine.analyze_frame(attempt_id=str(attemptId), image_bytes=data)
+    # Run synchronous CPU-bound model inference in worker threadpool so the asyncio event loop stays responsive
+    return await run_in_threadpool(
+        live_proctoring_engine.analyze_frame,
+        attempt_id=str(attemptId),
+        image_bytes=data,
+    )
 
 
 @app.post("/v1/monitoring/close-session")

@@ -239,6 +239,18 @@ export default function StudentExaminations() {
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
+              {selectedExam.subject && (
+                <div className="p-3 rounded-xl bg-surface-alt border border-border col-span-2">
+                  <span className="text-ink-muted block">Subject</span>
+                  <strong className="text-ink">{selectedExam.subject}</strong>
+                </div>
+              )}
+              {selectedExam.description && (
+                <div className="p-3 rounded-xl bg-surface-alt border border-border col-span-2">
+                  <span className="text-ink-muted block">Description</span>
+                  <p className="text-ink mt-1 leading-relaxed">{selectedExam.description}</p>
+                </div>
+              )}
               <div className="p-3 rounded-xl bg-surface-alt border border-border">
                 <span className="text-ink-muted block">Duration</span>
                 <strong className="text-ink">{selectedExam.durationMinutes} minutes</strong>
@@ -249,7 +261,7 @@ export default function StudentExaminations() {
               </div>
               <div className="p-3 rounded-xl bg-surface-alt border border-border col-span-2">
                 <span className="text-ink-muted block">Instructions</span>
-                <p className="text-ink mt-1 leading-relaxed">
+                <p className="text-ink mt-1 leading-relaxed whitespace-pre-line">
                   {selectedExam.instructions ||
                     'Complete all readiness verification checks (Email OTP, Camera, Microphone, Screen Share) before starting. Answers auto-save automatically.'}
                 </p>

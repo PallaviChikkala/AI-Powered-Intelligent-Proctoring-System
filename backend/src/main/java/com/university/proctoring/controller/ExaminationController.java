@@ -35,9 +35,12 @@ public class ExaminationController {
 
     @GetMapping("/student/{studentId}")
     @RequiredRole({"ROLE_STUDENT", "ROLE_PLACEMENT_OFFICER"})
-    public ApiResponse<List<ExaminationDto.Response>> listForStudent(@PathVariable Long studentId) {
+    public ResponseEntity<ApiResponse<List<ExaminationDto.Response>>> listForStudent(@PathVariable Long studentId) {
         Long authorizedId = SecurityUtils.resolveAuthorizedStudentId(studentId);
-        return ApiResponse.ok(examinationService.listForStudent(authorizedId));
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                .header("Pragma", "no-cache")
+                .body(ApiResponse.ok(examinationService.listForStudent(authorizedId)));
     }
 
     @GetMapping("/{id}")
@@ -88,17 +91,25 @@ public class ExaminationController {
         return ApiResponse.ok("Examination deleted successfully", result);
     }
 
-    @DeleteMapping
+    @PostMapping("/delete-all")
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
-    public ApiResponse<java.util.Map<String, Object>> deleteAllExaminations(
-            @RequestParam(name = "confirm", required = false) String confirm
+    public ApiResponse<java.util.Map<String, Object>> deleteAllExaminationsWithPassword(
+            @Valid @RequestBody ExaminationDto.DeleteAllRequest req
     ) {
-        java.util.Map<String, Object> result = examinationService.deleteAllExaminations(confirm);
+        java.util.Map<String, Object> result = examinationService.deleteAllExaminationsWithPassword(req.password());
         int deleted = result.get("deletedCount") instanceof Number n ? n.intValue() : 0;
         int skipped = result.get("skippedActiveCount") instanceof Number n ? n.intValue() : 0;
         String msg = skipped > 0
                 ? "Deleted " + deleted + " examination(s). Skipped " + skipped + " active examination(s)."
                 : "Deleted " + deleted + " examination(s).";
         return ApiResponse.ok(msg, result);
+    }
+
+    @DeleteMapping
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<java.util.Map<String, Object>> deleteAllExaminations(
+            @RequestParam(name = "confirm", required = false) String confirm
+    ) {
+        return ApiResponse.ok(examinationService.deleteAllExaminations(confirm));
     }
 }

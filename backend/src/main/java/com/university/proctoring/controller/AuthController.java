@@ -85,13 +85,21 @@ public class AuthController {
     @PostMapping("/student/forgot-password")
     public ResponseEntity<ApiResponse<Void>> studentForgotPassword(@Valid @RequestBody AuthDto.ForgotPasswordRequest req) {
         authService.forgotPassword(req.email(), "STUDENT");
-        return ResponseEntity.ok(ApiResponse.ok("If the email is registered, a password reset OTP has been sent.", null));
+        return ResponseEntity.ok(ApiResponse.ok("If the email is registered, a password reset OTP is being sent.", null));
+    }
+
+    @PostMapping("/student/verify-reset-otp")
+    public ResponseEntity<ApiResponse<AuthDto.VerifyResetOtpResponse>> studentVerifyResetOtp(
+        @Valid @RequestBody AuthDto.VerifyResetOtpRequest req
+    ) {
+        AuthDto.VerifyResetOtpResponse resp = authService.verifyPasswordResetOtp(req.email(), "STUDENT", req.otp());
+        return ResponseEntity.ok(ApiResponse.ok("OTP verified. You may now set a new password.", resp));
     }
 
     @PostMapping("/student/reset-password")
     public ResponseEntity<ApiResponse<Void>> studentResetPassword(@Valid @RequestBody AuthDto.ResetPasswordRequest req) {
-        authService.resetPassword(req.email(), "STUDENT", req.otp(), req.newPassword());
-        return ResponseEntity.ok(ApiResponse.ok("Password updated successfully.", null));
+        authService.resetPassword(req.email(), "STUDENT", req.otp(), req.resetToken(), req.newPassword());
+        return ResponseEntity.ok(ApiResponse.ok("Password updated successfully. You can now sign in with your new password.", null));
     }
 
     @PostMapping("/officer/login")
@@ -113,13 +121,21 @@ public class AuthController {
     @PostMapping("/officer/forgot-password")
     public ResponseEntity<ApiResponse<Void>> officerForgotPassword(@Valid @RequestBody AuthDto.ForgotPasswordRequest req) {
         authService.forgotPassword(req.email(), "OFFICER");
-        return ResponseEntity.ok(ApiResponse.ok("If the email is registered, a password reset OTP has been sent.", null));
+        return ResponseEntity.ok(ApiResponse.ok("If the email is registered, a password reset OTP is being sent.", null));
+    }
+
+    @PostMapping("/officer/verify-reset-otp")
+    public ResponseEntity<ApiResponse<AuthDto.VerifyResetOtpResponse>> officerVerifyResetOtp(
+        @Valid @RequestBody AuthDto.VerifyResetOtpRequest req
+    ) {
+        AuthDto.VerifyResetOtpResponse resp = authService.verifyPasswordResetOtp(req.email(), "OFFICER", req.otp());
+        return ResponseEntity.ok(ApiResponse.ok("OTP verified. You may now set a new password.", resp));
     }
 
     @PostMapping("/officer/reset-password")
     public ResponseEntity<ApiResponse<Void>> officerResetPassword(@Valid @RequestBody AuthDto.ResetPasswordRequest req) {
-        authService.resetPassword(req.email(), "OFFICER", req.otp(), req.newPassword());
-        return ResponseEntity.ok(ApiResponse.ok("Password updated successfully.", null));
+        authService.resetPassword(req.email(), "OFFICER", req.otp(), req.resetToken(), req.newPassword());
+        return ResponseEntity.ok(ApiResponse.ok("Password updated successfully. You can now sign in with your new password.", null));
     }
 
     @PostMapping("/officer/invite")

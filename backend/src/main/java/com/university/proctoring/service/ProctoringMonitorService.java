@@ -12,6 +12,8 @@ import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.integration.AiEngineClient;
 import com.university.proctoring.repository.*;
 import com.university.proctoring.security.SecurityUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -24,6 +26,8 @@ import java.util.*;
 
 @Service
 public class ProctoringMonitorService {
+
+    private static final Logger log = LoggerFactory.getLogger(ProctoringMonitorService.class);
 
     private static final List<ViolationType> TAB_SWITCH_TYPES = List.of(
             ViolationType.TAB_SWITCH_DETECTED,
@@ -389,11 +393,16 @@ public class ProctoringMonitorService {
         return getPreExamStatus(examinationId, studentId);
     }
 
-    @Transactional
+    /**
+     * Intentionally NOT @Transactional across the outbound FastAPI HTTP call so live frame inference
+     * never holds a DB transaction/row snapshot or overwrites concurrent violation_count increments.
+     */
     public Map<String, Object> analyzeLiveFrame(Long attemptId, byte[] imageBytes, String filename) {
-        ExamAttempt attempt = attemptRepo.findById(attemptId)
+        ExamAttempt attempt = attemptRepo.findByIdWithDetails(attemptId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attempt not found: " + attemptId));
-        SecurityUtils.resolveAuthorizedStudentId(attempt.getStudent().getId());
+        Long studentId = attempt.getStudent().getId();
+        Long examinationId = attempt.getExamination().getId();
+        SecurityUtils.resolveAuthorizedStudentId(studentId);
         if (attempt.getStatus() != AttemptStatus.IN_PROGRESS) {
             aiEngineClient.closeMonitoringSession(attemptId);
             return Map.of(
@@ -407,15 +416,21 @@ public class ProctoringMonitorService {
         LocalDateTime now = LocalDateTime.now();
         Map<String, Object> analysis = aiEngineClient.analyzeMonitoringFrame(attemptId, imageBytes, filename);
         if (analysis == null) {
-            attempt.setAiServiceStatus("UNAVAILABLE");
-            attempt.setAiLastAnalyzedAt(now);
-            attemptRepo.save(attempt);
-            messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+            log.warn("AI monitoring frame analysis returned null for attempt {}; marking aiServiceStatus=UNAVAILABLE.", attemptId);
+            attemptRepo.markAiUnavailable(attemptId, now);
+            try {
+                attemptRepo.findByIdWithDetails(attemptId).ifPresent(fresh ->
+                        messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(fresh))
+                );
+            } catch (Exception wsEx) {
+                log.warn("Failed to broadcast UNAVAILABLE monitoring status for attempt {}: {}", attemptId, wsEx.getMessage());
+            }
             return Map.of(
                     "ok", false,
                     "aiServiceStatus", "UNAVAILABLE",
                     "detectionStatus", "UNAVAILABLE",
                     "phoneDetected", false,
+                    "error", "AI monitoring service did not return a response.",
                     "events", List.of()
             );
         }
@@ -441,17 +456,10 @@ public class ProctoringMonitorService {
         String gazeDir = analysis.get("gazeDirection") != null ? String.valueOf(analysis.get("gazeDirection")) : "UNKNOWN";
         String headDir = analysis.get("headPoseDirection") != null ? String.valueOf(analysis.get("headPoseDirection")) : "UNKNOWN";
 
-        attempt.setLiveFaceCount(faceCount);
-        attempt.setLiveFaceStatus(faceStatus);
-        attempt.setLivePhoneDetected(phoneDetected);
-        attempt.setLiveAdditionalPersonDetected(additionalPerson);
-        attempt.setLiveGazeDirection(gazeDir);
-        attempt.setLiveHeadPoseDirection(headDir);
-        attempt.setAiServiceStatus("ACTIVE");
-        attempt.setAiLastAnalyzedAt(now);
-        attempt.setLastHeartbeatAt(now);
-        attempt.setCameraActive(true);
-        attemptRepo.save(attempt);
+        // Atomic column-scoped update: NEVER overwrites violationCount, riskLevel, or status from a stale snapshot
+        attemptRepo.updateLiveAiTelemetry(
+                attemptId, faceCount, faceStatus, phoneDetected, additionalPerson, gazeDir, headDir, "ACTIVE", now
+        );
 
         List<ViolationDto.Response> emitted = new ArrayList<>();
         if (analysis.get("events") instanceof List<?> rawEvents) {
@@ -473,9 +481,9 @@ public class ProctoringMonitorService {
 
                     // Persist & push real-time alert FIRST so disk evidence writes never delay student warnings
                     ViolationDto.ReportRequest req = new ViolationDto.ReportRequest();
-                    req.setAttemptId(attempt.getId());
-                    req.setStudentId(attempt.getStudent().getId());
-                    req.setExaminationId(attempt.getExamination().getId());
+                    req.setAttemptId(attemptId);
+                    req.setStudentId(studentId);
+                    req.setExaminationId(examinationId);
                     req.setViolationType(type);
                     req.setSeverity(sev);
                     req.setSource(ViolationSource.AI_ENGINE);
@@ -496,7 +504,7 @@ public class ProctoringMonitorService {
                             && !b64.isBlank()) {
                         try {
                             byte[] rawImg = java.util.Base64.getDecoder().decode(b64);
-                            String hint = type.name().toLowerCase() + "_att" + attempt.getId() + ".jpg";
+                            String hint = type.name().toLowerCase() + "_att" + attemptId + ".jpg";
                             com.university.proctoring.util.StorageService.StoredFile stored =
                                     storageService.storeImageBytes(rawImg, "evidence", hint);
                             if (stored != null && stored.url() != null) {
@@ -514,16 +522,21 @@ public class ProctoringMonitorService {
             }
         }
 
-        // Always broadcast live telemetry update to officer dashboard
-        ExamAttempt refreshed = attemptRepo.findById(attemptId).orElse(attempt);
-        messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(refreshed));
+        // Always broadcast fresh live telemetry update to officer dashboard using authoritative DB count
+        ExamAttempt refreshed = attemptRepo.findByIdWithDetails(attemptId).orElse(attempt);
+        int authoritativeWarningCount = (int) violationRepo.countByAttemptId(attemptId);
+        try {
+            messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(refreshed));
+        } catch (Exception wsEx) {
+            log.warn("Failed to broadcast live monitoring telemetry for attempt {}: {}", attemptId, wsEx.getMessage());
+        }
 
         Map<String, Object> resp = new LinkedHashMap<>(analysis);
         resp.put("aiServiceStatus", "ACTIVE");
         resp.put("phoneDetected", phoneDetected);
         resp.put("persistedEvents", emitted);
         resp.put("attemptStatus", refreshed.getStatus().name());
-        resp.put("warningCount", refreshed.getViolationCount());
+        resp.put("warningCount", Math.max(refreshed.getViolationCount(), authoritativeWarningCount));
         resp.put("maxWarnings", violationService.getMaxWarnings());
         resp.put("deliveredAtMs", System.currentTimeMillis());
         if (refreshed.getStatus() == AttemptStatus.AUTO_SUBMITTED) {

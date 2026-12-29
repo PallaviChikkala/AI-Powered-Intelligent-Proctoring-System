@@ -221,6 +221,199 @@ class SpanAtom:
         return max(0.0, self.bbox[2] - self.bbox[0])
 
 
+# Standard Adobe Symbol font Private Use Area (0xF020..0xF0FE) -> exact Unicode mapping.
+# Matrix bracket extension pieces (0xF0E6..0xF0FE) are intentionally NOT mapped to ASCII so
+# matrix options are flagged for crisp original-PDF cell cropping.
+_SYMBOL_PUA_MAP: Dict[str, str] = {
+    "\uf020": " ",
+    "\uf021": "!",
+    "\uf022": "∀",
+    "\uf023": "#",
+    "\uf024": "∃",
+    "\uf025": "%",
+    "\uf026": "&",
+    "\uf028": "(",
+    "\uf029": ")",
+    "\uf02a": "∗",
+    "\uf02b": "+",
+    "\uf02c": ",",
+    "\uf02d": "−",
+    "\uf02e": ".",
+    "\uf02f": "/",
+    "\uf03a": ":",
+    "\uf03b": ";",
+    "\uf03c": "<",
+    "\uf03d": "=",
+    "\uf03e": ">",
+    "\uf03f": "?",
+    "\uf05b": "[",
+    "\uf05d": "]",
+    "\uf07b": "{",
+    "\uf07c": "|",
+    "\uf07d": "}",
+    "\uf07e": "∼",
+    "\uf0a2": "′",
+    "\uf0a3": "≤",
+    "\uf0a4": "/",
+    "\uf0a5": "∞",
+    "\uf0a8": "♦",
+    "\uf0ab": "↔",
+    "\uf0ac": "←",
+    "\uf0ad": "↑",
+    "\uf0ae": "→",
+    "\uf0af": "↓",
+    "\uf0b0": "°",
+    "\uf0b1": "±",
+    "\uf0b2": "″",
+    "\uf0b3": "≥",
+    "\uf0b4": "×",
+    "\uf0b5": "∝",
+    "\uf0b6": "∂",
+    "\uf0b7": "⋅",
+    "\uf0b8": "÷",
+    "\uf0b9": "≠",
+    "\uf0ba": "≡",
+    "\uf0bb": "≈",
+    "\uf0bc": "…",
+    "\uf0c4": "⊗",
+    "\uf0c5": "⊕",
+    "\uf0c6": "∅",
+    "\uf0c7": "∩",
+    "\uf0c8": "∪",
+    "\uf0c9": "⊃",
+    "\uf0ca": "⊇",
+    "\uf0cb": "⊄",
+    "\uf0cc": "⊂",
+    "\uf0cd": "⊆",
+    "\uf0ce": "∈",
+    "\uf0cf": "∉",
+    "\uf0d0": "∠",
+    "\uf0d1": "∇",
+    "\uf0d5": "∏",
+    "\uf0d6": "√",
+    "\uf0d7": "⋅",
+    "\uf0db": "⇔",
+    "\uf0dc": "⇐",
+    "\uf0dd": "⇑",
+    "\uf0de": "⇒",
+    "\uf0df": "⇓",
+    "\uf0e1": "⟨",
+    "\uf0e5": "∑",
+    "\uf0f1": "⟩",
+    "\uf0f2": "∫",
+    "\uf061": "α",
+    "\uf062": "β",
+    "\uf067": "γ",
+    "\uf064": "δ",
+    "\uf065": "ε",
+    "\uf07a": "ζ",
+    "\uf068": "η",
+    "\uf071": "θ",
+    "\uf06b": "κ",
+    "\uf06c": "λ",
+    "\uf06d": "μ",
+    "\uf06e": "ν",
+    "\uf078": "ξ",
+    "\uf070": "π",
+    "\uf072": "ρ",
+    "\uf073": "σ",
+    "\uf074": "τ",
+    "\uf075": "υ",
+    "\uf066": "φ",
+    "\uf063": "χ",
+    "\uf079": "ψ",
+    "\uf077": "ω",
+    "\uf044": "Δ",
+    "\uf047": "Γ",
+    "\uf051": "Θ",
+    "\uf04c": "Λ",
+    "\uf058": "Ξ",
+    "\uf050": "Π",
+    "\uf053": "Σ",
+    "\uf059": "Ψ",
+    "\uf057": "Ω",
+}
+
+
+def decode_symbol_font_text(text: str, font_name: str = "") -> str:
+    """Decode known Adobe Symbol-font PUA codepoints (e.g. U+F03D -> '=', U+F02B -> '+').
+
+    Leaves matrix-piece glyphs (U+F0E6..U+F0FE) intact so downstream crop logic catches matrices.
+    """
+    if not text:
+        return ""
+    fl = (font_name or "").lower()
+    is_sym = "symbol" in fl
+    if not is_sym and not any(ch in _SYMBOL_PUA_MAP for ch in text):
+        return text
+    out: List[str] = []
+    for ch in text:
+        if ch in _SYMBOL_PUA_MAP:
+            out.append(_SYMBOL_PUA_MAP[ch])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+# Regex matching replacement glyphs, tofu/box placeholders, PUA glyphs (missing ToUnicode math fonts),
+# control characters, and matrix bracket pieces that indicate corrupted PDF font decoding.
+_CORRUPT_GLYPH_RE = re.compile(r"[\ufffd\u239b-\u23b3\u25a0-\u25ff\ue000-\uf8ff\x00-\x08\x0b\u000c\x0e-\x1f\x7f-\x9f]")
+
+
+def has_corrupted_math_text(text: str) -> Tuple[bool, Optional[str]]:
+    """Return (is_corrupted, reason) when extracted text contains broken font encodings or malformed math."""
+    if not text:
+        return False, None
+    if _CORRUPT_GLYPH_RE.search(text):
+        return True, "Corrupted PDF font glyphs or missing Unicode characters (□/▯/PUA) detected."
+    # Unbalanced LaTeX braces
+    if text.count("{") != text.count("}"):
+        return True, "Unbalanced mathematical grouping braces detected."
+    # Empty fraction numerator or denominator
+    if re.search(r"\\frac\s*\{\s*\}|\\frac\s*\{[^{}]*\}\s*\{\s*\}", text):
+        return True, "Incomplete fraction detected during extraction."
+    # Malformed repeated glyph token typical of broken Type1/MT-Extra math font mappings (e.g. y_{t} y_{t} ...)
+    if len(re.findall(r"\by_\{t\}", text)) >= 2:
+        return True, "Possible corrupted math font mapping detected (repeated garbled symbols)."
+    # Suspicious dangling \frac with empty/adjacent stray omega/s^0 pattern
+    if re.search(r"\\frac\{[^{}]*[+\-−]\}\{[^{}]*\}\s*\\frac\{", text):
+        return True, "Complex or potentially misgrouped fraction detected."
+    return False, None
+
+
+def has_nested_fraction(text: str) -> bool:
+    """Return True when LaTeX contains a fraction nested inside another fraction."""
+    if not text or r"\frac" not in text:
+        return False
+    idx = 0
+    while True:
+        pos = text.find(r"\frac", idx)
+        if pos == -1:
+            return False
+        # Parse numerator brace group and denominator brace group
+        cursor = pos + 5
+        for _ in range(2):
+            while cursor < len(text) and text[cursor].isspace():
+                cursor += 1
+            if cursor >= len(text) or text[cursor] != "{":
+                return True  # Malformed \frac
+            depth = 1
+            start = cursor + 1
+            cursor += 1
+            while cursor < len(text) and depth > 0:
+                if text[cursor] == "{":
+                    depth += 1
+                elif text[cursor] == "}":
+                    depth -= 1
+                cursor += 1
+            if depth != 0:
+                return True
+            group_inner = text[start : cursor - 1]
+            if r"\frac" in group_inner:
+                return True
+        idx = pos + 5
+
+
 def _is_math_alphanumeric(ch: str) -> bool:
     cp = ord(ch)
     return 0x1D400 <= cp <= 0x1D7FF
@@ -355,6 +548,8 @@ def _clean_latex_spaces(expr: str) -> str:
     expr = re.sub(r"(?<=[\)\}\w])\s*d([xyztruvsθφωα])\b", r"\\,d\1", expr)
     # Always brace \sqrt arguments like \sqrt3 -> \sqrt{3}, \sqrt-1 -> \sqrt{-1}, \sqrt2x -> \sqrt{2}x
     expr = re.sub(r"\\sqrt\s*(-?\d+)", r"\\sqrt{\1}", expr)
+    # Collapse accidental doubled accent macros (e.g., \vec{\vec{B}} -> \vec{B})
+    expr = re.sub(r"\\(vec|bar|hat|tilde|dot|ddot|overline)\{\\\1\{([^{}]+)\}\}", r"\\\1{\2}", expr)
     return expr.strip()
 
 
@@ -657,7 +852,9 @@ def _format_mixed_row_to_text_and_math(atoms: List[SpanAtom]) -> Tuple[str, bool
     final = re.sub(r"\$\s*\$", "", final)
 
     # Check if there is still potentially corrupted/unresolved math
-    uncertain = bool(re.search(r"[\u239b-\u23b3\uf000-\uf8ff]", final))  # matrix piece glyphs / PUA chars
+    corrupted, _reason = has_corrupted_math_text(final)
+    nested_frac = has_nested_fraction(final)
+    uncertain = corrupted or nested_frac or bool(re.search(r"[\u239b-\u23b3\uf000-\uf8ff]", final))
     return final.strip(), False, uncertain
 
 
@@ -672,18 +869,28 @@ def _is_candidate_fraction_bar(
     x0, y0, x1, y1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
     w = x1 - x0
     h = y1 - y0
-    # Must be a thin horizontal stroke of fraction-bar length
-    if not (0.45 <= h <= 3.0 and 5.0 <= w <= 260.0):
+    if not (5.0 <= w <= 260.0):
         return None
+    # Stroked horizontal lines often report rect height 0.0 with their thickness in d["width"]!
+    stroke_w = float(d.get("width") or 0.0)
+    is_stroked_line = d.get("color") is not None and h <= 3.0 and (
+        h >= 0.35 or (0.25 <= stroke_w <= 3.0)
+    )
+    is_filled_bar = d.get("fill") is not None and (0.35 <= h <= 3.0)
+    if not (is_stroked_line or is_filled_bar):
+        return None
+    eff_h = max(h, stroke_w if is_stroked_line else h)
     # Skip header/footer areas
     if y0 < 65.0 or y1 > page_rect.height - 50.0:
         return None
     # Skip left question-label column table divider bars (e.g., x=72.5..116.8, h=0.48)
-    if x1 <= text_left_margin and h <= 0.65:
+    if x1 <= text_left_margin and eff_h <= 0.65:
         return None
-    # Must actually be filled/stroked dark line (not invisible clip)
-    if d.get("color") is None and d.get("fill") is None:
-        return None
+    # Expand zero-height centerline by half stroke width so numerator/denominator comparisons stay exact
+    if h < eff_h:
+        cy = (y0 + y1) / 2.0
+        y0 = cy - eff_h / 2.0
+        y1 = cy + eff_h / 2.0
     return (x0, y0, x1, y1)
 
 
@@ -700,12 +907,12 @@ def _extract_raw_atoms_from_page(page: fitz.Page) -> List[SpanAtom]:
             if abs(float(direction[1])) > 0.15 or float(direction[0]) < 0.88:
                 continue
             for sp in ln.get("spans", []):
-                txt = (sp.get("text") or "").replace("\xa0", " ").replace("\u2008", " ")
+                font = str(sp.get("font") or "")
+                txt = decode_symbol_font_text(sp.get("text") or "", font).replace("\xa0", " ").replace("\u2008", " ")
                 if not txt.strip():
                     continue
                 bbox = tuple(float(v) for v in sp.get("bbox", (0, 0, 0, 0)))
                 sz = float(sp.get("size") or 12.0)
-                font = str(sp.get("font") or "")
                 flags = int(sp.get("flags") or 0)
                 # Filter out huge watermark overlays (e.g., Helvetica >= 18pt)
                 if sz >= 18.0 and "helvetica" in font.lower() and not _is_math_font(font):
@@ -784,65 +991,87 @@ def _split_big_operator_atoms(atoms: List[SpanAtom]) -> List[SpanAtom]:
 
 
 def _resolve_fractions(atoms: List[SpanAtom], hbars: List[Tuple[float, float, float, float]]) -> List[SpanAtom]:
-    """Resolve stacked fractions anchored to horizontal bars, smallest/innermost bars first."""
+    """Resolve stacked fractions anchored to horizontal bars, smallest/innermost bars first.
+
+    Uses neighbor-bar vertical clamping so stacked/nested fractions (e.g. (1 + s/ω0) / (s/ω0))
+    never swallow atoms belonging to adjacent fraction levels or neighboring option rows.
+    """
     if not hbars:
         return atoms
-    # Sort shortest width first so nested fractions resolve before outer bars
+    # Sort shortest width first so nested inner fractions (e.g. s/ω0) resolve before outer bars
     bars_sorted = sorted(hbars, key=lambda b: (b[2] - b[0], b[1]))
+    bar_consumed: List[bool] = [False] * len(bars_sorted)
     working = list(atoms)
 
-    for bx0, by0, bx1, by1 in bars_sorted:
+    def _vertical_limits_for_bar(idx: int) -> Tuple[float, float]:
+        bx0, by0, bx1, by1 = bars_sorted[idx]
+        b_cy = (by0 + by1) / 2.0
+        ceil_y = -1e9
+        floor_y = 1e9
+        for j, (ox0, oy0, ox1, oy1) in enumerate(bars_sorted):
+            if j == idx or bar_consumed[j]:
+                continue
+            overlap_x = min(bx1, ox1) - max(bx0, ox0)
+            if overlap_x <= 2.0:
+                continue
+            o_cy = (oy0 + oy1) / 2.0
+            # Only clamp against still-unconsumed sibling bars of comparable/narrower width
+            # (never clamp against an inner bar whose fraction node was already absorbed into working!)
+            if (ox1 - ox0) <= (bx1 - bx0) + 4.0:
+                if o_cy < b_cy - 3.0 and oy1 > ceil_y:
+                    ceil_y = oy1
+                elif o_cy > b_cy + 3.0 and oy0 < floor_y:
+                    floor_y = oy0
+        return ceil_y, floor_y
+
+    for idx, (bx0, by0, bx1, by1) in enumerate(bars_sorted):
         b_cy = (by0 + by1) / 2.0
         b_w = bx1 - bx0
-        # Collect numerator atoms directly above this bar
+        ceil_y, floor_y = _vertical_limits_for_bar(idx)
         num_atoms: List[SpanAtom] = []
         den_atoms: List[SpanAtom] = []
 
-        # Also check if there is a big operator (∫/∑/∏) sitting directly to the left of the bar;
-        # we must NOT steal its upper/lower limit if it's outside the bar's X range!
         for a in working:
             if a.consumed:
                 continue
-            # Ignore pure prose question labels/option labels well to the left
             if not a.is_math_node and a.x1 < bx0 - 2.0:
                 continue
             if not a.is_math_node and a.x0 > bx1 + 2.0:
                 continue
-            # Never swallow standalone inline binary operators (+, -, =, ×) sitting at the edge of a bar
             if not a.is_math_node and a.text.strip() in ("+", "-", "−", "=", "×", "⋅", "·", ","):
                 if a.x0 < bx0 + 1.0 or a.x1 > bx1 - 1.0:
                     continue
-            # Horizontal overlap requirement: center must lie within bar X bounds (with small tolerance)
-            if not (bx0 - 4.0 <= a.cx <= bx1 + 4.0):
+            if not (bx0 - 3.0 <= a.cx <= bx1 + 3.0):
                 continue
-            # Ignore atoms that are clearly part of another normal prose line much farther above/below
             if a.width > b_w + 26.0 and not a.is_math_node:
                 continue
-            # Numerator sits tightly above bar bottom (a.cy < b_cy and a.y1 <= by1 + 4.0 and by0 - a.y0 <= 30.0)
-            if a.cy < b_cy and by0 - a.y0 <= 32.0 and a.y1 <= by1 + 4.5:
-                # Avoid stealing ∫ upper limit sitting far right of ∫ and barely overlapping the left bar edge
+
+            if a.cy < b_cy and by0 - a.y0 <= 38.0 and a.y1 <= by1 + 6.0 and (a.is_math_node or a.cy > ceil_y):
                 if not a.is_math_node and a.text.strip() in ("∞",) and a.cx < bx0 - 1.0:
                     continue
+                if a.is_math_node and (a.y1 - by1) > (by0 - a.y0) * 0.6:
+                    continue
                 num_atoms.append(a)
-            elif a.cy > b_cy and a.y0 - by1 <= 16.0 and a.y1 - by1 <= 36.0:
+            elif a.cy > b_cy and a.y0 - by1 <= 18.0 and a.y1 - by1 <= 42.0 and (a.is_math_node or a.cy < floor_y):
                 if not a.is_math_node and a.text.strip() in _BIG_OPERATORS:
+                    continue
+                if a.is_math_node and (by0 - a.y0) > (a.y1 - by1) * 0.6:
                     continue
                 den_atoms.append(a)
 
         if not num_atoms or not den_atoms:
             continue
 
-        # Exclude superscript/subscript leakage: ensure both sides contain genuine math/alnum text
         num_latex = _atoms_to_inline_latex(num_atoms)
         den_latex = _atoms_to_inline_latex(den_atoms)
         if not num_latex or not den_latex:
             continue
 
-        # Compute tight union bbox around bar + numerator + denominator
         union = (bx0, by0, bx1, by1)
         for a in num_atoms + den_atoms:
             a.consumed = True
             union = _union_rect(union, a.bbox)
+        bar_consumed[idx] = True
 
         node = SpanAtom(
             text="",

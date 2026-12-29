@@ -15,9 +15,13 @@ import com.university.proctoring.repository.MasterSheetRecordRepository;
 import com.university.proctoring.repository.OtpVerificationTokenRepository;
 import com.university.proctoring.repository.StudentRepository;
 import com.university.proctoring.repository.UserAccountRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -26,6 +30,7 @@ import java.time.LocalDateTime;
 @Service
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
     private final UserAccountRepository userRepo;
     private final StudentRepository studentRepo;
@@ -163,17 +168,75 @@ public class AuthService {
 
     @Transactional
     public void forgotPassword(String email, String role) {
+        long t0 = System.currentTimeMillis();
+        if (!emailService.isSmtpConfigured() && emailService.isSmtpRequired()) {
+            log.warn("Forgot-password OTP requested for role={} but SMTP is not configured.", role);
+            throw new IllegalStateException("Password reset email service is temporarily unavailable. Please contact Placement Administration.");
+        }
         userRepo.findByEmailIgnoreCase(email.trim())
             .filter(acc -> role.equals(acc.getRole()))
-            .ifPresent(acc ->
-                sendOtp(acc.getEmail(), role, "PASSWORD_RESET", acc.getFullName(), "Password Reset")
-            );
+            .ifPresent(acc -> {
+                String otp = generateAndSaveOtp(acc.getEmail(), role, "PASSWORD_RESET");
+                long otpMs = System.currentTimeMillis() - t0;
+                log.info("Password reset OTP generated and persisted for role={} in {} ms; queuing async SMTP delivery.", role, otpMs);
+                dispatchOtpEmailAfterCommit(acc.getEmail(), acc.getFullName(), otp, "Password Reset");
+            });
+    }
+
+    private void dispatchOtpEmailAfterCommit(String email, String fullName, String otp, String label) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    emailService.sendOtpEmailAsync(email, fullName, otp, label);
+                }
+            });
+        } else {
+            emailService.sendOtpEmailAsync(email, fullName, otp, label);
+        }
+    }
+
+    @Transactional
+    public AuthDto.VerifyResetOtpResponse verifyPasswordResetOtp(String email, String role, String otp) {
+        OtpVerificationToken token = verifyOtpInternal(email, role, "PASSWORD_RESET", otp);
+        byte[] randomBytes = new byte[32];
+        RANDOM.nextBytes(randomBytes);
+        String rawResetToken = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+        token.setVerified(true);
+        token.setResetTokenHash(sha256Hex(rawResetToken));
+        token.setResetTokenExpiresAt(LocalDateTime.now().plusMinutes(10));
+        otpRepo.save(token);
+        return new AuthDto.VerifyResetOtpResponse(rawResetToken, 600L);
     }
 
     @Transactional
     public void resetPassword(String email, String role, String otp, String newPassword) {
-        OtpVerificationToken token = verifyOtpInternal(email, role, "PASSWORD_RESET", otp);
+        resetPassword(email, role, otp, null, newPassword);
+    }
+
+    @Transactional
+    public void resetPassword(String email, String role, String otp, String resetToken, String newPassword) {
+        OtpVerificationToken token;
+        if (resetToken != null && !resetToken.isBlank()) {
+            String tokenHash = sha256Hex(resetToken.trim());
+            token = otpRepo.findByResetTokenHashAndEmailIgnoreCaseAndRoleAndPurposeAndUsedFalse(
+                    tokenHash, email.trim(), role, "PASSWORD_RESET"
+                )
+                .orElseThrow(() -> new BadRequestException("Invalid or expired password reset session. Please verify your OTP again."));
+            if (!Boolean.TRUE.equals(token.getVerified())
+                    || token.getResetTokenExpiresAt() == null
+                    || LocalDateTime.now().isAfter(token.getResetTokenExpiresAt())) {
+                throw new BadRequestException("Password reset session has expired. Please request a new OTP.");
+            }
+        } else if (otp != null && !otp.isBlank()) {
+            token = verifyOtpInternal(email, role, "PASSWORD_RESET", otp);
+        } else {
+            throw new BadRequestException("OTP verification is required before resetting your password.");
+        }
+
         token.setUsed(true);
+        token.setResetTokenHash(null);
+        token.setResetTokenExpiresAt(null);
         otpRepo.save(token);
 
         UserAccount acc = userRepo.findByEmailIgnoreCase(email.trim())
@@ -181,8 +244,44 @@ public class AuthService {
         acc.setPasswordHash(passwordEncoder.encode(newPassword));
         acc.setEmailVerified(true);
         acc.setActive(true);
+        acc.setMustChangePassword(false);
+        acc.setPasswordSetupRequired(false);
         userRepo.save(acc);
-        emailService.sendPasswordChangedEmail(acc.getEmail(), acc.getFullName());
+        dispatchPasswordChangedAfterCommit(acc.getEmail(), acc.getFullName());
+    }
+
+    private void dispatchPasswordChangedAfterCommit(String email, String fullName) {
+        Runnable sendTask = () -> {
+            try {
+                if (emailService.isSmtpConfigured()) {
+                    emailService.sendPasswordChangedEmail(email, fullName);
+                }
+            } catch (Exception ex) {
+                log.warn("Failed to send password changed confirmation email to {}: {}", email, ex.getMessage());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    sendTask.run();
+                }
+            });
+        } else {
+            sendTask.run();
+        }
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(hash.length * 2);
+            for (byte b : hash) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 hashing unavailable", ex);
+        }
     }
 
     @Transactional

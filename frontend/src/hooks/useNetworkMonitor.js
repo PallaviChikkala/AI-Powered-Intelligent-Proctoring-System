@@ -37,6 +37,7 @@ export function useNetworkMonitor({ active = true, pingIntervalMs = 15000, onSta
 
   const prevStatusRef = useRef(net.status);
   const inFlightRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
   const transitionCbRef = useRef(onStateTransition);
 
   useEffect(() => {
@@ -89,18 +90,25 @@ export function useNetworkMonitor({ active = true, pingIntervalMs = 15000, onSta
       inFlightRef.current = true;
       const start = performance.now();
       try {
-        await api.get('/health/ping', { timeout: 5000 });
+        await api.get('/health/ping', { timeout: 6000 });
+        consecutiveFailuresRef.current = 0;
         const latencyMs = Math.round(performance.now() - start);
         const slowEffective = info.effectiveType === 'slow-2g' || info.effectiveType === '2g';
-        const nextStatus = latencyMs > 1200 || slowEffective ? 'UNSTABLE' : 'CONNECTED';
+        const nextStatus = latencyMs > 2000 || slowEffective ? 'UNSTABLE' : 'CONNECTED';
         updateStatus(nextStatus, { ...connPatch, latencyMs });
       } catch {
-        updateStatus('DISCONNECTED', { ...connPatch, latencyMs: null });
+        consecutiveFailuresRef.current += 1;
+        // Avoid false DISCONNECTED warnings on a single transient blip; retry quickly first
+        if (consecutiveFailuresRef.current >= 2 || prevStatusRef.current === 'DISCONNECTED') {
+          updateStatus('DISCONNECTED', { ...connPatch, latencyMs: null });
+        } else {
+          updateStatus('UNSTABLE', { ...connPatch, latencyMs: null });
+        }
         if (mounted && !retryTimer) {
           retryTimer = setTimeout(() => {
             retryTimer = null;
             runPing(true);
-          }, 4000);
+          }, 3000);
         }
       } finally {
         inFlightRef.current = false;

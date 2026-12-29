@@ -22,12 +22,20 @@ function isValidHex(val) {
 export default function ThemeSettingsPanel() {
   const {
     themeConfig,
+    themeScope,
     systemPrefersDark,
     applyThemeConfig,
     savePreferences,
     resetToDefault,
     computeThemeVars
   } = useTheme();
+
+  const portalLabel =
+    themeScope === 'officer'
+      ? 'Officer Portal'
+      : themeScope === 'student'
+      ? 'Student Portal'
+      : 'this view';
 
   const [draft, setDraft] = useState(themeConfig);
   const [statusMsg, setStatusMsg] = useState('');
@@ -84,7 +92,7 @@ export default function ThemeSettingsPanel() {
 
   const handleSavePreferences = () => {
     savePreferences(draft);
-    setStatusMsg('Preferences saved to browser storage and applied across the portal.');
+    setStatusMsg(`Preferences saved locally in this browser for the ${portalLabel}. Other portals remain independent.`);
   };
 
   const handleReset = () => {

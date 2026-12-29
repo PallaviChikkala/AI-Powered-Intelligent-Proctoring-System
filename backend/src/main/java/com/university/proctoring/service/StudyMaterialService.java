@@ -171,6 +171,32 @@ public class StudyMaterialService {
                         questionService.attachExtractedImages(created.getId(), imgBytes, imgNames);
                     }
                 }
+
+                // Attach option-level original PDF crops and review flags (for corrupted math / nested fractions)
+                if (map.get("options") instanceof List<?> rawOpts) {
+                    for (Object o : rawOpts) {
+                        if (o instanceof Map<?, ?> om) {
+                            String optLabel = asString(om.get("optionLabel"), null);
+                            boolean needsReview = Boolean.TRUE.equals(om.get("needsReview"));
+                            String reviewReason = asString(om.get("reviewReason"), null);
+                            boolean replaceWithCrop = Boolean.TRUE.equals(om.get("replaceWithCrop"));
+                            byte[] cropBytes = null;
+                            String cropName = null;
+                            if (om.get("sourceCropImage") instanceof Map<?, ?> cropMap) {
+                                String b64 = asString(cropMap.get("base64"), null);
+                                if (b64 != null && !b64.isBlank()) {
+                                    cropBytes = Base64.getDecoder().decode(b64);
+                                    cropName = asString(cropMap.get("filename"), "option_crop.png");
+                                }
+                            }
+                            if (optLabel != null && (cropBytes != null || needsReview)) {
+                                questionService.attachExtractedOptionMetadata(
+                                        created.getId(), optLabel, cropBytes, cropName, replaceWithCrop, needsReview, reviewReason
+                                );
+                            }
+                        }
+                    }
+                }
                 order++;
             }
 
@@ -358,7 +384,11 @@ public class StudyMaterialService {
             saved.setAiJobStatus(AiJobStatus.COMPLETED);
             saved.setFailureReason(null);
             saved = studyMaterialRepository.saveAndFlush(saved);
-            return toDto(saved);
+            StudyMaterialDto.Response dto = toDto(saved);
+            if (aiResp.get("warnings") instanceof List<?> wl) {
+                dto.setWarnings(wl.stream().map(String::valueOf).toList());
+            }
+            return dto;
         } catch (Exception ex) {
             saved.setAiJobStatus(AiJobStatus.FAILED);
             saved.setFailureReason(ex.getMessage());
@@ -373,6 +403,11 @@ public class StudyMaterialService {
     @Transactional
     public QuestionDto.Response regenerateQuestion(Long questionId) {
         Question existing = questionService.findEntity(questionId);
+        if (existing.getSourceType() == QuestionSourceType.PDF_EXTRACTED) {
+            throw new BadRequestException(
+                    "Extracted question-paper items cannot be rewritten by the AI generator. Edit them directly in Mode A."
+            );
+        }
         Long jobId = existing.getAiJobId();
         String sourceText = null;
         if (jobId != null) {

@@ -49,6 +49,26 @@ public class MasterSheetAuthorizationService {
     }
 
     @Transactional(readOnly = true)
+    public Optional<Long> getAuthoritativeActiveBatchId() {
+        return getAuthoritativeActiveBatch().map(MasterSheetBatch::getId);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.Set<String> getNormalizedActiveRollNumbers() {
+        return getAuthoritativeActiveBatch()
+                .map(batch -> recordRepository.findValidEmailAndCodePairsByBatchId(batch.getId()).stream()
+                        .map(row -> row[1] != null ? normalizeCode(String.valueOf(row[1])) : "")
+                        .filter(s -> !s.isEmpty())
+                        .collect(java.util.stream.Collectors.toSet()))
+                .orElseGet(java.util.Set::of);
+    }
+
+    public static String normalizeCode(String raw) {
+        if (raw == null) return "";
+        return raw.trim().replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT);
+    }
+
+    @Transactional(readOnly = true)
     public long countAuthorizedActiveStudents() {
         return getAuthoritativeActiveBatch()
                 .map(batch -> recordRepository.countAuthorizedActiveStudentsInBatch(batch.getId()))

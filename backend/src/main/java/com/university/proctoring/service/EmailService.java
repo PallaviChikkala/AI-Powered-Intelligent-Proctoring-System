@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -48,6 +49,7 @@ public class EmailService {
             log.warn("SMTP credentials are not configured; skipped sending '{}' to {}", subject, to);
             return;
         }
+        long startMs = System.currentTimeMillis();
         try {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
@@ -56,9 +58,23 @@ public class EmailService {
             helper.setSubject(subject);
             helper.setText(wrapUniProctorTemplate(subject, htmlBody), true);
             mailSender.send(message);
+            log.info("SMTP email '{}' delivered to {} in {} ms", subject, to, System.currentTimeMillis() - startMs);
         } catch (Exception ex) {
-            log.error("SMTP email delivery failed for {}: {}", to, ex.getMessage());
+            log.error("SMTP email delivery failed for {} after {} ms: {}", to, System.currentTimeMillis() - startMs, ex.getMessage());
             throw new IllegalStateException("Unable to send email via SMTP. Check SMTP configuration.");
+        }
+    }
+
+    public boolean isSmtpRequired() {
+        return requireSmtp;
+    }
+
+    @Async("mailTaskExecutor")
+    public void sendOtpEmailAsync(String to, String recipientName, String otp, String purposeLabel) {
+        try {
+            sendOtpEmail(to, recipientName, otp, purposeLabel);
+        } catch (Exception ex) {
+            log.error("Async OTP email delivery failed for {} ({}): {}", to, purposeLabel, ex.getMessage());
         }
     }
 
@@ -89,7 +105,7 @@ public class EmailService {
 
     public void sendPasswordChangedEmail(String to, String name) {
         String body = "<p>Dear " + escape(name) + ",</p>"
-            + "<p>Your UniProctor account password was recently changed. If you did not perform this action, please contact the Placement Cell immediately.</p>";
+            + "<p>Your UniProctor account password was recently changed. If you did not perform this action, please contact Placement Administration immediately.</p>";
         sendHtmlEmail(to, "UniProctor — Password Changed Confirmation", body);
     }
 
@@ -123,9 +139,23 @@ public class EmailService {
     }
 
     public void sendResultAnnouncementEmail(String to, String name, String examTitle) {
+        sendResultReleaseEmail(to, name, examTitle);
+    }
+
+    public void sendResultReleaseEmail(String to, String name, String examTitle) {
+        String safeExam = escape(examTitle);
         String body = "<p>Dear " + escape(name) + ",</p>"
-            + "<p>Results for <strong>" + escape(examTitle) + "</strong> have been published. Sign in to the Student Portal to view your transcript.</p>";
-        sendHtmlEmail(to, "UniProctor — Examination Results Published", body);
+            + "<p>The results for your examination <strong>" + safeExam + "</strong> have been officially released.</p>"
+            + "<p>You can now sign in to the UniProctor Student Portal to view:</p>"
+            + "<ul style='margin:10px 0 16px 20px;padding:0;color:#1e293b;'>"
+            + "<li>Your total marks and percentage.</li>"
+            + "<li>Your examination result and status.</li>"
+            + "<li>Your question-wise answers and evaluation.</li>"
+            + "<li>Correct answers and explanations, where available.</li>"
+            + "</ul>"
+            + "<p>Please sign in to the UniProctor Student Portal to review your performance.</p>"
+            + "<p style='margin-top:20px;'>Regards,<br/><strong>Placement Administration</strong><br/>UniProctor</p>";
+        sendHtmlEmail(to, "Examination Results Released — " + (examTitle != null ? examTitle : "Examination"), body);
     }
 
     public void sendOfficerSubmissionAlert(String to, String officerName, String studentName, String examTitle) {
@@ -142,7 +172,7 @@ public class EmailService {
             + "</div>"
             + "<div style='padding:24px;color:#1e293b;font-size:14px;line-height:1.6;'>" + content + "</div>"
             + "<div style='background:#f8fafc;padding:14px 24px;font-size:11px;color:#64748b;border-top:1px solid #e2e8f0;'>"
-            + "Official automated message from UniProctor Placement Cell. Please do not reply."
+            + "Official automated message from UniProctor Placement Administration. Please do not reply."
             + "</div></div>";
     }
 

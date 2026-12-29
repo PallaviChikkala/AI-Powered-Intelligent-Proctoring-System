@@ -109,6 +109,61 @@ public class StorageService {
         }
     }
 
+    public StoredFile storeOptionImage(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BadRequestException("Option image file cannot be empty.");
+        }
+        if (file.getSize() > MAX_QUESTION_IMAGE_BYTES) {
+            throw new BadRequestException("Option image exceeds maximum allowed size (5 MB).");
+        }
+        try {
+            byte[] bytes = file.getBytes();
+            if (!hasValidImageSignature(bytes)) {
+                throw new BadRequestException("Invalid image content. Only real PNG, JPG, JPEG, or WEBP images are permitted.");
+            }
+            return storeOptionImageBytes(bytes, file.getOriginalFilename());
+        } catch (IOException ex) {
+            throw new BadRequestException("Failed to read uploaded option image: " + ex.getMessage());
+        }
+    }
+
+    public StoredFile storeOptionImageBytes(byte[] bytes, String originalFilename) {
+        if (bytes == null || bytes.length == 0) {
+            throw new BadRequestException("Option image cannot be empty.");
+        }
+        if (bytes.length > MAX_QUESTION_IMAGE_BYTES) {
+            throw new BadRequestException("Option image exceeds maximum allowed size (5 MB).");
+        }
+        if (!hasValidImageSignature(bytes)) {
+            throw new BadRequestException("Option image content is not a valid PNG, JPG, or WebP image.");
+        }
+        String cleanName = (originalFilename != null && !originalFilename.isBlank())
+                ? originalFilename.replaceAll("[^a-zA-Z0-9._-]", "_")
+                : "option_image.png";
+        String ext = cleanName.contains(".")
+                ? cleanName.substring(cleanName.lastIndexOf('.') + 1).toLowerCase()
+                : "png";
+        if (!ALLOWED_IMAGE_EXTENSIONS.contains(ext)) {
+            ext = "png";
+            cleanName = cleanName + ".png";
+        }
+        String storedName = UUID.randomUUID() + "." + ext;
+        try {
+            Path base = Paths.get(localDir).toAbsolutePath().normalize();
+            Path targetDir = base.resolve("question-options").normalize();
+            Files.createDirectories(targetDir);
+            Path targetFile = targetDir.resolve(storedName).normalize();
+            if (!targetFile.startsWith(targetDir)) {
+                throw new BadRequestException("Invalid storage destination.");
+            }
+            Files.write(targetFile, bytes);
+            String publicUrl = "/uploads/question-options/" + storedName;
+            return new StoredFile(publicUrl, provider, cleanName);
+        } catch (IOException ex) {
+            throw new BadRequestException("Failed to store option image: " + ex.getMessage());
+        }
+    }
+
     public String detectImageContentType(Path path) {
         if (path == null) return "application/octet-stream";
         String name = path.getFileName() != null ? path.getFileName().toString().toLowerCase() : "";

@@ -161,4 +161,85 @@ public class ResultDto {
         int notAttendedCount,
         List<OfficerStudentExamRow> rows
     ) {}
+
+    public record ReviewOptionView(
+        Long id,
+        String optionLabel,
+        String optionText,
+        List<QuestionDto.OptionContentBlock> contentBlocks,
+        String imageUrl,
+        boolean selectedByStudent,
+        boolean isCorrect
+    ) {}
+
+    public record QuestionReviewItem(
+        Long answerId,
+        Integer questionNumber,
+        Long questionId,
+        String questionType,
+        String subject,
+        String topic,
+        String questionText,
+        String imageUrl,
+        List<String> additionalImageUrls,
+        String imageOriginalName,
+        List<ReviewOptionView> options,
+        String submittedAnswer,
+        Boolean submittedBooleanAnswer,
+        String correctAnswer,
+        String outcomeStatus, // CORRECT | INCORRECT | UNANSWERED | MANUAL_EVALUATED | PENDING_EVALUATION | EVALUATION_UNAVAILABLE
+        Integer marksAwarded,
+        Integer maxMarks,
+        String explanation,
+        String evaluatorRemarks,
+        String markingRubric,
+        AnswerEvaluationStatus evaluationStatus
+    ) {}
+
+    public record StudentAnswerReviewResponse(
+        Long resultId,
+        Long attemptId,
+        Long examinationId,
+        String examCode,
+        String examinationTitle,
+        PublicationStatus publicationStatus,
+        LocalDateTime publishedAt,
+        LocalDateTime submittedAt,
+        LocalDateTime evaluatedAt,
+        AttemptStatus attemptStatus,
+        Integer obtainedMarks,
+        Integer totalMarks,
+        BigDecimal percentage,
+        Boolean passed,
+        int totalQuestions,
+        int correctCount,
+        int incorrectCount,
+        int unansweredCount,
+        int manualOrPendingCount,
+        int unavailableCount,
+        List<QuestionReviewItem> questions
+    ) {}
+
+    public record EmailNotificationRow(
+        Long id,
+        Long studentId,
+        String studentCode,
+        String studentName,
+        String recipientEmail,
+        String status,
+        Integer attempts,
+        String lastError,
+        LocalDateTime sentAt,
+        LocalDateTime lastAttemptAt
+    ) {}
+
+    public record ExamEmailNotificationSummary(
+        Long examinationId,
+        int total,
+        int pending,
+        int sent,
+        int failed,
+        int queuedNow,
+        List<EmailNotificationRow> rows
+    ) {}
 }

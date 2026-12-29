@@ -711,11 +711,142 @@ def _split_inline_options(text: str) -> List[Tuple[str, str]]:
     return out
 
 
-def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str], section_marks: Optional[Dict[int, int]] = None) -> Dict[str, Any]:
+def _find_table_option_crop_box(
+    page: fitz.Page,
+    src_lines: List[PageLine],
+    opt_label: str,
+) -> Tuple[float, float, float, float]:
+    """Compute a tight PDF crop strictly inside the right-hand option cell.
+
+    Strips the left-hand '(A)' / '(B)' / '(C)' / '(D)' label column and vertical table border
+    so option images show ONLY the authentic option equation/diagram without duplicate labels
+    or vertical divider lines.
+    """
+    pg_w = float(page.rect.width)
+    pg_h = float(page.rect.height)
+    bx0 = min(l.bbox[0] for l in src_lines)
+    by0 = min(l.bbox[1] for l in src_lines)
+    bx1 = max(l.bbox[2] for l in src_lines)
+    by1 = max(l.bbox[3] for l in src_lines)
+    b_cy = (by0 + by1) / 2.0
+
+    # Find the vertical table divider segment between the option label column and content column
+    divider_x: Optional[float] = None
+    row_top: Optional[float] = None
+    row_bot: Optional[float] = None
+    right_border_x: Optional[float] = None
+    best_div_score = 1e9
+
+    drawings = page.get_drawings() or []
+    for d in drawings:
+        r = d.get("rect")
+        if r is None:
+            continue
+        dx = float(r.x1 - r.x0)
+        dy = float(r.y1 - r.y0)
+        if dx <= 2.2 and dy >= 18.0:
+            # Candidate vertical divider between left label col (x ~ 70..105) and option content col (x ~ 110..135)
+            if 95.0 <= r.x0 <= 140.0 and float(r.y0) - 8.0 <= b_cy <= float(r.y1) + 8.0:
+                score = abs((float(r.y0) + float(r.y1)) / 2.0 - b_cy)
+                if score < best_div_score:
+                    best_div_score = score
+                    divider_x = float(r.x1)
+                    row_top = float(r.y0)
+                    row_bot = float(r.y1)
+
+    if divider_x is not None and row_top is not None and row_bot is not None:
+        # Look for right-hand outer table border spanning the same row
+        for d in drawings:
+            r = d.get("rect")
+            if r is None:
+                continue
+            dx = float(r.x1 - r.x0)
+            dy = float(r.y1 - r.y0)
+            if dx <= 2.2 and dy >= 18.0 and float(r.x0) >= divider_x + 120.0:
+                if abs(float(r.y0) - row_top) <= 6.0 and abs(float(r.y1) - row_bot) <= 6.0:
+                    right_border_x = float(r.x0)
+                    break
+        crop_x0 = min(pg_w, divider_x + 3.0)
+        crop_x1 = max(crop_x0 + 20.0, (right_border_x - 3.0) if right_border_x else min(pg_w - 8.0, max(bx1 + 24.0, pg_w - 40.0)))
+        crop_y0 = max(0.0, row_top + 2.5)
+        crop_y1 = min(pg_h, row_bot - 2.5)
+        return (crop_x0, crop_y0, crop_x1, crop_y1)
+
+    # Non-table fallback: exclude the '(A)' label width on the left
+    return (
+        max(0.0, bx0 + 22.0),
+        max(0.0, by0 - 8.0),
+        min(pg_w, bx1 + 10.0),
+        min(pg_h, by1 + 8.0),
+    )
+
+
+def _trim_white_borders_png(png_bytes: bytes, pad: int = 8) -> Optional[Tuple[bytes, int, int]]:
+    """Trim uniform white margins around an option crop while preserving full aspect ratio."""
+    try:
+        im = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+        arr = np.asarray(im)
+        if arr.size == 0:
+            return None
+        # Also ignore ultra-light grey watermarks (brightness >= 232) when finding ink bounds
+        mask = np.any(arr < 228, axis=2)
+        if not np.any(mask):
+            return None
+        ys, xs = np.where(mask)
+        y0 = max(0, int(ys.min()) - pad)
+        y1 = min(im.height, int(ys.max()) + pad + 1)
+        x0 = max(0, int(xs.min()) - pad)
+        x1 = min(im.width, int(xs.max()) + pad + 1)
+        # Guard: if crop accidentally becomes tiny (< 12px), keep original
+        if (x1 - x0) < 12 or (y1 - y0) < 12:
+            return None
+        cropped = im.crop((x0, y0, x1, y1))
+        out = io.BytesIO()
+        cropped.save(out, format="PNG", optimize=False)
+        return out.getvalue(), int(cropped.width), int(cropped.height)
+    except Exception:
+        return None
+
+
+def _option_needs_exact_pdf_crop(opt_txt: str, opt_corrupt: bool, opt_nested: bool, opt_uncertain: bool) -> Tuple[bool, Optional[str]]:
+    """Return (use_crop_as_content, reason) when an option's 2D math cannot be faithfully typed as text."""
+    if opt_corrupt:
+        return True, "Original PDF option image used to preserve exact mathematical symbols and layout."
+    if opt_nested:
+        return True, "Original PDF option image used to preserve nested fraction structure."
+    if opt_uncertain:
+        return True, "Original PDF option image used to preserve complex mathematical layout."
+    # Square root over a fraction or multi-term expression
+    if r"\sqrt" in opt_txt and (r"\frac" in opt_txt or "a^{2}" in opt_txt or "a_{" in opt_txt or "2}" in opt_txt):
+        return True, "Original PDF option image used to preserve exact radical/fraction expression."
+    # Matrix / array / piecewise / multiple stacked fractions inside one option
+    if r"\begin{" in opt_txt:
+        return True, "Original PDF option image used to preserve matrix layout."
+    if opt_txt.count(r"\frac") >= 2:
+        # Side-by-side simple fractions (e.g. Q15 D: q/(4πεR) × Q/(2πR)) are clean unless '=' or nested/multi-line
+        if "=" in opt_txt or "G(" in opt_txt or r"\sqrt" in opt_txt:
+            return True, "Original PDF option image used to preserve exact equation layout."
+    # Single fraction with '=' (like G(s) = (1+s/ω0)/(s/ω0) where outer bar may flatten)
+    if r"\frac" in opt_txt and ("G(" in opt_txt or "H(" in opt_txt):
+        return True, "Original PDF option image used to preserve exact transfer-function layout."
+    return False, None
+
+
+def _finalize_question(
+    rq: RawQuestion,
+    answer_map: Dict[str, str],
+    section_marks: Optional[Dict[int, int]] = None,
+    doc: Optional[fitz.Document] = None,
+) -> Dict[str, Any]:
     """Convert raw grouped lines into a structured verbatim question record without rewriting."""
+    from AI.math_reconstructor import has_corrupted_math_text, has_nested_fraction
+
     body_lines: List[str] = []
+    body_uncertain_math = False
     options: List[Dict[str, Any]] = []
+    option_source_lines: List[List[PageLine]] = []
     current_opt: Optional[Dict[str, Any]] = None
+    current_opt_lines: Optional[List[PageLine]] = None
     explicit_answer: Optional[str] = answer_map.get(rq.source_number)
     marks = (section_marks or {}).get(rq.source_num_int, 1)
     marks_found = rq.source_num_int in (section_marks or {})
@@ -740,8 +871,19 @@ def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str], section_mark
                 if prefix and current_opt is None:
                     body_lines.append(prefix)
             for lbl, val in inline_opts:
-                options.append({"optionLabel": lbl, "optionText": val, "isCorrect": False, "sortOrder": len(options)})
+                options.append({
+                    "optionLabel": lbl,
+                    "optionText": val,
+                    "isCorrect": False,
+                    "sortOrder": len(options),
+                    "needsReview": False,
+                    "reviewReason": None,
+                    "sourceCropImage": None,
+                    "replaceWithCrop": False,
+                })
+                option_source_lines.append([ln])
             current_opt = options[-1] if options else None
+            current_opt_lines = option_source_lines[-1] if option_source_lines else None
             continue
 
         # Check single option line (including standalone "(A)" followed by text on next line)
@@ -751,17 +893,90 @@ def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str], section_mark
             val = (opt_m.group(3) or "").strip()
             # Avoid treating "(a)" as option before question stem if no body text yet
             if body_lines or len(options) > 0:
-                opt_item = {"optionLabel": lbl, "optionText": val, "isCorrect": False, "sortOrder": len(options)}
+                opt_item = {
+                    "optionLabel": lbl,
+                    "optionText": val,
+                    "isCorrect": False,
+                    "sortOrder": len(options),
+                    "needsReview": False,
+                    "reviewReason": None,
+                    "sourceCropImage": None,
+                    "replaceWithCrop": False,
+                }
                 options.append(opt_item)
+                opt_lines_ref = [ln]
+                option_source_lines.append(opt_lines_ref)
                 current_opt = opt_item
+                current_opt_lines = opt_lines_ref
                 continue
 
         if current_opt is not None:
             current_opt["optionText"] = (current_opt["optionText"] + " " + txt).strip()
+            if current_opt_lines is not None:
+                current_opt_lines.append(ln)
         else:
             body_lines.append(txt)
+            if ln.uncertain_math:
+                body_uncertain_math = True
 
     question_text = "\n".join(body_lines).strip()
+    body_corrupt, body_corrupt_reason = has_corrupted_math_text(question_text)
+    body_nested = has_nested_fraction(question_text)
+    any_option_needs_review = False
+    any_option_corrupt = False
+
+    # Inspect every option for font corruption, missing glyphs, matrices, radicals over fractions,
+    # or nested/transfer-function fractions. Whenever fidelity as editable text is uncertain, use the
+    # crisp table-cell PDF crop DIRECTLY as the option's actual content (no duplicate panel, no corrupted OCR!).
+    for opt_idx, opt in enumerate(options):
+        opt_txt = opt.get("optionText") or ""
+        src_lines = option_source_lines[opt_idx] if opt_idx < len(option_source_lines) else []
+        opt_corrupt, _opt_corrupt_reason = has_corrupted_math_text(opt_txt)
+        opt_nested = has_nested_fraction(opt_txt)
+        opt_uncertain_line = any(l.uncertain_math for l in src_lines)
+        use_crop, crop_reason = _option_needs_exact_pdf_crop(opt_txt, opt_corrupt, opt_nested, opt_uncertain_line)
+        should_crop = use_crop or (r"\frac" in opt_txt)
+
+        if should_crop and doc is not None and src_lines:
+            pg_num = src_lines[0].page_num
+            same_pg = [l for l in src_lines if l.page_num == pg_num]
+            if same_pg and 1 <= pg_num <= len(doc):
+                pg = doc[pg_num - 1]
+                crop_box = _find_table_option_crop_box(pg, same_pg, opt["optionLabel"])
+                try:
+                    pix = pg.get_pixmap(clip=fitz.Rect(crop_box), dpi=260, alpha=False)
+                    norm = _normalize_image_bytes_white_bg(pix.tobytes("png"))
+                    if norm is not None:
+                        png_bytes, cw, ch, _mime = norm
+                        trimmed = _trim_white_borders_png(png_bytes, pad=10)
+                        if trimmed is not None:
+                            png_bytes, cw, ch = trimmed
+                        opt["sourceCropImage"] = {
+                            "base64": base64.b64encode(png_bytes).decode("ascii"),
+                            "mimeType": "image/png",
+                            "filename": f"pdf_p{pg_num}_q{rq.source_number}_opt_{opt['optionLabel']}.png",
+                            "pageNumber": pg_num,
+                            "width": cw,
+                            "height": ch,
+                            "bbox": [round(v, 1) for v in crop_box],
+                            "sourceKind": "OPTION_CROP",
+                        }
+                        if use_crop:
+                            # Promote the clean PDF crop directly as the real option content!
+                            opt["replaceWithCrop"] = True
+                            opt["optionText"] = ""
+                            opt["needsReview"] = False
+                            opt["reviewReason"] = None
+                except Exception:
+                    pass
+
+        # Only flag needsReview if a crop could NOT be generated for a corrupted/uncertain option
+        if use_crop and not opt.get("replaceWithCrop"):
+            opt["needsReview"] = True
+            any_option_needs_review = True
+            if opt_corrupt:
+                any_option_corrupt = True
+            opt["reviewReason"] = crop_reason or "Complex or corrupted math detected — verify manually."
 
     # Extract explicit marks hint if present (without erasing original wording)
     mm = _MARKS_HINT_RE.search(question_text)
@@ -829,6 +1044,12 @@ def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str], section_mark
         notes.append("Very short extracted question text — verify boundaries against source PDF.")
     if rq.needs_image_review:
         conf = min(conf, 0.65)
+    if body_corrupt or any_option_corrupt:
+        conf = min(conf, 0.42)
+        notes.append(body_corrupt_reason or "Corrupted PDF math font glyphs detected — original PDF crop preserved for verification.")
+    elif body_nested or any_option_needs_review or body_uncertain_math:
+        conf = min(conf, 0.60)
+        notes.append("Complex or nested mathematical expression detected — verify against the original PDF crop before approving.")
     if _FIGURE_REF_RE.search(question_text) and not rq.images:
         conf = min(conf, 0.62)
         notes.append("Question references a figure/diagram/circuit/graph, but no visual was extracted automatically. Verify source PDF page and attach manually if needed.")
@@ -841,7 +1062,15 @@ def _finalize_question(rq: RawQuestion, answer_map: Dict[str, str], section_mark
     elif question_type == "TRUE_FALSE" and correct_bool is None:
         notes.append("No answer key found in PDF — please mark True or False before approving.")
 
-    status = "LOW_CONFIDENCE" if conf < 0.72 or rq.needs_image_review else ("NEEDS_REVIEW" if notes and any("verify" in n.lower() for n in notes) else "EXTRACTED")
+    status = (
+        "LOW_CONFIDENCE"
+        if (conf < 0.72 or rq.needs_image_review or body_corrupt or any_option_corrupt)
+        else (
+            "NEEDS_REVIEW"
+            if (any_option_needs_review or body_nested or (notes and any("verify" in n.lower() for n in notes)))
+            else "EXTRACTED"
+        )
+    )
     # Also ensure option labels are sorted cleanly
     sorted_pages = sorted(set(rq.pages))
 
@@ -1060,30 +1289,30 @@ def extract_questions_from_pdf(
             else:
                 unassigned_images.append(extracted_img)
 
-    # Smart source-equation image fallback: if a question has uncertain/complex math (matrix, PUA glyph,
-    # or OCR-extracted math layout) and no visual was already attached, preserve a crisp crop of the
-    # original PDF equation region so students never see garbled or flattened OCR notation.
-    _complex_math_re = re.compile(r"([∫∬∭∮∑∏√∂∇≈≠≤≥]|\\begin\{|\\oint|\\int|\\sum|\bmatrix\b|\bdeterminant\b)", re.IGNORECASE)
+    # Smart source-equation image fallback: ONLY crop corrupted/uncertain STEM lines
+    # (strictly excluding option lines (A)/(B)/(C)/(D) so we NEVER dump all options onto the question!).
+    _stem_corrupt_re = re.compile(r"[\ufffd\u239b-\u23b3\u25a0-\u25ff\ue000-\uf8ff]")
     for rq in raw_questions:
-        if rq.images:
+        # Stop scanning before the first option line so options never leak into the question stem crop
+        stem_lines: List[PageLine] = []
+        for ln in rq.lines:
+            if _OPT_START_RE.match(ln.text.strip()) and stem_lines:
+                break
+            stem_lines.append(ln)
+        corrupt_stem_lines = [ln for ln in stem_lines if _stem_corrupt_re.search(ln.text)]
+        if not corrupt_stem_lines:
             continue
-        need_fallback = rq.uncertain_math or (
-            rq.ocr_used and any(_complex_math_re.search(ln.text) for ln in rq.lines)
-        )
-        if not need_fallback:
+        # Only append a stem crop if there isn't already one
+        if any(img.get("sourceKind") == "EQUATION_FALLBACK" for img in rq.images):
             continue
-        eq_lines = [ln for ln in rq.lines if ln.uncertain_math or _complex_math_re.search(ln.text)]
-        if not eq_lines:
-            continue
-        target_page_num = eq_lines[0].page_num
+        target_page_num = corrupt_stem_lines[0].page_num
         target_page = doc[target_page_num - 1]
-        same_page_lines = [ln for ln in rq.lines if ln.page_num == target_page_num]
-        bx0 = min(ln.bbox[0] for ln in same_page_lines)
-        by0 = min(ln.bbox[1] for ln in eq_lines)
-        bx1 = max(ln.bbox[2] for ln in same_page_lines)
-        by1 = max(ln.bbox[3] for ln in eq_lines)
-        # Keep fallback crop readable and centered cleanly
-        eq_crop = _crop_region_to_png(target_page, (bx0, by0, bx1, by1), pad=10.0)
+        same_page_stem = [ln for ln in stem_lines if ln.page_num == target_page_num]
+        bx0 = min(ln.bbox[0] for ln in same_page_stem)
+        by0 = min(ln.bbox[1] for ln in corrupt_stem_lines)
+        bx1 = max(ln.bbox[2] for ln in same_page_stem)
+        by1 = max(ln.bbox[3] for ln in corrupt_stem_lines)
+        eq_crop = _crop_region_to_png(target_page, (bx0, by0, bx1, by1), pad=6.0)
         if eq_crop:
             png_bytes, cw, ch = eq_crop
             rq.images.append({
@@ -1097,11 +1326,11 @@ def extract_questions_from_pdf(
                 "sourceKind": "EQUATION_FALLBACK",
             })
             rq.needs_image_review = True
-            rq.notes.append("Original equation image preserved for accurate mathematical verification.")
+            rq.notes.append("Original equation line crop attached for stem verification.")
 
+    # Finalize while `doc` is STILL OPEN so option-level 240 DPI PDF crops can be rendered cleanly!
+    structured_questions = [_finalize_question(rq, answer_map, section_marks, doc=doc) for rq in raw_questions]
     doc.close()
-
-    structured_questions = [_finalize_question(rq, answer_map, section_marks) for rq in raw_questions]
     return {
         "filename": filename,
         "pageCount": page_count,

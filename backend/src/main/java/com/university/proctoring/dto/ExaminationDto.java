@@ -40,6 +40,7 @@ public class ExaminationDto {
         private String eligibilityFilterJson;
         private List<Long> questionIds;
         private List<Long> eligibleStudentIds;
+        private Boolean confirmShortenEndTime = false;
         private Long attemptId;
         private String attemptStatus;
         private LocalDateTime submittedAt;
@@ -94,7 +95,13 @@ public class ExaminationDto {
         public void setQuestionIds(List<Long> questionIds) { this.questionIds = questionIds; }
         public List<Long> getEligibleStudentIds() { return eligibleStudentIds; }
         public void setEligibleStudentIds(List<Long> eligibleStudentIds) { this.eligibleStudentIds = eligibleStudentIds; }
+        public Boolean getConfirmShortenEndTime() { return confirmShortenEndTime; }
+        public void setConfirmShortenEndTime(Boolean confirmShortenEndTime) { this.confirmShortenEndTime = confirmShortenEndTime; }
     }
+
+    public record DeleteAllRequest(
+        @NotBlank(message = "Officer account password is required") String password
+    ) {}
 
     public static class Response {
         private Long id;

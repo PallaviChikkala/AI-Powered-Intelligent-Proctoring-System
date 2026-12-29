@@ -128,6 +128,24 @@ public class QuestionController {
         return ApiResponse.ok("Additional question image removed", questionService.removeAdditionalImage(id, index));
     }
 
+    @PostMapping(value = "/{id}/option-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<java.util.Map<String, String>> uploadOptionImage(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file
+    ) {
+        return ApiResponse.ok("Option image uploaded", questionService.uploadOptionImage(id, file));
+    }
+
+    @GetMapping("/{id}/option-images/{filename:.+}")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER", "ROLE_STUDENT"})
+    public ResponseEntity<byte[]> getOptionImage(@PathVariable Long id, @PathVariable String filename) {
+        QuestionService.ImagePayload payload = questionService.loadProtectedOptionImage(id, filename);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noCache().mustRevalidate())
+                .contentType(MediaType.parseMediaType(payload.contentType()))
+                .body(payload.bytes());
+    }
+
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable Long id) {
         questionService.delete(id);

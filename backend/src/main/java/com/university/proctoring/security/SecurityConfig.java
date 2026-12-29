@@ -50,6 +50,7 @@ public class SecurityConfig {
                     "/api/auth/officer/login",
                     "/api/auth/officer/verify-email",
                     "/api/auth/officer/forgot-password",
+                    "/api/auth/officer/verify-reset-otp",
                     "/api/auth/officer/reset-password",
                     "/api/auth/resend-otp",
                     "/api/auth/logout",

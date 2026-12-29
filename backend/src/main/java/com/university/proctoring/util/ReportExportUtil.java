@@ -25,22 +25,28 @@ public final class ReportExportUtil {
     private ReportExportUtil() {}
 
     public static byte[] resultsToCsv(List<ResultDto.Response> results) {
+        return resultsToCsv(results, "All Placement Assessments");
+    }
+
+    public static byte[] resultsToCsv(List<ResultDto.Response> results, String reportTitle) {
+        String downloadDate = java.time.LocalDateTime.now().format(DT_FORMAT);
         StringBuilder sb = new StringBuilder();
-        sb.append("Result ID,Student Code,Student Name,Department,Branch,Exam Code,Examination Title,Total Questions,Answered,Correct,Obtained Marks,Total Marks,Percentage,Evaluated At\n");
+        sb.append("Examination,").append(csvEscape(reportTitle)).append('\n');
+        sb.append("Downloaded At,").append(csvEscape(downloadDate)).append('\n');
+        sb.append("S.No.,Student Name,Roll Number,Branch,Examination Name,Exam Code,Marks Obtained,Maximum Marks,Percentage,Result Status,Submission Status,Evaluated At\n");
+        int sno = 1;
         for (ResultDto.Response r : results) {
-            sb.append(r.getId()).append(',')
-              .append(csvEscape(r.getStudentCode())).append(',')
+            sb.append(sno++).append(',')
               .append(csvEscape(r.getStudentName())).append(',')
-              .append(csvEscape(r.getDepartment())).append(',')
+              .append(csvEscape(r.getStudentCode())).append(',')
               .append(csvEscape(r.getBranch())).append(',')
-              .append(csvEscape(r.getExamCode())).append(',')
               .append(csvEscape(r.getExaminationTitle())).append(',')
-              .append(r.getTotalQuestions()).append(',')
-              .append(r.getAnsweredQuestions()).append(',')
-              .append(r.getCorrectAnswers()).append(',')
-              .append(r.getObtainedMarks()).append(',')
-              .append(r.getTotalMarks()).append(',')
-              .append(r.getPercentage()).append(',')
+              .append(csvEscape(r.getExamCode())).append(',')
+              .append(r.getObtainedMarks() != null ? r.getObtainedMarks() : "").append(',')
+              .append(r.getTotalMarks() != null ? r.getTotalMarks() : "").append(',')
+              .append(r.getPercentage() != null ? r.getPercentage() + "%" : "").append(',')
+              .append(r.getPublicationStatus() != null ? csvEscape(r.getPublicationStatus().name()) : "").append(',')
+              .append(r.getAttemptStatus() != null ? csvEscape(r.getAttemptStatus().name()) : "").append(',')
               .append(r.getEvaluatedAt() != null ? csvEscape(r.getEvaluatedAt().format(DT_FORMAT)) : "")
               .append('\n');
         }
@@ -49,44 +55,51 @@ public final class ReportExportUtil {
 
     public static byte[] resultsToPdf(List<ResultDto.Response> results, String reportTitle) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        Document document = new Document(PageSize.A4.rotate(), 32, 32, 36, 36);
+        Document document = new Document(PageSize.A4.rotate(), 28, 28, 34, 34);
         PdfWriter.getInstance(document, out);
         document.open();
 
-        Font headerFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 16, new Color(20, 45, 78));
-        Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 10, new Color(80, 95, 110));
-        Font cellHeaderFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 9, Color.WHITE);
-        Font cellFont = FontFactory.getFont(FontFactory.HELVETICA, 9, new Color(38, 52, 69));
+        Font headerFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 15, new Color(20, 45, 78));
+        Font subFont = FontFactory.getFont(FontFactory.HELVETICA, 9, new Color(80, 95, 110));
+        Font cellHeaderFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 8, Color.WHITE);
+        Font cellFont = FontFactory.getFont(FontFactory.HELVETICA, 8, new Color(38, 52, 69));
 
-        Paragraph title = new Paragraph("UNIVERSITY TRAINING & PLACEMENT CELL — EXAMINATION REPORT", headerFont);
+        Paragraph title = new Paragraph("UNIPROCTOR — EXAMINATION RESULTS REPORT", headerFont);
         title.setSpacingAfter(4);
         document.add(title);
 
-        Paragraph subtitle = new Paragraph(reportTitle + "  |  Total Records: " + results.size(), subFont);
-        subtitle.setSpacingAfter(14);
+        String downloadDate = java.time.LocalDateTime.now().format(DT_FORMAT);
+        Paragraph subtitle = new Paragraph(
+                reportTitle + "  |  Total Records: " + results.size() + "  |  Downloaded: " + downloadDate,
+                subFont
+        );
+        subtitle.setSpacingAfter(12);
         document.add(subtitle);
 
-        PdfPTable table = new PdfPTable(7);
+        PdfPTable table = new PdfPTable(9);
         table.setWidthPercentage(100);
-        table.setWidths(new float[]{1.3f, 2.1f, 1.9f, 2.8f, 1.2f, 1.2f, 1.3f});
+        table.setWidths(new float[]{0.6f, 2.1f, 1.3f, 1.2f, 2.4f, 1.2f, 1.0f, 1.2f, 1.3f});
 
-        String[] headers = {"Student ID", "Student Name", "Department", "Examination", "Marks Obtained", "Percentage", "Evaluated"};
+        String[] headers = {"S.No.", "Student Name", "Roll No.", "Branch", "Examination", "Marks", "Pct.", "Result Status", "Submission"};
         for (String h : headers) {
             PdfPCell cell = new PdfPCell(new Phrase(h, cellHeaderFont));
             cell.setBackgroundColor(new Color(20, 45, 78));
-            cell.setPadding(6);
+            cell.setPadding(5);
             cell.setHorizontalAlignment(Element.ALIGN_LEFT);
             table.addCell(cell);
         }
 
+        int sno = 1;
         for (ResultDto.Response r : results) {
-            addCell(table, safe(r.getStudentCode()), cellFont);
+            addCell(table, String.valueOf(sno++), cellFont);
             addCell(table, safe(r.getStudentName()), cellFont);
-            addCell(table, safe(r.getDepartment()), cellFont);
+            addCell(table, safe(r.getStudentCode()), cellFont);
+            addCell(table, safe(r.getBranch()), cellFont);
             addCell(table, safe(r.getExaminationTitle()), cellFont);
-            addCell(table, r.getObtainedMarks() + " / " + r.getTotalMarks(), cellFont);
-            addCell(table, r.getPercentage() + "%", cellFont);
-            addCell(table, r.getEvaluatedAt() != null ? r.getEvaluatedAt().format(DT_FORMAT) : "-", cellFont);
+            addCell(table, (r.getObtainedMarks() != null ? r.getObtainedMarks() : 0) + " / " + (r.getTotalMarks() != null ? r.getTotalMarks() : 0), cellFont);
+            addCell(table, r.getPercentage() != null ? r.getPercentage() + "%" : "-", cellFont);
+            addCell(table, r.getPublicationStatus() != null ? r.getPublicationStatus().name() : "-", cellFont);
+            addCell(table, r.getAttemptStatus() != null ? r.getAttemptStatus().name() : "-", cellFont);
         }
 
         document.add(table);

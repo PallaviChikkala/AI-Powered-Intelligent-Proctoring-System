@@ -68,6 +68,12 @@ public class Violation {
     @Column(name = "reviewed_at")
     private LocalDateTime reviewedAt;
 
+    @Column(name = "archived_from_queue", nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    private Boolean archivedFromQueue = Boolean.FALSE;
+
+    @Column(name = "archived_at")
+    private LocalDateTime archivedAt;
+
     @Column(name = "hidden_at")
     private LocalDateTime hiddenAt;
 
@@ -127,6 +133,10 @@ public class Violation {
     public void setOccurredAt(LocalDateTime occurredAt) { this.occurredAt = occurredAt; }
     public LocalDateTime getReviewedAt() { return reviewedAt; }
     public void setReviewedAt(LocalDateTime reviewedAt) { this.reviewedAt = reviewedAt; }
+    public Boolean getArchivedFromQueue() { return Boolean.TRUE.equals(archivedFromQueue); }
+    public void setArchivedFromQueue(Boolean archivedFromQueue) { this.archivedFromQueue = Boolean.TRUE.equals(archivedFromQueue); }
+    public LocalDateTime getArchivedAt() { return archivedAt; }
+    public void setArchivedAt(LocalDateTime archivedAt) { this.archivedAt = archivedAt; }
     public LocalDateTime getHiddenAt() { return hiddenAt; }
     public void setHiddenAt(LocalDateTime hiddenAt) { this.hiddenAt = hiddenAt; }
     public LocalDateTime getReturnedAt() { return returnedAt; }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Edit3, Filter, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
+import { Edit3, Eye, EyeOff, Filter, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import { api } from '../../api/client';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
@@ -59,9 +59,12 @@ export default function ExaminationManagementPage() {
   const [examToDelete, setExamToDelete] = useState(null);
   const [deletingExam, setDeletingExam] = useState(false);
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
-  const [deleteAllStep, setDeleteAllStep] = useState(1);
-  const [deleteAllConfirmText, setDeleteAllConfirmText] = useState('');
+  const [deleteAllPassword, setDeleteAllPassword] = useState('');
+  const [showDeleteAllPassword, setShowDeleteAllPassword] = useState(false);
+  const [deleteAllError, setDeleteAllError] = useState('');
   const [deletingAll, setDeletingAll] = useState(false);
+  const [originalEndTime, setOriginalEndTime] = useState('');
+  const [confirmShortenEndTime, setConfirmShortenEndTime] = useState(false);
 
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -161,6 +164,8 @@ export default function ExaminationManagementPage() {
   const openEditModal = async (exam) => {
     const savedFilters = parseSavedFilters(exam.eligibilityFilterJson);
     setEditingId(exam.id);
+    setOriginalEndTime(exam.endTime ? exam.endTime.slice(0, 16) : '');
+    setConfirmShortenEndTime(false);
     setError('');
     setForm({
       examCode: exam.examCode,
@@ -233,6 +238,17 @@ export default function ExaminationManagementPage() {
       if (q.pendingImagePreviewUrl) {
         URL.revokeObjectURL(q.pendingImagePreviewUrl);
       }
+      if (Array.isArray(q.options)) {
+        q.options.forEach((o) => {
+          if (Array.isArray(o?.contentBlocks)) {
+            o.contentBlocks.forEach((b) => {
+              if (b?.pendingFile && b?.url?.startsWith('blob:')) {
+                URL.revokeObjectURL(b.url);
+              }
+            });
+          }
+        });
+      }
     });
   };
 
@@ -240,6 +256,34 @@ export default function ExaminationManagementPage() {
     cleanupPendingPreviews();
     setShowModal(false);
     setExamQuestions([]);
+  };
+
+  const sanitizeOptionForApi = (o, oi) => {
+    const rawBlocks = Array.isArray(o.contentBlocks) ? o.contentBlocks : [];
+    const safeBlocks = rawBlocks
+      .filter((b) => {
+        if (!b) return false;
+        if (b.type === 'image') return Boolean(b.url) && !b.url.startsWith('blob:') && !b.pendingFile;
+        return b.type === 'text';
+      })
+      .map((b) =>
+        b.type === 'image'
+          ? { type: 'image', url: b.url, originalName: b.originalName || '' }
+          : { type: 'text', text: b.text || '' }
+      );
+    const firstSafeImg = safeBlocks.find((b) => b.type === 'image')?.url || null;
+    const rawImg = o.imageUrl && !String(o.imageUrl).startsWith('blob:') ? o.imageUrl : null;
+    return {
+      optionLabel: o.optionLabel || String.fromCharCode(65 + oi),
+      optionText: (o.optionText || '').trim(),
+      contentBlocks: safeBlocks.length > 0 ? safeBlocks : undefined,
+      imageUrl: safeBlocks.length > 0 ? firstSafeImg : rawImg,
+      sourceImageUrl: o.sourceImageUrl && !String(o.sourceImageUrl).startsWith('blob:') ? o.sourceImageUrl : null,
+      needsReview: Boolean(o.needsReview),
+      reviewReason: o.reviewReason || null,
+      isCorrect: Boolean(o.isCorrect),
+      sortOrder: oi
+    };
   };
 
   const persistInlineQuestions = async () => {
@@ -251,6 +295,11 @@ export default function ExaminationManagementPage() {
 
       const subjectVal = (q.subject || form.subject || form.title || 'General').trim().slice(0, 100);
       const topicVal = (q.topic || subjectVal).trim().slice(0, 120);
+      const rawOptions = Array.isArray(q.options) ? q.options : [];
+      const hasPendingOptionImages = rawOptions.some(
+        (o) => Array.isArray(o?.contentBlocks) && o.contentBlocks.some((b) => b?.type === 'image' && b?.pendingFile)
+      );
+
       const qPayload = {
         subject: subjectVal,
         topic: topicVal,
@@ -263,25 +312,86 @@ export default function ExaminationManagementPage() {
         approvalStatus: 'APPROVED',
         correctBooleanAnswer: q.questionType === 'TRUE_FALSE' ? Boolean(q.correctBooleanAnswer) : null,
         expectedAnswer: q.expectedAnswer?.trim() || null,
-        options: Array.isArray(q.options)
-          ? q.options.map((o, oi) => ({
-              optionLabel: o.optionLabel || String.fromCharCode(65 + oi),
-              optionText: o.optionText.trim(),
-              isCorrect: Boolean(o.isCorrect),
-              sortOrder: oi
-            }))
-          : []
+        options: rawOptions.map(sanitizeOptionForApi)
       };
 
       let savedId = q.id;
       if (!savedId) {
+        // Ensure initial POST succeeds even for image-only unsaved options by adding a temporary placeholder
+        // only when all blocks in an option are pending images; immediately replaced by the PUT right below.
+        if (hasPendingOptionImages) {
+          qPayload.options = rawOptions.map((o, oi) => {
+            const cleaned = sanitizeOptionForApi(o, oi);
+            const hasPending = Array.isArray(o?.contentBlocks) && o.contentBlocks.some((b) => b?.type === 'image' && b?.pendingFile);
+            if (hasPending && !cleaned.optionText && !cleaned.imageUrl) {
+              return { ...cleaned, optionText: ' ', contentBlocks: undefined };
+            }
+            return cleaned;
+          });
+        }
         const res = await api.post('/questions', qPayload);
         savedId = res.data?.data?.id;
-      } else if (q.dirty) {
+      } else if (q.dirty || hasPendingOptionImages) {
         await api.put(`/questions/${savedId}`, qPayload);
       }
 
       if (savedId) {
+        // Upload any pending per-option images in exact block order and persist finalized durable contentBlocks
+        if (hasPendingOptionImages) {
+          const finalizedOptions = [];
+          for (let oi = 0; oi < rawOptions.length; oi++) {
+            const o = rawOptions[oi];
+            const blocks = Array.isArray(o?.contentBlocks) ? o.contentBlocks : [];
+            const durableBlocks = [];
+            for (const b of blocks) {
+              if (!b) continue;
+              if (b.type === 'image' && b.pendingFile) {
+                const fd = new FormData();
+                fd.append('file', b.pendingFile);
+                const upRes = await api.post(`/questions/${savedId}/option-image`, fd);
+                const upData = upRes.data?.data || {};
+                const durableUrl = upData.storageUrl || upData.publicUrl;
+                if (!durableUrl) {
+                  throw new Error(`Failed to upload image for Option ${o.optionLabel || String.fromCharCode(65 + oi)}.`);
+                }
+                if (b.url && b.url.startsWith('blob:')) {
+                  URL.revokeObjectURL(b.url);
+                }
+                durableBlocks.push({
+                  type: 'image',
+                  url: durableUrl,
+                  originalName: upData.originalName || b.originalName || b.pendingFile.name
+                });
+              } else if (b.type === 'image' && b.url && !b.url.startsWith('blob:')) {
+                durableBlocks.push({
+                  type: 'image',
+                  url: b.url,
+                  originalName: b.originalName || ''
+                });
+              } else if (b.type === 'text') {
+                durableBlocks.push({ type: 'text', text: b.text || '' });
+              }
+            }
+            const joinedText = durableBlocks
+              .filter((b) => b.type === 'text' && b.text && b.text.trim())
+              .map((b) => b.text.trim())
+              .join(' ');
+            const firstImg = durableBlocks.find((b) => b.type === 'image')?.url || null;
+            finalizedOptions.push({
+              optionLabel: o.optionLabel || String.fromCharCode(65 + oi),
+              optionText: joinedText,
+              contentBlocks: durableBlocks.length > 0 ? durableBlocks : undefined,
+              imageUrl: firstImg,
+              sourceImageUrl: o.sourceImageUrl && !String(o.sourceImageUrl).startsWith('blob:') ? o.sourceImageUrl : null,
+              needsReview: Boolean(o.needsReview),
+              reviewReason: o.reviewReason || null,
+              isCorrect: Boolean(o.isCorrect),
+              sortOrder: oi
+            });
+          }
+          await api.put(`/questions/${savedId}`, { ...qPayload, options: finalizedOptions });
+        }
+
         if (q.pendingImageFile) {
           const fd = new FormData();
           fd.append('file', q.pendingImageFile);
@@ -298,13 +408,18 @@ export default function ExaminationManagementPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setSuccessMsg('');
+    const isClosedStatus = editingId && ['COMPLETED', 'CLOSED', 'EXPIRED'].includes(form.status);
+    const isActiveStatus = editingId && form.status === 'ACTIVE';
+    if (isClosedStatus) {
+      setError('Completed, closed, or expired examinations cannot be edited.');
+      return;
+    }
     setSaving(true);
     try {
-      const orderedQuestionIds = await persistInlineQuestions();
       const payload = {
         ...form,
         eligibilityFilterJson: JSON.stringify(eligFilters),
-        questionIds: orderedQuestionIds,
         durationMinutes: Number(form.durationMinutes),
         totalMarks: Number(form.totalMarks),
         passingMarks: Number(form.passingMarks),
@@ -312,13 +427,33 @@ export default function ExaminationManagementPage() {
         endTime: form.endTime.length === 16 ? `${form.endTime}:00` : form.endTime
       };
       delete payload.eligibleStudentIds;
-      if (editingId) {
-        await api.put(`/examinations/${editingId}`, payload);
+
+      if (isActiveStatus) {
+        // Keep existing question IDs untouched on active exams so live answers are never disrupted.
+        payload.questionIds = examQuestions.map((q) => q.id).filter(Boolean);
+        const shorteningActive =
+          originalEndTime && form.endTime && form.endTime < originalEndTime;
+        if (shorteningActive && !confirmShortenEndTime) {
+          setError('Please confirm shortening the active examination end time before saving.');
+          setSaving(false);
+          return;
+        }
+        payload.confirmShortenEndTime = Boolean(shorteningActive && confirmShortenEndTime);
       } else {
-        await api.post('/examinations', payload);
+        payload.questionIds = await persistInlineQuestions();
+      }
+
+      if (editingId) {
+        const res = await api.put(`/examinations/${editingId}`, payload);
+        const updated = res.data?.data;
+        setSuccessMsg(`Updated examination "${updated?.title || form.title}" (${updated?.examCode || form.examCode}).`);
+      } else {
+        const res = await api.post('/examinations', payload);
+        const created = res.data?.data;
+        setSuccessMsg(`Created examination "${created?.title || form.title}" (${created?.examCode || form.examCode}).`);
       }
       closeModal();
-      loadAll();
+      await loadAll();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -359,20 +494,27 @@ export default function ExaminationManagementPage() {
   };
 
   const openDeleteAllModal = () => {
-    setDeleteAllStep(1);
-    setDeleteAllConfirmText('');
+    setDeleteAllPassword('');
+    setShowDeleteAllPassword(false);
+    setDeleteAllError('');
     setError('');
     setSuccessMsg('');
     setShowDeleteAllModal(true);
   };
 
-  const confirmDeleteAllExams = async () => {
-    if (deleteAllConfirmText.trim() !== 'DELETE ALL') return;
+  const confirmDeleteAllExams = async (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    if (deletingAll) return;
+    if (!deleteAllPassword.trim()) {
+      setDeleteAllError('Enter your Placement Officer account password to confirm deletion.');
+      return;
+    }
     setDeletingAll(true);
+    setDeleteAllError('');
     setError('');
     setSuccessMsg('');
     try {
-      const res = await api.delete('/examinations', { params: { confirm: 'DELETE_ALL' } });
+      const res = await api.post('/examinations/delete-all', { password: deleteAllPassword });
       const d = res.data?.data || {};
       const deletedCount = d.deletedCount ?? 0;
       const skippedCount = d.skippedActiveCount ?? 0;
@@ -381,11 +523,11 @@ export default function ExaminationManagementPage() {
         (skippedCount > 0 ? ` Skipped ${skippedCount} active ongoing examination(s).` : '') +
         (d.deletedEvidenceFiles > 0 ? ` Removed ${d.deletedEvidenceFiles} evidence file(s).` : '')
       );
+      setDeleteAllPassword('');
       setShowDeleteAllModal(false);
       await loadAll();
     } catch (err) {
-      setError(err.message || 'Failed to delete all examinations.');
-      setShowDeleteAllModal(false);
+      setDeleteAllError(err.message || 'Password verification failed. No examinations were deleted.');
     } finally {
       setDeletingAll(false);
     }
@@ -503,18 +645,42 @@ export default function ExaminationManagementPage() {
         </div>
       </div>
 
-      {showModal && form && (
+      {showModal && form && (() => {
+        const isClosedExam = Boolean(editingId && ['COMPLETED', 'CLOSED', 'EXPIRED'].includes(form.status));
+        const isActiveExam = Boolean(editingId && form.status === 'ACTIVE');
+        const isScheduledEditable = Boolean(editingId && (form.status === 'SCHEDULED' || form.status === 'PUBLISHED'));
+        const lockProtectedFields = isActiveExam || isClosedExam;
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="enterprise-card max-w-4xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <h3 className="font-semibold text-base text-ink">
-                {editingId ? (form.status !== 'DRAFT' ? 'View Examination (Locked)' : 'Edit Examination') : 'Create Placement Examination'}
+                {!editingId
+                  ? 'Create Placement Examination'
+                  : isClosedExam
+                  ? 'View Examination (Locked)'
+                  : isActiveExam
+                  ? 'Edit Active Examination (Protected Fields Locked)'
+                  : isScheduledEditable
+                  ? 'Edit Scheduled Examination'
+                  : 'Edit Examination'}
               </h3>
               <button type="button" onClick={closeModal}><X className="w-5 h-5" /></button>
             </div>
-            {editingId && form.status !== 'DRAFT' && (
+            {isScheduledEditable && (
+              <div className="p-3 rounded-lg border border-blue-400/60 bg-blue-50/70 dark:bg-blue-950/40 text-xs text-blue-900 dark:text-blue-200">
+                This examination is scheduled (status: <strong>{form.status}</strong>) and has not started yet.
+                You can edit its details, schedule window, instructions, questions, and eligibility criteria. The automatic scheduler will use your saved schedule.
+              </div>
+            )}
+            {isActiveExam && (
               <div className="p-3 rounded-lg border border-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
-                This examination has been published (status: <strong>{form.status}</strong>) and is locked against modifications to protect scheduling and assessment integrity.
+                This examination is currently <strong>ACTIVE</strong>. To protect live attempts and saved answers, exam code, start time, duration, marks, questions, and eligibility filters are locked. You may safely update the title, subject, description, instructions, and end time.
+              </div>
+            )}
+            {isClosedExam && (
+              <div className="p-3 rounded-lg border border-amber-400/60 bg-amber-50/70 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+                This examination has ended (status: <strong>{form.status}</strong>) and is locked against modifications to preserve historical results and records.
               </div>
             )}
             {error && (
@@ -526,91 +692,98 @@ export default function ExaminationManagementPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Exam Code *</label>
-                  <input required value={form.examCode} onChange={(e) => setForm({ ...form, examCode: e.target.value })} className="enterprise-input mt-1" />
+                  <input required disabled={lockProtectedFields} value={form.examCode} onChange={(e) => setForm({ ...form, examCode: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
                 </div>
                 <div className="sm:col-span-2">
                   <label className="text-xs font-medium text-ink-muted">Examination Title *</label>
-                  <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="enterprise-input mt-1" />
+                  <input required disabled={isClosedExam} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="text-xs font-medium text-ink-muted">Department Scope</label>
-                  <input value={form.departmentScope} onChange={(e) => setForm({ ...form, departmentScope: e.target.value })} className="enterprise-input mt-1" />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Duration (min) *</label>
-                  <input type="number" min="5" required value={form.durationMinutes} onChange={(e) => setForm({ ...form, durationMinutes: e.target.value })} className="enterprise-input mt-1" />
+                  <input type="number" min="5" required disabled={lockProtectedFields} value={form.durationMinutes} onChange={(e) => setForm({ ...form, durationMinutes: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
                 </div>
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Total Marks *</label>
-                  <input type="number" min="1" required value={form.totalMarks} onChange={(e) => setForm({ ...form, totalMarks: e.target.value })} className="enterprise-input mt-1" />
+                  <input type="number" min="1" required disabled={lockProtectedFields} value={form.totalMarks} onChange={(e) => setForm({ ...form, totalMarks: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
                 </div>
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Passing Marks</label>
-                  <input type="number" min="0" value={form.passingMarks} onChange={(e) => setForm({ ...form, passingMarks: e.target.value })} className="enterprise-input mt-1" />
+                  <input type="number" min="0" disabled={lockProtectedFields} value={form.passingMarks} onChange={(e) => setForm({ ...form, passingMarks: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Start Date &amp; Time *</label>
-                  <input type="datetime-local" required value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} className="enterprise-input mt-1" />
+                  <input type="datetime-local" required disabled={lockProtectedFields} value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
                 </div>
                 <div>
                   <label className="text-xs font-medium text-ink-muted">End Date &amp; Time *</label>
-                  <input type="datetime-local" required value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} className="enterprise-input mt-1" />
+                  <input
+                    type="datetime-local"
+                    required
+                    disabled={isClosedExam}
+                    value={form.endTime}
+                    onChange={(e) => {
+                      setForm({ ...form, endTime: e.target.value });
+                      setConfirmShortenEndTime(false);
+                    }}
+                    className="enterprise-input mt-1 disabled:opacity-60"
+                  />
+                  {isActiveExam && originalEndTime && form.endTime && form.endTime < originalEndTime && (
+                    <label className="mt-2 flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-400/60 rounded-lg p-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmShortenEndTime}
+                        onChange={(e) => setConfirmShortenEndTime(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        Confirm shortening this active examination&apos;s deadline. Active student timers will be updated accordingly.
+                      </span>
+                    </label>
+                  )}
                 </div>
               </div>
 
               <div>
+                <label className="text-xs font-medium text-ink-muted">Description</label>
+                <textarea rows={2} disabled={isClosedExam} placeholder="Brief overview shown to students for this examination" value={form.description || ''} onChange={(e) => setForm({ ...form, description: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
+              </div>
+
+              <div>
                 <label className="text-xs font-medium text-ink-muted">Instructions</label>
-                <textarea rows={3} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} className="enterprise-input mt-1" />
+                <textarea rows={3} disabled={isClosedExam} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
               </div>
 
-              <div className="flex flex-wrap gap-4 p-3 rounded bg-surface-alt border border-border text-xs font-medium">
-                {[
-                  ['requireIdVerification', 'Require ID Verification'],
-                  ['requireCamera', 'Require Camera'],
-                  ['requireMicrophone', 'Require Microphone'],
-                  ['requireScreenShare', 'Require Entire Screen Share'],
-                  ['blockOnScreenShareStop', 'Block Exam on Sharing Stop'],
-                  ['releaseResultsAutomatically', 'Auto-Release Results Upon Submit']
-                ].map(([key, label]) => (
-                  <label key={key} className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(form[key])}
-                      onChange={(e) => setForm({ ...form, [key]: e.target.checked })}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded bg-surface-alt border border-border text-xs">
-                <div>
-                  <label className="text-xs font-medium text-ink-muted">Subject</label>
-                  <input value={form.subject || ''} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="e.g. Data Structures" className="enterprise-input mt-1" />
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-ink-muted">Tab-Switch Policy</label>
-                  <select value={form.tabSwitchPolicy || 'WARN'} onChange={(e) => setForm({ ...form, tabSwitchPolicy: e.target.value })} className="enterprise-input mt-1">
-                    <option value="WARN">Warn &amp; Record Incident</option>
-                    <option value="RESTRICT">Restrict &amp; Record Incident</option>
-                    <option value="AUTO_SUBMIT">Auto-Submit at Threshold</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-xs font-medium text-ink-muted">Max Tab Switches Allowed</label>
-                  <input type="number" min="1" max="50" value={form.maxTabSwitches ?? 3} onChange={(e) => setForm({ ...form, maxTabSwitches: Number(e.target.value) })} className="enterprise-input mt-1" />
-                </div>
+              <div>
+                <label className="text-xs font-medium text-ink-muted">Subject</label>
+                <input disabled={isClosedExam} value={form.subject || ''} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="e.g. Data Structures" className="enterprise-input mt-1 disabled:opacity-60" />
               </div>
 
               {loadingQuestions ? (
                 <div className="border border-border rounded-xl p-6 text-center text-xs text-ink-muted">
                   Loading examination questions...
+                </div>
+              ) : lockProtectedFields ? (
+                <div className="border border-border rounded-xl p-4 space-y-2 bg-surface-alt/40 text-xs">
+                  <p className="font-semibold text-ink">
+                    Examination Questions ({examQuestions.length}) — Locked
+                  </p>
+                  <p className="text-ink-muted">
+                    Questions and marks cannot be edited while an examination is {form.status} to protect student answers and grading integrity.
+                  </p>
+                  <ul className="list-decimal list-inside space-y-1 text-ink pt-1">
+                    {examQuestions.map((q) => (
+                      <li key={q.localKey}>
+                        <span className="font-medium">{q.questionText}</span>{' '}
+                        <span className="text-ink-muted">({q.questionType}, {q.marks} marks)</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ) : (
                 <ExamQuestionsEditor
@@ -629,7 +802,7 @@ export default function ExaminationManagementPage() {
                 />
               )}
 
-              <div className="border border-border rounded-xl p-3.5 space-y-3 bg-surface-alt/30">
+              <fieldset disabled={lockProtectedFields} className="border border-border rounded-xl p-3.5 space-y-3 bg-surface-alt/30 disabled:opacity-60">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold uppercase tracking-wider text-ink flex items-center gap-1.5">
@@ -643,7 +816,7 @@ export default function ExaminationManagementPage() {
                       )}
                     </p>
                   </div>
-                  <button type="button" onClick={resetEligibilityFilters} className="btn-secondary text-xs py-1 px-2.5 min-h-[28px]">
+                  <button type="button" onClick={resetEligibilityFilters} disabled={lockProtectedFields} className="btn-secondary text-xs py-1 px-2.5 min-h-[28px]">
                     <RotateCcw className="w-3 h-3" /> Reset Filters
                   </button>
                 </div>
@@ -702,22 +875,23 @@ export default function ExaminationManagementPage() {
                     </div>
                   )}
                 </div>
-              </div>
+              </fieldset>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={closeModal} className="btn-secondary">
-                  {editingId && form.status !== 'DRAFT' ? 'Close' : 'Cancel'}
+                  {isClosedExam ? 'Close' : 'Cancel'}
                 </button>
-                {(!editingId || form.status === 'DRAFT') && (
-                  <button type="submit" disabled={saving} className="btn-primary">
-                    {saving ? 'Saving Examination...' : 'Save Examination'}
+                {!isClosedExam && (
+                  <button type="submit" disabled={saving || loadingQuestions} className="btn-primary">
+                    {saving ? 'Saving Changes...' : editingId ? 'Save Changes' : 'Save Examination'}
                   </button>
                 )}
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
       {examToDelete && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="enterprise-card max-w-md w-full p-6 space-y-4">
@@ -757,64 +931,96 @@ export default function ExaminationManagementPage() {
               <h3 className="text-base font-bold text-danger flex items-center gap-2">
                 <Trash2 className="w-4 h-4" /> Delete All Examinations
               </h3>
-              <button type="button" onClick={() => setShowDeleteAllModal(false)}><X className="w-5 h-5" /></button>
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => {
+                  setDeleteAllPassword('');
+                  setDeleteAllError('');
+                  setShowDeleteAllModal(false);
+                }}
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            {deleteAllStep === 1 ? (
-              <div className="space-y-3 text-xs text-ink-muted">
-                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-200 space-y-1">
-                  <p className="font-semibold">This bulk operation permanently removes eligible examination records.</p>
+            <form onSubmit={confirmDeleteAllExams} className="space-y-4 text-xs text-ink-muted">
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-200 space-y-1">
+                <p className="font-semibold">Warning: This action is permanent and cannot be undone.</p>
+                <p>
+                  Eligible for deletion: <strong>{eligibleDeleteCount}</strong> examination(s) (Draft, Scheduled, Published, Completed/Closed).
+                </p>
+                {activeExamCount > 0 && (
                   <p>
-                    Eligible for deletion: <strong>{eligibleDeleteCount}</strong> examination(s) (Draft, Scheduled, Published, Completed/Closed).
+                    Protected (skipped): <strong>{activeExamCount}</strong> active ongoing examination(s).
                   </p>
-                  {activeExamCount > 0 && (
-                    <p>
-                      Protected (skipped): <strong>{activeExamCount}</strong> active ongoing examination(s).
-                    </p>
-                  )}
-                </div>
-                <p>
-                  Linked attempts, answers, results, assignments, and evidence images for deleted examinations will be removed transactionally.
-                  Master Sheet data, student accounts, officer accounts, and question bank records will be <strong>preserved</strong>.
-                </p>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button type="button" onClick={() => setShowDeleteAllModal(false)} className="btn-secondary text-xs">
-                    Cancel
-                  </button>
-                  <button type="button" onClick={() => setDeleteAllStep(2)} className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs">
-                    Continue to Final Confirmation
-                  </button>
-                </div>
+                )}
               </div>
-            ) : (
-              <div className="space-y-3 text-xs text-ink-muted">
-                <p>
-                  Type <strong className="font-mono text-danger">DELETE ALL</strong> below to confirm deleting{' '}
-                  <strong>{eligibleDeleteCount}</strong> examination(s). This cannot be undone.
-                </p>
-                <input
-                  type="text"
-                  autoFocus
-                  value={deleteAllConfirmText}
-                  onChange={(e) => setDeleteAllConfirmText(e.target.value)}
-                  placeholder="Type DELETE ALL"
-                  className="enterprise-input font-mono"
-                />
-                <div className="flex justify-end gap-2 pt-2">
-                  <button type="button" onClick={() => setDeleteAllStep(1)} className="btn-secondary text-xs" disabled={deletingAll}>
-                    Back
-                  </button>
+
+              <p>
+                Linked attempts, answers, results, assignments, and evidence images for deleted examinations will be removed transactionally.
+                Master Sheet records, student accounts, officer accounts, and stored questions will be <strong>preserved</strong>.
+              </p>
+
+              <div>
+                <label className="text-xs font-semibold text-ink block mb-1">
+                  Officer Account Password *
+                </label>
+                <div className="relative">
+                  <input
+                    type={showDeleteAllPassword ? 'text' : 'password'}
+                    autoFocus
+                    required
+                    disabled={deletingAll}
+                    autoComplete="current-password"
+                    value={deleteAllPassword}
+                    onChange={(e) => {
+                      setDeleteAllPassword(e.target.value);
+                      if (deleteAllError) setDeleteAllError('');
+                    }}
+                    placeholder="Enter your officer account password"
+                    className="enterprise-input pr-10"
+                  />
                   <button
                     type="button"
-                    disabled={deletingAll || deleteAllConfirmText.trim() !== 'DELETE ALL'}
-                    onClick={confirmDeleteAllExams}
-                    className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs disabled:opacity-50"
+                    tabIndex={-1}
+                    onClick={() => setShowDeleteAllPassword((v) => !v)}
+                    aria-label={showDeleteAllPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
                   >
-                    <Trash2 className="w-3.5 h-3.5" /> {deletingAll ? 'Deleting...' : `Delete ${eligibleDeleteCount} Examination(s)`}
+                    {showDeleteAllPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
-            )}
+
+              {deleteAllError && (
+                <div className="p-2.5 rounded-lg border border-danger/50 bg-red-500/10 text-danger">
+                  {deleteAllError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={deletingAll}
+                  onClick={() => {
+                    setDeleteAllPassword('');
+                    setDeleteAllError('');
+                    setShowDeleteAllModal(false);
+                  }}
+                  className="btn-secondary text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={deletingAll || !deleteAllPassword.trim()}
+                  className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> {deletingAll ? 'Verifying & Deleting...' : 'Confirm Deletion'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

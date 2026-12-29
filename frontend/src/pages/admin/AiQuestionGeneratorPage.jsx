@@ -23,6 +23,8 @@ import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
 import QuestionImage from '../../components/QuestionImage';
 import MathText from '../../components/MathText';
+import OptionContent, { hasCorruptedGlyphs, optionHasContent, validateOptionImageFile } from '../../components/OptionContent';
+import OptionBlocksEditor, { firstOptionImageUrl, normalizeOptionBlocks, summarizeOptionText } from '../../components/OptionBlocksEditor';
 import { validateQuestionImageFile } from '../../components/admin/ExamQuestionsEditor';
 import PdfExtractionPanel from '../../components/admin/PdfExtractionPanel';
 
@@ -36,8 +38,11 @@ function isQuestionValidForApproval(q) {
     if (q.correctBooleanAnswer === true || q.correctBooleanAnswer === false) return true;
     return Array.isArray(q.options) && q.options.some((o) => Boolean(o.isCorrect));
   }
-  const opts = Array.isArray(q.options) ? q.options.filter((o) => o.optionText && o.optionText.trim()) : [];
-  return opts.length >= 2 && opts.some((o) => Boolean(o.isCorrect));
+  const opts = Array.isArray(q.options) ? q.options.filter(optionHasContent) : [];
+  if (opts.length < 2 || !opts.some((o) => Boolean(o.isCorrect))) return false;
+  if (hasCorruptedGlyphs(q.questionText)) return false;
+  if (q.options?.some((o) => o.needsReview || hasCorruptedGlyphs(o.optionText))) return false;
+  return true;
 }
 
 const ACTIVE_JOB_STORAGE_KEY = 'ai_generator_active_job_id';
@@ -81,6 +86,8 @@ export default function AiQuestionGeneratorPage() {
   const cardFileInputRef = useRef(null);
   const cardTargetIdRef = useRef(null);
   const modalFileInputRef = useRef(null);
+  const optImgInputRef = useRef(null);
+  const optImgTargetRef = useRef(null);
 
   const checkAiHealth = async () => {
     setCheckingHealth(true);
@@ -273,10 +280,12 @@ export default function AiQuestionGeneratorPage() {
 
         setFiles([]);
         if (fileInputRef.current) fileInputRef.current.value = '';
+        const warningsList = Array.isArray(createdJob?.warnings) ? createdJob.warnings.filter(Boolean) : [];
         setMessage(
           `Generated ${generated.length} draft question(s) from "${createdJob?.originalFilename || files.map((f) => f.name).join(', ')}"` +
             (imgCount > 0 ? ` with ${imgCount} technical diagram(s)` : '') +
-            '. Review, edit, and approve them below.'
+            '. Review, edit, and approve them below.' +
+            (warningsList.length > 0 ? ` Note: ${warningsList.join(' ')}` : '')
         );
       } else {
         const res = await api.post('/study-materials/google-drive', {
@@ -445,6 +454,88 @@ export default function AiQuestionGeneratorPage() {
     }
   };
 
+  const uploadOptionImageInline = async (q, optIndex, file, replace = false) => {
+    const valErr = validateOptionImageFile(file);
+    if (valErr) {
+      setError(valErr);
+      return;
+    }
+    const targetOpt = q?.options?.[optIndex];
+    if (!targetOpt) return;
+    setError('');
+    setMessage('');
+    setBusyId(`opt-img-${q.id}-${optIndex}`);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const upRes = await api.post(`/questions/${q.id}/option-image`, fd);
+      const upData = upRes.data?.data || {};
+      const imgUrl = upData.storageUrl || upData.publicUrl;
+      if (!imgUrl) throw new Error('Server did not return an uploaded option image URL.');
+      const newBlock = { type: 'image', url: imgUrl, originalName: upData.originalName || file.name };
+      const curBlocks = normalizeOptionBlocks(targetOpt);
+      const firstImgIdx = curBlocks.findIndex((b) => b && b.type === 'image' && b.url);
+      const nextBlocks =
+        replace && firstImgIdx >= 0
+          ? curBlocks.map((b, i) => (i === firstImgIdx ? newBlock : b))
+          : [...curBlocks, newBlock];
+      const nextOptions = (q.options || []).map((o, i) =>
+        i === optIndex
+          ? {
+              ...o,
+              contentBlocks: nextBlocks,
+              optionText: summarizeOptionText(nextBlocks),
+              imageUrl: firstOptionImageUrl(nextBlocks)
+            }
+          : o
+      );
+      await api.put(`/questions/${q.id}`, { ...q, options: nextOptions });
+      await loadData();
+      setMessage(`Option ${targetOpt.optionLabel} image ${replace ? 'replaced' : 'added'}.`);
+    } catch (upErr) {
+      setError(upErr.message || 'Failed to upload option image.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const removeOptionImageInline = async (q, optIndex) => {
+    const targetOpt = q?.options?.[optIndex];
+    if (!targetOpt) return;
+    const curBlocks = normalizeOptionBlocks(targetOpt);
+    let lastImgIdx = -1;
+    for (let i = curBlocks.length - 1; i >= 0; i--) {
+      if (curBlocks[i]?.type === 'image' && curBlocks[i]?.url) {
+        lastImgIdx = i;
+        break;
+      }
+    }
+    if (lastImgIdx < 0) return;
+    setError('');
+    setMessage('');
+    setBusyId(`opt-img-${q.id}-${optIndex}`);
+    try {
+      const nextBlocks = curBlocks.filter((_, i) => i !== lastImgIdx);
+      const nextOptions = (q.options || []).map((o, i) =>
+        i === optIndex
+          ? {
+              ...o,
+              contentBlocks: nextBlocks.length > 0 ? nextBlocks : [{ type: 'text', text: '' }],
+              optionText: summarizeOptionText(nextBlocks),
+              imageUrl: firstOptionImageUrl(nextBlocks)
+            }
+          : o
+      );
+      await api.put(`/questions/${q.id}`, { ...q, options: nextOptions });
+      await loadData();
+      setMessage(`Removed image from Option ${targetOpt.optionLabel}. Existing text preserved.`);
+    } catch (remErr) {
+      setError(remErr.message || 'Failed to remove option image.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const pendingDrafts = sessionQuestions.filter((q) => q.approvalStatus === 'DRAFT');
   const sessionApproved = sessionQuestions.filter((q) => q.approvalStatus === 'APPROVED');
   // Never silently fall back to historical approved questions when the current upload has none.
@@ -550,10 +641,25 @@ export default function AiQuestionGeneratorPage() {
           if (f && targetId) uploadImageForQuestion(targetId, f);
         }}
       />
+      <input
+        ref={optImgInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          const target = optImgTargetRef.current;
+          optImgTargetRef.current = null;
+          e.target.value = '';
+          if (f && target) {
+            uploadOptionImageInline(target.q, target.optIndex, f, target.replace);
+          }
+        }}
+      />
 
       <PageHeader
         eyebrow="AI Integration Pipeline"
-        title="AI Question Generator"
+        title="Assessment Question Generator"
         description="Generate questions and technical diagrams from study materials, review & edit images, approve all questions, and publish scheduled examinations."
       />
 
@@ -967,7 +1073,7 @@ export default function AiQuestionGeneratorPage() {
                         key={`${q.id}-${q.imageUrl}`}
                         src={q.imageUrl}
                         alt={`Diagram for question ${q.id}`}
-                        caption={q.imageOriginalName || 'AI-generated diagram'}
+                        caption=""
                         maxHeightClass="max-h-60"
                       />
                     </div>
@@ -975,15 +1081,64 @@ export default function AiQuestionGeneratorPage() {
 
                   {q.options?.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                      {q.options.map((o, oi) => (
-                        <div
-                          key={o.id || `${o.optionLabel}-${oi}`}
-                          className={`p-2 rounded border ${o.isCorrect ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
-                        >
-                          <span className="font-semibold mr-1">{o.optionLabel}.</span>
-                          <MathText text={o.optionText} inline />
-                        </div>
-                      ))}
+                      {q.options.map((o, oi) => {
+                        const hasOptImg = Boolean(o.imageUrl) || (Array.isArray(o.contentBlocks) && o.contentBlocks.some((b) => b?.type === 'image' && b?.url));
+                        const optBusy = busyId === `opt-img-${q.id}-${oi}`;
+                        return (
+                          <div
+                            key={o.id || `${o.optionLabel}-${oi}`}
+                            className={`p-2.5 rounded border space-y-2 min-w-0 ${o.isCorrect ? 'border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
+                          >
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              <span className="font-semibold shrink-0">{o.optionLabel}.</span>
+                              <OptionContent option={o} maxImageHeightClass="max-h-24" className="flex-1" />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-border/60 font-normal">
+                              <button
+                                type="button"
+                                onClick={() => setEditingDraft(JSON.parse(JSON.stringify(q)))}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-surface text-[10px] text-ink hover:bg-surface-alt"
+                              >
+                                <Edit3 className="w-2.5 h-2.5" /> Add Text / Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={optBusy}
+                                onClick={() => {
+                                  optImgTargetRef.current = { q, optIndex: oi, replace: false };
+                                  optImgInputRef.current?.click();
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-surface text-[10px] text-ink hover:bg-surface-alt disabled:opacity-50"
+                              >
+                                <ImagePlus className="w-2.5 h-2.5" /> {optBusy ? 'Uploading...' : 'Add Image'}
+                              </button>
+                              {hasOptImg && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={optBusy}
+                                    onClick={() => {
+                                      optImgTargetRef.current = { q, optIndex: oi, replace: true };
+                                      optImgInputRef.current?.click();
+                                    }}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-surface text-[10px] text-ink hover:bg-surface-alt disabled:opacity-50"
+                                  >
+                                    Replace Image
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={optBusy}
+                                    onClick={() => removeOptionImageInline(q, oi)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-danger/30 bg-surface text-[10px] text-danger hover:bg-red-500/10 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-2.5 h-2.5" /> Remove Image
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -1104,7 +1259,7 @@ export default function AiQuestionGeneratorPage() {
                       key={`${q.id}-${q.imageUrl}`}
                       src={q.imageUrl}
                       alt={`Approved diagram ${q.id}`}
-                      caption={q.imageOriginalName || ''}
+                      caption=""
                       maxHeightClass="max-h-48"
                     />
                   )}
@@ -1136,7 +1291,7 @@ export default function AiQuestionGeneratorPage() {
               <QuestionImage
                 src={previewQuestion.imageUrl}
                 alt="Question preview diagram"
-                caption={previewQuestion.imageOriginalName || ''}
+                caption=""
                 maxHeightClass="max-h-72"
               />
             )}
@@ -1147,8 +1302,8 @@ export default function AiQuestionGeneratorPage() {
                     key={oi}
                     className={`p-2.5 rounded-lg border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
                   >
-                    <span className="font-semibold mr-1">{o.optionLabel}.</span>
-                    <MathText text={o.optionText} inline />
+                    <span className="font-semibold mr-1 shrink-0">{o.optionLabel}.</span>
+                    <OptionContent option={o} maxImageHeightClass="max-h-28" className="inline-flex align-middle" />
                   </div>
                 ))}
               </div>
@@ -1226,7 +1381,7 @@ export default function AiQuestionGeneratorPage() {
                     key={`${editingDraft.id}-${editingDraft.imageUrl}`}
                     src={editingDraft.imageUrl}
                     alt="Question diagram preview"
-                    caption={editingDraft.imageOriginalName || ''}
+                    caption=""
                     maxHeightClass="max-h-48"
                   />
                 )}
@@ -1259,36 +1414,65 @@ export default function AiQuestionGeneratorPage() {
                 </div>
               </div>
               {editingDraft.options?.length > 0 && (
-                <div className="space-y-2">
-                  <label className="text-xs font-medium text-ink-muted">Options (mark correct answer(s))</label>
-                  {editingDraft.options.map((opt, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <input
-                        type={editingDraft.questionType === 'CHECKBOXES' ? 'checkbox' : 'radio'}
-                        name="edit-ai-correct"
-                        checked={Boolean(opt.isCorrect)}
-                        onChange={(e) => {
-                          const next = editingDraft.options.map((o, i) => {
-                            if (editingDraft.questionType === 'CHECKBOXES') {
-                              return i === idx ? { ...o, isCorrect: e.target.checked } : o;
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-ink-muted">
+                      Options — Ordered Text &amp; Image Content (mark correct answer(s))
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = Array.isArray(editingDraft.options) ? editingDraft.options : [];
+                        const nextLabel = String.fromCharCode(65 + existing.length);
+                        setEditingDraft({
+                          ...editingDraft,
+                          options: [
+                            ...existing,
+                            {
+                              optionLabel: nextLabel,
+                              optionText: '',
+                              contentBlocks: [{ type: 'text', text: '' }],
+                              isCorrect: false,
+                              sortOrder: existing.length
                             }
-                            return { ...o, isCorrect: i === idx };
-                          });
-                          setEditingDraft({ ...editingDraft, options: next });
-                        }}
-                      />
-                      <span className="text-xs font-bold w-6">{opt.optionLabel}</span>
-                      <input
-                        value={opt.optionText}
-                        onChange={(e) => {
-                          const next = editingDraft.options.map((o, i) =>
-                            i === idx ? { ...o, optionText: e.target.value } : o
-                          );
-                          setEditingDraft({ ...editingDraft, options: next });
-                        }}
-                        className="enterprise-input text-xs flex-1"
-                      />
-                    </div>
+                          ]
+                        });
+                      }}
+                      className="btn-secondary text-[11px] py-1 px-2.5 min-h-[28px]"
+                    >
+                      + Add Option
+                    </button>
+                  </div>
+                  {editingDraft.options.map((opt, idx) => (
+                    <OptionBlocksEditor
+                      key={opt.id || `${opt.optionLabel}-${idx}`}
+                      questionId={editingDraft.id}
+                      option={opt}
+                      optionIndex={idx}
+                      isCheckbox={editingDraft.questionType === 'CHECKBOXES'}
+                      canRemove={editingDraft.options.length > 2}
+                      onRemove={() => {
+                        const next = editingDraft.options
+                          .filter((_, i) => i !== idx)
+                          .map((o, i) => ({
+                            ...o,
+                            optionLabel: String.fromCharCode(65 + i),
+                            sortOrder: i
+                          }));
+                        setEditingDraft({ ...editingDraft, options: next });
+                      }}
+                      onChange={(updatedOpt) => {
+                        const isMulti = editingDraft.questionType === 'CHECKBOXES';
+                        const next = editingDraft.options.map((o, i) => {
+                          if (i === idx) return updatedOpt;
+                          if (!isMulti && updatedOpt.isCorrect && !opt.isCorrect) {
+                            return { ...o, isCorrect: false };
+                          }
+                          return o;
+                        });
+                        setEditingDraft({ ...editingDraft, options: next });
+                      }}
+                    />
                   ))}
                 </div>
               )}

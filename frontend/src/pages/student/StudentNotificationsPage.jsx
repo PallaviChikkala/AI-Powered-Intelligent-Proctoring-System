@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, Check, CheckCircle2, MailOpen } from 'lucide-react';
+import { Bell, Check, CheckCircle2, MailOpen, Trash2 } from 'lucide-react';
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
@@ -10,6 +10,8 @@ export default function StudentNotificationsPage() {
   const { selectedStudentId } = usePortal();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState('');
   const [filter, setFilter] = useState('ALL');
 
   useEffect(() => {
@@ -26,6 +28,20 @@ export default function StudentNotificationsPage() {
     setItems((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
   };
 
+  const handleClearNotifications = async () => {
+    if (!selectedStudentId || clearing || items.length === 0) return;
+    setClearing(true);
+    setClearError('');
+    try {
+      await api.delete(`/notifications/student/${selectedStudentId}`);
+      setItems([]);
+    } catch (err) {
+      setClearError(err.message || 'Unable to clear notifications. Please try again.');
+    } finally {
+      setClearing(false);
+    }
+  };
+
   const unreadCount = useMemo(() => items.filter((n) => !n.isRead).length, [items]);
 
   const filtered = useMemo(() => {
@@ -40,7 +56,24 @@ export default function StudentNotificationsPage() {
         eyebrow="Communications"
         title="Notifications & Circulars"
         description="Official university announcements regarding examination schedules, ID verification, and result releases."
+        actions={
+          <button
+            type="button"
+            disabled={clearing || loading || items.length === 0}
+            onClick={handleClearNotifications}
+            className="btn-secondary text-xs disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {clearing ? 'Clearing...' : 'Clear Notifications'}
+          </button>
+        }
       />
+
+      {clearError && (
+        <div className="enterprise-card p-3 text-xs text-danger border-danger/50 bg-red-500/10">
+          {clearError}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard label="Total Circulars" value={items.length} icon={Bell} tone="text-primary bg-primary/10" />
@@ -71,7 +104,7 @@ export default function StudentNotificationsPage() {
         </div>
       ) : filtered.length === 0 ? (
         <div className="enterprise-card p-10 text-center text-sm text-ink-muted">
-          No notifications found in this category.
+          {items.length === 0 ? 'You have no notifications.' : 'No notifications found in this category.'}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5">

@@ -86,6 +86,8 @@ public class ViolationDto {
         private String reviewerRemarks;
         private LocalDateTime occurredAt;
         private LocalDateTime reviewedAt;
+        private Boolean archivedFromQueue = Boolean.FALSE;
+        private LocalDateTime archivedAt;
         private LocalDateTime hiddenAt;
         private LocalDateTime returnedAt;
         private Long durationSeconds;
@@ -134,6 +136,10 @@ public class ViolationDto {
         public void setOccurredAt(LocalDateTime occurredAt) { this.occurredAt = occurredAt; }
         public LocalDateTime getReviewedAt() { return reviewedAt; }
         public void setReviewedAt(LocalDateTime reviewedAt) { this.reviewedAt = reviewedAt; }
+        public Boolean getArchivedFromQueue() { return archivedFromQueue; }
+        public void setArchivedFromQueue(Boolean archivedFromQueue) { this.archivedFromQueue = archivedFromQueue; }
+        public LocalDateTime getArchivedAt() { return archivedAt; }
+        public void setArchivedAt(LocalDateTime archivedAt) { this.archivedAt = archivedAt; }
         public LocalDateTime getHiddenAt() { return hiddenAt; }
         public void setHiddenAt(LocalDateTime hiddenAt) { this.hiddenAt = hiddenAt; }
         public LocalDateTime getReturnedAt() { return returnedAt; }

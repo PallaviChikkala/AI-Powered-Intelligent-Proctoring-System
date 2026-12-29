@@ -28,11 +28,12 @@ import { api } from '../api/client';
 import { useTheme } from '../context/ThemeContext';
 import { usePortal } from '../context/PortalContext';
 import { useAuth } from '../context/AuthContext';
+import BrandLogo from './BrandLogo';
 
 const STUDENT_NAV = [
   { to: '/student', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/student/exams', label: 'Examinations', icon: ClipboardList },
-  { to: '/student/history', label: 'Exam History', icon: History },
+  { to: '/student/history', label: 'Examination History', icon: History },
   { to: '/student/results', label: 'Results', icon: Award },
   { to: '/student/profile', label: 'My Profile', icon: User },
   { to: '/student/settings', label: 'Settings', icon: Settings }
@@ -42,7 +43,7 @@ const ADMIN_NAV = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/admin/students', label: 'Master Sheet', icon: Users },
   { to: '/admin/examinations', label: 'Examinations', icon: ClipboardList },
-  { to: '/admin/ai-generator', label: 'AI Question Generator', icon: Sparkles },
+  { to: '/admin/ai-generator', label: 'Assessment Question Generator', icon: Sparkles },
   { to: '/admin/violations', label: 'Violations & Reports', icon: FileWarning },
   { to: '/admin/results', label: 'Results', icon: Award },
   { to: '/admin/settings', label: 'Settings', icon: Settings }
@@ -144,46 +145,36 @@ export default function Layout({ children }) {
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
-      {/* Top Institutional Navigation Bar */}
-      <header className="sticky top-0 z-40 h-14 bg-navbar text-navbar-ink border-b border-navbar-border shadow-md">
+      {/* Top Institutional Navigation Bar (hidden on public landing page only) */}
+      {!isHome && (
+      <header className="sticky top-0 z-40 h-16 bg-navbar text-navbar-ink border-b border-navbar-border shadow-md">
         <div className="h-full px-3 sm:px-5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label="Toggle navigation menu"
-              className="md:hidden p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition"
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
+            {!isHome && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen((v) => !v)}
+                  aria-label="Toggle navigation menu"
+                  className="md:hidden p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition"
+                >
+                  {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+                </button>
 
-            <button
-              type="button"
-              onClick={toggleCollapsed}
-              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              className="hidden md:inline-flex p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition"
-            >
-              {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-            </button>
+                <button
+                  type="button"
+                  onClick={toggleCollapsed}
+                  title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                  aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                  className="hidden md:inline-flex p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 transition"
+                >
+                  {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+                </button>
+              </>
+            )}
 
-            <Link to="/" className="flex items-center gap-2.5 min-w-0 hover:opacity-90 transition">
-              <div className="w-8 h-8 rounded-lg bg-white/15 border border-white/25 flex items-center justify-center shrink-0 shadow-inner">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold tracking-tight truncate">
-                    UniProctor
-                  </span>
-                  <span className="hidden sm:inline-block text-[10px] font-medium uppercase tracking-wider px-1.5 py-0.5 rounded bg-black/15 dark:bg-white/15 opacity-90">
-                    Placement Cell
-                  </span>
-                </div>
-                <p className="hidden lg:block text-[11px] opacity-75 leading-none mt-0.5 truncate">
-                  University Placement &amp; Assessment Management System
-                </p>
-              </div>
+            <Link to="/" className="flex items-center min-w-0 hover:opacity-95 transition">
+              <BrandLogo variant="header" />
             </Link>
           </div>
 
@@ -212,7 +203,8 @@ export default function Layout({ children }) {
               </div>
             )}
 
-            {/* Portal Navigation */}
+            {/* Portal Navigation (hidden on public landing page) */}
+            {!isHome && (
             <div className="inline-flex rounded-lg border border-navbar-border bg-black/10 dark:bg-white/10 p-0.5">
               <button
                 type="button"
@@ -252,6 +244,7 @@ export default function Layout({ children }) {
                 </button>
               )}
             </div>
+            )}
 
             {user && (
               <button
@@ -394,9 +387,11 @@ export default function Layout({ children }) {
           </div>
         </div>
       </header>
+      )}
 
       <div className="flex flex-1 min-h-0">
-        {/* Collapsible Desktop Sidebar */}
+        {/* Collapsible Desktop Sidebar (hidden on public landing page) */}
+        {!isHome && (
         <aside
           className={`hidden md:flex md:flex-col shrink-0 bg-sidebar text-sidebar-ink border-r border-sidebar-border transition-all duration-200 ${
             collapsed ? 'w-16' : 'w-60'
@@ -434,16 +429,11 @@ export default function Layout({ children }) {
               );
             })}
           </nav>
-          {!collapsed && (
-            <div className="px-4 py-2.5 border-t border-sidebar-border text-[11px] text-sidebar-muted flex items-center justify-between">
-              <span>Enterprise Portal</span>
-              <span className="font-mono">v2.0</span>
-            </div>
-          )}
         </aside>
+        )}
 
         {/* Mobile Drawer */}
-        {mobileMenuOpen && (
+        {!isHome && mobileMenuOpen && (
           <div className="fixed inset-0 z-50 md:hidden flex">
             <div
               className="fixed inset-0 bg-black/50"
@@ -508,12 +498,13 @@ export default function Layout({ children }) {
         )}
 
         {/* Main Workspace */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 pb-20 md:pb-8 overflow-y-auto">
+        <main className={`flex-1 min-w-0 p-4 sm:p-6 ${isHome ? 'pb-8' : 'pb-20 md:pb-8'} overflow-y-auto`}>
           <div className="max-w-7xl mx-auto">{children}</div>
         </main>
       </div>
 
-      {/* Mobile Bottom Quick Bar */}
+      {/* Mobile Bottom Quick Bar (hidden on public landing page) */}
+      {!isHome && (
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-sidebar text-sidebar-ink border-t border-sidebar-border flex justify-around items-center h-16 px-2 shadow-[0_-2px_10px_rgba(15,23,42,0.06)]">
         {mobileQuickNav.map((item) => {
           const Icon = item.icon;
@@ -522,6 +513,8 @@ export default function Layout({ children }) {
               ? 'Home'
               : item.label === 'Violations & Reports'
               ? 'Reports'
+              : item.label === 'Master Sheet'
+              ? 'Master'
               : item.label.split(' ')[0];
           return (
             <NavLink
@@ -540,6 +533,7 @@ export default function Layout({ children }) {
           );
         })}
       </nav>
+      )}
     </div>
   );
 }

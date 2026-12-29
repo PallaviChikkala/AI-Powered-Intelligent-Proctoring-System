@@ -71,10 +71,28 @@ public class StudentService {
 
     @Transactional(readOnly = true)
     public List<StudentDto.Response> search(String search, String department, Integer yearOfStudy, Boolean active) {
+        return search(search, department, yearOfStudy, active, true);
+    }
+
+    @Transactional(readOnly = true)
+    public List<StudentDto.Response> search(String search, String department, Integer yearOfStudy, Boolean active, boolean activeBatchOnly) {
         String normalizedSearch = (search != null && !search.isBlank()) ? search.trim() : null;
         String normalizedDept = (department != null && !department.isBlank() && !"ALL".equalsIgnoreCase(department))
                 ? department.trim() : null;
-        return toDtosBulk(studentRepository.searchStudents(normalizedSearch, normalizedDept, yearOfStudy, active));
+        List<Student> matched = studentRepository.searchStudents(normalizedSearch, normalizedDept, yearOfStudy, active);
+        if (activeBatchOnly) {
+            Long activeBatchId = masterSheetAuthService.getAuthoritativeActiveBatchId().orElse(null);
+            if (activeBatchId == null) {
+                return List.of();
+            }
+            java.util.Set<String> validRolls = masterSheetAuthService.getNormalizedActiveRollNumbers();
+            matched = matched.stream()
+                    .filter(s -> java.util.Objects.equals(s.getMasterSheetBatchId(), activeBatchId)
+                            && Boolean.TRUE.equals(s.getActive())
+                            && validRolls.contains(MasterSheetAuthorizationService.normalizeCode(s.getStudentCode())))
+                    .toList();
+        }
+        return toDtosBulk(matched);
     }
 
     @Transactional(readOnly = true)

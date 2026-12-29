@@ -2,14 +2,15 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, GraduationCap, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { api } from '../../api/client';
+import BrandLogo from '../../components/BrandLogo';
 import { useAuth } from '../../context/AuthContext';
+import ForgotPasswordModal from '../../components/auth/ForgotPasswordModal';
 
 export default function StudentLoginPage() {
   const navigate = useNavigate();
   const { loginStudent } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -22,14 +23,8 @@ export default function StudentLoginPage() {
   const [forceChangeMsg, setForceChangeMsg] = useState('');
   const [forceChangeLoading, setForceChangeLoading] = useState(false);
 
-  // Forgot Password modal state
+  // 3-Step Forgot Password modal
   const [forgotOpen, setForgotOpen] = useState(false);
-  const [forgotStep, setForgotStep] = useState(1);
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [otp, setOtp] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [forgotMsg, setForgotMsg] = useState('');
 
   // First-time master-sheet student activation state
   const [activateOpen, setActivateOpen] = useState(false);
@@ -70,7 +65,7 @@ export default function StudentLoginPage() {
     setLoading(true);
     setError('');
     try {
-      const profile = await loginStudent({ email, password, rememberMe });
+      const profile = await loginStudent({ email, password });
       if (profile?.mustChangePassword) {
         setCurrentTempPass(password);
         setChosenPass('');
@@ -109,65 +104,27 @@ export default function StudentLoginPage() {
     }
   };
 
-  const handleSendResetOtp = async (e) => {
-    e.preventDefault();
-    setForgotMsg('');
-    await api.post('/auth/student/forgot-password', { email: forgotEmail });
-    setForgotStep(2);
-    setForgotMsg('If the email is registered, a 6-digit OTP has been sent.');
-  };
-
-  const handleResetPassword = async (e) => {
-    e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      setForgotMsg('Passwords do not match.');
-      return;
-    }
-    try {
-      await api.post('/auth/student/reset-password', {
-        email: forgotEmail,
-        otp,
-        newPassword
-      });
-      setForgotOpen(false);
-      setForgotStep(1);
-    } catch (err) {
-      setForgotMsg(err.message);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
-      <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-        {/* Left Student Branding */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface text-xs font-semibold text-primary">
-            <GraduationCap className="w-4 h-4" />
-            <span>UniProctor • Student Portal</span>
-          </div>
-          <h1 className="text-3xl sm:text-4xl font-bold text-ink tracking-tight">
-            Student Portal
-          </h1>
-          <p className="text-sm text-ink-muted leading-relaxed">
-            Welcome to UniProctor – Your University Placement Assessment Portal.
-          </p>
+    <div className="min-h-screen bg-canvas flex flex-col items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-md space-y-6">
+        {/* Top Centered Official Branding */}
+        <div className="flex flex-col items-center text-center">
+          <BrandLogo variant="auth" />
         </div>
 
-        {/* Right Login Form */}
-        <div className="lg:col-span-7">
-          <div className="enterprise-card p-6 sm:p-8 space-y-5">
+        {/* Centered Login Card */}
+        <div className="enterprise-card p-6 sm:p-8 space-y-5 shadow-lg">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-primary text-white flex items-center justify-center">
                   <ShieldCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-ink">Candidate Sign In</h2>
-                  <p className="text-[11px] text-ink-muted">University Placement Cell</p>
+                  <h2 className="text-base font-bold text-ink">Student Sign In</h2>
                 </div>
               </div>
               <Link to="/officer/login" className="text-xs font-semibold text-secondary hover:underline">
-                Officer Login &rarr;
+                Officer Sign In &rarr;
               </Link>
             </div>
 
@@ -181,14 +138,14 @@ export default function StudentLoginPage() {
               <div>
                 <label className="text-xs font-medium text-ink-muted">Student College Email ID</label>
                 <div className="relative mt-1">
-                  <Mail className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="student@university.edu"
-                    className="enterprise-input pl-9"
+                    className="enterprise-input pl-10"
                   />
                 </div>
               </div>
@@ -196,14 +153,14 @@ export default function StudentLoginPage() {
               <div>
                 <label className="text-xs font-medium text-ink-muted">Password</label>
                 <div className="relative mt-1">
-                  <Lock className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your password"
-                    className="enterprise-input pl-9 pr-10"
+                    className="enterprise-input pl-10 pr-10"
                   />
                   <button
                     type="button"
@@ -216,18 +173,10 @@ export default function StudentLoginPage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer text-ink-muted">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                  />
-                  Remember Me
-                </label>
+              <div className="flex justify-end text-xs">
                 <button
                   type="button"
-                  onClick={() => { setForgotStep(1); setForgotMsg(''); setForgotOpen(true); }}
+                  onClick={() => setForgotOpen(true)}
                   className="font-semibold text-primary hover:underline"
                 >
                   Forgot Password?
@@ -235,18 +184,11 @@ export default function StudentLoginPage() {
               </div>
 
               <button type="submit" disabled={loading} className="btn-primary w-full py-2.5">
-                {loading ? 'Signing In...' : 'Login to Student Portal'}
+                {loading ? 'Signing In...' : 'Sign In'}
               </button>
             </form>
-
-            <div className="pt-3 border-t border-border text-center text-xs text-ink-muted">
-              Only authorized students from the Placement Officer&apos;s Master Sheet can sign in.
-              <br />
-              Initial password is the part of your registered email before <span className="font-mono font-semibold">@</span>.
-            </div>
           </div>
         </div>
-      </div>
 
       {forceChangeOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -297,7 +239,7 @@ export default function StudentLoginPage() {
               <button type="button" onClick={() => setActivateOpen(false)} className="text-xs text-ink-muted">Close</button>
             </div>
             <p className="text-xs text-ink-muted">
-              Enter your college email and roll number from the Officer&apos;s Master Sheet to set your personal password.
+              Enter your college email and roll number from the Master Sheet to set your personal password.
             </p>
             {actMsg && <p className="text-xs text-danger">{actMsg}</p>}
             <form onSubmit={handleActivateAccount} className="space-y-3">
@@ -342,62 +284,11 @@ export default function StudentLoginPage() {
         </div>
       )}
 
-      {forgotOpen && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
-              <h3 className="font-bold text-sm text-ink flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-primary" /> Student Password Reset
-              </h3>
-              <button type="button" onClick={() => setForgotOpen(false)} className="text-xs text-ink-muted">Close</button>
-            </div>
-            {forgotMsg && <p className="text-xs text-accent">{forgotMsg}</p>}
-            {forgotStep === 1 ? (
-              <form onSubmit={handleSendResetOtp} className="space-y-3">
-                <input
-                  type="email"
-                  required
-                  value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="Enter registered college email"
-                  className="enterprise-input"
-                />
-                <button type="submit" className="btn-primary w-full text-xs">Send Reset OTP</button>
-              </form>
-            ) : (
-              <form onSubmit={handleResetPassword} className="space-y-3">
-                <input
-                  required
-                  maxLength={6}
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
-                  placeholder="6-digit OTP"
-                  className="enterprise-input font-mono"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="New Password"
-                  className="enterprise-input"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm New Password"
-                  className="enterprise-input"
-                />
-                <button type="submit" className="btn-primary w-full text-xs">Update Password</button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
+      <ForgotPasswordModal
+        open={forgotOpen}
+        portal="student"
+        onClose={() => setForgotOpen(false)}
+      />
     </div>
   );
 }

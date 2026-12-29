@@ -20,6 +20,8 @@ import { api } from '../../api/client';
 import StatusBadge from '../StatusBadge';
 import QuestionImage from '../QuestionImage';
 import MathText from '../MathText';
+import OptionContent, { hasCorruptedGlyphs, optionHasContent, validateOptionImageFile } from '../OptionContent';
+import OptionBlocksEditor, { firstOptionImageUrl, normalizeOptionBlocks, summarizeOptionText } from '../OptionBlocksEditor';
 import { validateQuestionImageFile } from './ExamQuestionsEditor';
 
 const EXTRACT_JOB_STORAGE_KEY = 'pdf_extract_active_job_id';
@@ -34,6 +36,9 @@ function isAllowedDocFile(filename) {
 
 function getApprovalBlockerReason(q) {
   if (!q || !q.questionText || !q.questionText.trim()) return 'Question text is empty.';
+  if (hasCorruptedGlyphs(q.questionText)) {
+    return 'Question text contains corrupted PDF font glyphs (□/▯/missing Unicode). Fix the text before approving.';
+  }
   const marks = Number(q.marks);
   if (!Number.isFinite(marks) || marks < 1 || marks > 100) return 'Marks must be between 1 and 100.';
   const type = q.questionType || 'SHORT_ANSWER';
@@ -45,8 +50,17 @@ function getApprovalBlockerReason(q) {
     if (Array.isArray(q.options) && q.options.some((o) => Boolean(o.isCorrect))) return null;
     return 'Select True or False as the correct answer.';
   }
-  const opts = Array.isArray(q.options) ? q.options.filter((o) => o.optionText && o.optionText.trim()) : [];
-  if (opts.length < 2) return 'Add at least 2 answer options.';
+  const allOpts = Array.isArray(q.options) ? q.options : [];
+  for (const o of allOpts) {
+    if (hasCorruptedGlyphs(o.optionText)) {
+      return `Option ${o.optionLabel} contains corrupted PDF font glyphs. Replace with the original PDF crop or edit before approving.`;
+    }
+    if (o.needsReview) {
+      return `Option ${o.optionLabel} requires math review against the source PDF before approving.`;
+    }
+  }
+  const opts = allOpts.filter(optionHasContent);
+  if (opts.length < 2) return 'Add at least 2 answer options (text or image).';
   if (!opts.some((o) => Boolean(o.isCorrect))) return 'Mark at least one correct option before approving.';
   return null;
 }
@@ -227,6 +241,8 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
   const cardImgInputRef = useRef(null);
   const cardImgTargetRef = useRef(null);
   const modalImgInputRef = useRef(null);
+  const optImgInputRef = useRef(null);
+  const optImgTargetRef = useRef(null);
 
   const liveFilter = useMemo(
     () => buildPreExtractFilter(rangeStart, rangeEnd, individualInput),
@@ -581,6 +597,88 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
     }
   };
 
+  const uploadOptionImageInline = async (q, optIndex, file, replace = false) => {
+    const valErr = validateOptionImageFile(file);
+    if (valErr) {
+      setError(valErr);
+      return;
+    }
+    const targetOpt = q?.options?.[optIndex];
+    if (!targetOpt) return;
+    setError('');
+    setMessage('');
+    setBusyKey(`opt-img-${q.id}-${optIndex}`);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const upRes = await api.post(`/questions/${q.id}/option-image`, fd);
+      const upData = upRes.data?.data || {};
+      const imgUrl = upData.storageUrl || upData.publicUrl;
+      if (!imgUrl) throw new Error('Server did not return an uploaded option image URL.');
+      const newBlock = { type: 'image', url: imgUrl, originalName: upData.originalName || file.name };
+      const curBlocks = normalizeOptionBlocks(targetOpt);
+      const firstImgIdx = curBlocks.findIndex((b) => b && b.type === 'image' && b.url);
+      const nextBlocks =
+        replace && firstImgIdx >= 0
+          ? curBlocks.map((b, i) => (i === firstImgIdx ? newBlock : b))
+          : [...curBlocks, newBlock];
+      const nextOptions = (q.options || []).map((o, i) =>
+        i === optIndex
+          ? {
+              ...o,
+              contentBlocks: nextBlocks,
+              optionText: summarizeOptionText(nextBlocks),
+              imageUrl: firstOptionImageUrl(nextBlocks)
+            }
+          : o
+      );
+      await api.put(`/questions/${q.id}`, { ...q, options: nextOptions });
+      await loadJobById(job.id);
+      setMessage(`Option ${targetOpt.optionLabel} image ${replace ? 'replaced' : 'added'}.`);
+    } catch (upErr) {
+      setError(upErr.message || 'Failed to upload option image.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const removeOptionImageInline = async (q, optIndex) => {
+    const targetOpt = q?.options?.[optIndex];
+    if (!targetOpt) return;
+    const curBlocks = normalizeOptionBlocks(targetOpt);
+    let lastImgIdx = -1;
+    for (let i = curBlocks.length - 1; i >= 0; i--) {
+      if (curBlocks[i]?.type === 'image' && curBlocks[i]?.url) {
+        lastImgIdx = i;
+        break;
+      }
+    }
+    if (lastImgIdx < 0) return;
+    setError('');
+    setMessage('');
+    setBusyKey(`opt-img-${q.id}-${optIndex}`);
+    try {
+      const nextBlocks = curBlocks.filter((_, i) => i !== lastImgIdx);
+      const nextOptions = (q.options || []).map((o, i) =>
+        i === optIndex
+          ? {
+              ...o,
+              contentBlocks: nextBlocks.length > 0 ? nextBlocks : [{ type: 'text', text: '' }],
+              optionText: summarizeOptionText(nextBlocks),
+              imageUrl: firstOptionImageUrl(nextBlocks)
+            }
+          : o
+      );
+      await api.put(`/questions/${q.id}`, { ...q, options: nextOptions });
+      await loadJobById(job.id);
+      setMessage(`Removed image from Option ${targetOpt.optionLabel}. Existing text preserved.`);
+    } catch (remErr) {
+      setError(remErr.message || 'Failed to remove option image.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const assignSelectedToExam = async (andPublish = false) => {
     if (!selectedExamId) {
       setError('Select a Draft Examination first.');
@@ -678,6 +776,21 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
           const tid = cardImgTargetRef.current;
           e.target.value = '';
           if (f && tid) uploadImage(tid, f);
+        }}
+      />
+      <input
+        ref={optImgInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          const target = optImgTargetRef.current;
+          optImgTargetRef.current = null;
+          e.target.value = '';
+          if (f && target) {
+            uploadOptionImageInline(target.q, target.optIndex, f, target.replace);
+          }
         }}
       />
 
@@ -1101,9 +1214,18 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                         label={isApproved ? 'APPROVED' : 'DRAFT'}
                       />
                       <StatusBadge
-                        status={isLow ? 'MEDIUM' : 'VERIFIED'}
+                        status={
+                          hasCorruptedGlyphs(q.questionText) ||
+                          (q.options || []).some((o) => o.needsReview || hasCorruptedGlyphs(o.optionText)) ||
+                          isLow
+                            ? 'MEDIUM'
+                            : 'VERIFIED'
+                        }
                         label={
-                          q.extractionConfidence != null
+                          hasCorruptedGlyphs(q.questionText) ||
+                          (q.options || []).some((o) => o.needsReview || hasCorruptedGlyphs(o.optionText))
+                            ? 'Needs Math Review'
+                            : q.extractionConfidence != null
                             ? `${isLow ? 'Verify' : 'Verified'} ${Math.round(q.extractionConfidence * 100)}%`
                             : q.extractionStatus || 'EXTRACTED'
                         }
@@ -1176,8 +1298,8 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                           <QuestionImage
                             key={`${q.id}-${q.imageUrl}`}
                             src={q.imageUrl}
-                            alt={`Extracted image for Q#${q.sourceQuestionNumber}`}
-                            caption={q.imageOriginalName || 'Extracted figure'}
+                            alt={`Diagram for Q#${q.sourceQuestionNumber}`}
+                            caption=""
                             maxHeightClass="max-h-60"
                           />
                           <div>
@@ -1195,8 +1317,8 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                         <div key={`${q.id}-extra-${idx}`} className="space-y-1">
                           <QuestionImage
                             src={url}
-                            alt={`Extracted figure ${idx + 2} for Q#${q.sourceQuestionNumber}`}
-                            caption={`Extracted figure ${idx + 2}`}
+                            alt={`Additional diagram for Q#${q.sourceQuestionNumber}`}
+                            caption=""
                             maxHeightClass="max-h-60"
                           />
                           <div>
@@ -1215,15 +1337,77 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
 
                   {q.options?.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                      {q.options.map((o, oi) => (
-                        <div
-                          key={o.id || `${o.optionLabel}-${oi}`}
-                          className={`p-2 rounded border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
-                        >
-                          <span className="font-semibold mr-1">{o.optionLabel}.</span>
-                          <MathText text={o.optionText} inline />
-                        </div>
-                      ))}
+                      {q.options.map((o, oi) => {
+                        const optFlagged = Boolean(o.needsReview) || hasCorruptedGlyphs(o.optionText);
+                        const hasOptImg = Boolean(o.imageUrl) || (Array.isArray(o.contentBlocks) && o.contentBlocks.some((b) => b?.type === 'image' && b?.url));
+                        const optBusy = busyKey === `opt-img-${q.id}-${oi}`;
+                        return (
+                          <div
+                            key={o.id || `${o.optionLabel}-${oi}`}
+                            className={`p-2.5 rounded border space-y-2 min-w-0 ${
+                              o.isCorrect
+                                ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold'
+                                : optFlagged
+                                ? 'border-amber-400 bg-amber-50/50 dark:bg-amber-950/25'
+                                : 'border-border'
+                            }`}
+                          >
+                            <div className="flex items-start gap-1.5 min-w-0">
+                              <span className="font-semibold shrink-0">{o.optionLabel}.</span>
+                              <OptionContent option={o} maxImageHeightClass="max-h-24" className="flex-1" />
+                              {optFlagged && (
+                                <AlertTriangle
+                                  className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5"
+                                  title={o.reviewReason || 'Review this option in Edit mode'}
+                                />
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-border/60 font-normal">
+                              <button
+                                type="button"
+                                onClick={() => setEditingQ(JSON.parse(JSON.stringify(q)))}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-surface text-[10px] text-ink hover:bg-surface-alt"
+                              >
+                                <Edit3 className="w-2.5 h-2.5" /> Add Text / Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={optBusy}
+                                onClick={() => {
+                                  optImgTargetRef.current = { q, optIndex: oi, replace: false };
+                                  optImgInputRef.current?.click();
+                                }}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-surface text-[10px] text-ink hover:bg-surface-alt disabled:opacity-50"
+                              >
+                                <ImagePlus className="w-2.5 h-2.5" /> {optBusy ? 'Uploading...' : 'Add Image'}
+                              </button>
+                              {hasOptImg && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={optBusy}
+                                    onClick={() => {
+                                      optImgTargetRef.current = { q, optIndex: oi, replace: true };
+                                      optImgInputRef.current?.click();
+                                    }}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-surface text-[10px] text-ink hover:bg-surface-alt disabled:opacity-50"
+                                  >
+                                    Replace Image
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={optBusy}
+                                    onClick={() => removeOptionImageInline(q, oi)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-danger/30 bg-surface text-[10px] text-danger hover:bg-red-500/10 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-2.5 h-2.5" /> Remove Image
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1270,8 +1454,8 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                 {previewQ.imageUrl && (
                   <QuestionImage
                     src={previewQ.imageUrl}
-                    alt={`Figure for Q#${previewQ.sourceQuestionNumber}`}
-                    caption={previewQ.imageOriginalName || 'Extracted figure'}
+                    alt={`Diagram for Q#${previewQ.sourceQuestionNumber}`}
+                    caption=""
                     maxHeightClass="max-h-72"
                   />
                 )}
@@ -1279,8 +1463,8 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                   <QuestionImage
                     key={idx}
                     src={u}
-                    alt={`Figure ${idx + 2}`}
-                    caption={`Extracted figure ${idx + 2}`}
+                    alt={`Additional diagram for Q#${previewQ.sourceQuestionNumber}`}
+                    caption=""
                     maxHeightClass="max-h-72"
                   />
                 ))}
@@ -1291,10 +1475,10 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                 {previewQ.options.map((o, oi) => (
                   <div
                     key={oi}
-                    className={`p-2.5 rounded-lg border ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
+                    className={`p-2.5 rounded-lg border flex items-start gap-2 min-w-0 ${o.isCorrect ? 'border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold' : 'border-border'}`}
                   >
-                    <span className="font-semibold mr-1">{o.optionLabel}.</span>
-                    <MathText text={o.optionText} inline />
+                    <span className="font-semibold shrink-0">{o.optionLabel}.</span>
+                    <OptionContent option={o} maxImageHeightClass="max-h-32" className="flex-1" />
                   </div>
                 ))}
               </div>
@@ -1443,36 +1627,70 @@ export default function PdfExtractionPanel({ aiHealth, onHealthRefresh }) {
                 </div>
               )}
 
-              {editingQ.options?.length > 0 && (
-                <div className="space-y-2">
-                  <label className="text-xs font-medium text-ink-muted">Options (mark correct answer(s))</label>
-                  {editingQ.options.map((opt, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <input
-                        type={editingQ.questionType === 'CHECKBOXES' ? 'checkbox' : 'radio'}
-                        name="edit-ext-correct"
-                        checked={Boolean(opt.isCorrect)}
-                        onChange={(e) => {
-                          const next = editingQ.options.map((o, i) =>
-                            editingQ.questionType === 'CHECKBOXES'
-                              ? i === idx ? { ...o, isCorrect: e.target.checked } : o
-                              : { ...o, isCorrect: i === idx }
-                          );
-                          setEditingQ({ ...editingQ, options: next });
-                        }}
-                      />
-                      <span className="text-xs font-bold w-6">{opt.optionLabel}</span>
-                      <input
-                        value={opt.optionText}
-                        onChange={(e) => {
-                          const next = editingQ.options.map((o, i) =>
-                            i === idx ? { ...o, optionText: e.target.value } : o
-                          );
-                          setEditingQ({ ...editingQ, options: next });
-                        }}
-                        className="enterprise-input text-xs flex-1"
-                      />
-                    </div>
+              {(editingQ.questionType === 'MCQ' ||
+                editingQ.questionType === 'MULTIPLE_CHOICE' ||
+                editingQ.questionType === 'CHECKBOXES' ||
+                editingQ.questionType === 'DROPDOWN' ||
+                editingQ.options?.length > 0) && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-ink-muted">
+                      Options — Ordered Text &amp; Image Content (mark correct answer(s))
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = Array.isArray(editingQ.options) ? editingQ.options : [];
+                        const nextLabel = String.fromCharCode(65 + existing.length);
+                        setEditingQ({
+                          ...editingQ,
+                          options: [
+                            ...existing,
+                            {
+                              optionLabel: nextLabel,
+                              optionText: '',
+                              contentBlocks: [{ type: 'text', text: '' }],
+                              isCorrect: false,
+                              sortOrder: existing.length
+                            }
+                          ]
+                        });
+                      }}
+                      className="btn-secondary text-[11px] py-1 px-2.5 min-h-[28px]"
+                    >
+                      + Add Option
+                    </button>
+                  </div>
+                  {(editingQ.options || []).map((opt, idx) => (
+                    <OptionBlocksEditor
+                      key={opt.id || `${opt.optionLabel}-${idx}`}
+                      questionId={editingQ.id}
+                      option={opt}
+                      optionIndex={idx}
+                      isCheckbox={editingQ.questionType === 'CHECKBOXES'}
+                      canRemove={(editingQ.options || []).length > 2}
+                      onRemove={() => {
+                        const next = (editingQ.options || [])
+                          .filter((_, i) => i !== idx)
+                          .map((o, i) => ({
+                            ...o,
+                            optionLabel: String.fromCharCode(65 + i),
+                            sortOrder: i
+                          }));
+                        setEditingQ({ ...editingQ, options: next });
+                      }}
+                      onChange={(updatedOpt) => {
+                        const isMulti = editingQ.questionType === 'CHECKBOXES';
+                        const next = (editingQ.options || []).map((o, i) => {
+                          if (i === idx) return updatedOpt;
+                          if (!isMulti && updatedOpt.isCorrect && !opt.isCorrect) {
+                            return { ...o, isCorrect: false };
+                          }
+                          return o;
+                        });
+                        setEditingQ({ ...editingQ, options: next });
+                      }}
+                    />
                   ))}
                 </div>
               )}

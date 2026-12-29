@@ -1,6 +1,30 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 
-export const THEME_STORAGE_KEY = 'uniproctor_theme_preferences_v3';
+export const THEME_STORAGE_KEYS = {
+  student: 'uniproctor_student_theme',
+  officer: 'uniproctor_officer_theme',
+  public: 'uniproctor_public_theme'
+};
+
+export function getThemeScope(pathname = '/') {
+  if (
+    pathname === '/student' ||
+    (pathname.startsWith('/student/') &&
+      !pathname.startsWith('/student/login') &&
+      !pathname.startsWith('/student/register'))
+  ) {
+    return 'student';
+  }
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+    return 'officer';
+  }
+  return 'public';
+}
+
+export function getThemeStorageKey(pathname = '/') {
+  return THEME_STORAGE_KEYS[getThemeScope(pathname)];
+}
 
 export const PREDEFINED_THEMES = [
   {
@@ -422,10 +446,15 @@ export function computeThemeVars(config, systemPrefersDark) {
   };
 }
 
-function loadStoredConfig() {
+function loadStoredConfig(storageKey) {
   try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (!raw) return DEFAULT_THEME_CONFIG;
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) {
+      return {
+        ...DEFAULT_THEME_CONFIG,
+        customColors: { ...DEFAULT_THEME_CONFIG.customColors }
+      };
+    }
     const parsed = JSON.parse(raw);
     return {
       ...DEFAULT_THEME_CONFIG,
@@ -436,19 +465,46 @@ function loadStoredConfig() {
       }
     };
   } catch {
-    return DEFAULT_THEME_CONFIG;
+    return {
+      ...DEFAULT_THEME_CONFIG,
+      customColors: { ...DEFAULT_THEME_CONFIG.customColors }
+    };
   }
 }
 
 const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
-  const [themeConfig, setThemeConfig] = useState(loadStoredConfig);
+  const location = useLocation();
+  const themeScope = getThemeScope(location.pathname);
+  const storageKey = THEME_STORAGE_KEYS[themeScope];
+  const prevKeyRef = useRef(storageKey);
+
+  const [themeConfig, setThemeConfig] = useState(() => loadStoredConfig(storageKey));
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false
   );
+
+  // Switch cleanly to each portal's own independent saved theme when navigating between portals
+  useEffect(() => {
+    if (prevKeyRef.current !== storageKey) {
+      prevKeyRef.current = storageKey;
+      setThemeConfig(loadStoredConfig(storageKey));
+    }
+  }, [storageKey]);
+
+  // Keep multiple tabs open to the SAME portal in sync without affecting other portals
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key === storageKey) {
+        setThemeConfig(loadStoredConfig(storageKey));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [storageKey]);
 
   useEffect(() => {
     if (!window.matchMedia) return;
@@ -481,9 +537,9 @@ export function ThemeProvider({ children }) {
     }
   }, [computed]);
 
-  const saveToStorage = (nextConfig) => {
+  const saveToStorage = (nextConfig, key = storageKey) => {
     try {
-      localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(nextConfig));
+      localStorage.setItem(key, JSON.stringify(nextConfig));
     } catch {}
   };
 
@@ -535,6 +591,8 @@ export function ThemeProvider({ children }) {
     <ThemeContext.Provider
       value={{
         themeConfig,
+        themeScope,
+        storageKey,
         mode: themeConfig.mode,
         effectiveMode: computed.effectiveMode,
         activePreset: computed.preset || PREDEFINED_THEMES.find((t) => t.id === themeConfig.presetId) || PREDEFINED_THEMES[0],

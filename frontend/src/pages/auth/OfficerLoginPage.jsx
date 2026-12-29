@@ -1,33 +1,26 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, KeyRound, Lock, Mail, ShieldCheck } from 'lucide-react';
-import { api } from '../../api/client';
+import { Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import BrandLogo from '../../components/BrandLogo';
+import ForgotPasswordModal from '../../components/auth/ForgotPasswordModal';
 
 export default function OfficerLoginPage() {
   const navigate = useNavigate();
   const { loginOfficer } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-
   const [forgotOpen, setForgotOpen] = useState(false);
-  const [forgotStep, setForgotStep] = useState(1);
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [otp, setOtp] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [forgotMsg, setForgotMsg] = useState('');
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
     try {
-      await loginOfficer({ email, password, rememberMe });
+      await loginOfficer({ email, password });
       navigate('/admin');
     } catch (err) {
       setError(err.message);
@@ -36,53 +29,16 @@ export default function OfficerLoginPage() {
     }
   };
 
-  const handleSendResetOtp = async (e) => {
-    e.preventDefault();
-    setForgotMsg('');
-    await api.post('/auth/officer/forgot-password', { email: forgotEmail });
-    setForgotStep(2);
-    setForgotMsg('If the email is registered, a 6-digit OTP has been sent.');
-  };
-
-  const handleResetPassword = async (e) => {
-    e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      setForgotMsg('Passwords do not match.');
-      return;
-    }
-    try {
-      await api.post('/auth/officer/reset-password', {
-        email: forgotEmail,
-        otp,
-        newPassword
-      });
-      setForgotOpen(false);
-      setForgotStep(1);
-    } catch (err) {
-      setForgotMsg(err.message);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-canvas flex items-center justify-center p-4 sm:p-6">
-      <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-        {/* Left Officer Branding */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-border bg-surface text-xs font-semibold text-secondary">
-            <ShieldCheck className="w-4 h-4" />
-            <span>UniProctor • Placement Cell</span>
-          </div>
-          <h1 className="text-3xl sm:text-4xl font-bold text-ink tracking-tight">
-            Placement Officer Portal
-          </h1>
-          <p className="text-sm text-ink-muted leading-relaxed">
-            Secure Placement Management &amp; Assessment Administration.
-          </p>
+    <div className="min-h-screen bg-canvas flex flex-col items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-md space-y-6">
+        {/* Top Centered Official Branding */}
+        <div className="flex flex-col items-center text-center">
+          <BrandLogo variant="auth" />
         </div>
 
-        {/* Right Login Form */}
-        <div className="lg:col-span-7">
-          <div className="enterprise-card p-6 sm:p-8 space-y-5">
+        {/* Centered Login Card */}
+        <div className="enterprise-card p-6 sm:p-8 space-y-5 shadow-lg">
             <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-secondary text-white flex items-center justify-center">
@@ -108,14 +64,14 @@ export default function OfficerLoginPage() {
               <div>
                 <label className="text-xs font-medium text-ink-muted">Official Email ID</label>
                 <div className="relative mt-1">
-                  <Mail className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="officer@university.edu"
-                    className="enterprise-input pl-9"
+                    className="enterprise-input pl-10"
                   />
                 </div>
               </div>
@@ -123,14 +79,14 @@ export default function OfficerLoginPage() {
               <div>
                 <label className="text-xs font-medium text-ink-muted">Password</label>
                 <div className="relative mt-1">
-                  <Lock className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your password"
-                    className="enterprise-input pl-9 pr-10"
+                    className="enterprise-input pl-10 pr-10"
                   />
                   <button
                     type="button"
@@ -143,18 +99,10 @@ export default function OfficerLoginPage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer text-ink-muted">
-                  <input
-                    type="checkbox"
-                    checked={rememberMe}
-                    onChange={(e) => setRememberMe(e.target.checked)}
-                  />
-                  Remember Me
-                </label>
+              <div className="flex justify-end text-xs">
                 <button
                   type="button"
-                  onClick={() => { setForgotStep(1); setForgotMsg(''); setForgotOpen(true); }}
+                  onClick={() => setForgotOpen(true)}
                   className="font-semibold text-secondary hover:underline"
                 >
                   Forgot Password?
@@ -167,68 +115,16 @@ export default function OfficerLoginPage() {
             </form>
 
             <p className="pt-3 border-t border-border text-center text-[11px] text-ink-muted">
-              Officer accounts are provisioned by authorized Placement Cell administrators.
+              Officer accounts are provisioned by authorized Placement Administration staff.
             </p>
-          </div>
         </div>
       </div>
 
-      {forgotOpen && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-2.5">
-              <h3 className="font-bold text-sm text-ink flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-secondary" /> Officer Password Reset
-              </h3>
-              <button type="button" onClick={() => setForgotOpen(false)} className="text-xs text-ink-muted">Close</button>
-            </div>
-            {forgotMsg && <p className="text-xs text-accent">{forgotMsg}</p>}
-            {forgotStep === 1 ? (
-              <form onSubmit={handleSendResetOtp} className="space-y-3">
-                <input
-                  type="email"
-                  required
-                  value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="Enter official email"
-                  className="enterprise-input"
-                />
-                <button type="submit" className="btn-primary w-full text-xs">Send Reset OTP</button>
-              </form>
-            ) : (
-              <form onSubmit={handleResetPassword} className="space-y-3">
-                <input
-                  required
-                  maxLength={6}
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
-                  placeholder="6-digit OTP"
-                  className="enterprise-input font-mono"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="New Password"
-                  className="enterprise-input"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Confirm New Password"
-                  className="enterprise-input"
-                />
-                <button type="submit" className="btn-primary w-full text-xs">Update Password</button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
+      <ForgotPasswordModal
+        open={forgotOpen}
+        portal="officer"
+        onClose={() => setForgotOpen(false)}
+      />
     </div>
   );
 }

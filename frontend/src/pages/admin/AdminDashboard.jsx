@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
-  BarChart3,
   Calendar,
   CheckCircle2,
   ClipboardList,
@@ -12,39 +11,37 @@ import {
   Sparkles,
   Users
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis
-} from 'recharts';
 import { api } from '../../api/client';
-import { useTheme } from '../../context/ThemeContext';
+import { createProctoringSocket } from '../../api/websocket';
 import StatusBadge from '../../components/StatusBadge';
 import StatCard from '../../components/StatCard';
 
 function getTimeGreeting() {
   const hr = new Date().getHours();
-  if (hr < 12) return 'Good Morning';
-  if (hr < 17) return 'Good Afternoon';
-  return 'Good Evening';
+  if (hr < 12) return 'Good morning';
+  if (hr < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 export default function AdminDashboard() {
-  const { activeColors } = useTheme();
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  const fetchSummarySilent = () => {
+    api
+      .get('/admin/dashboard', { params: { _t: Date.now() } })
+      .then((res) => {
+        if (res.data?.data) setSummary(res.data.data);
+      })
+      .catch(() => {});
+  };
 
   const loadSummary = () => {
     setLoading(true);
     setError('');
     api
-      .get('/admin/dashboard')
+      .get('/admin/dashboard', { params: { _t: Date.now() } })
       .then((res) => setSummary(res.data?.data))
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
@@ -52,10 +49,22 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     loadSummary();
-    const timer = setInterval(() => {
-      api.get('/admin/dashboard').then((res) => setSummary(res.data?.data)).catch(() => {});
-    }, 15000);
-    return () => clearInterval(timer);
+    const timer = setInterval(fetchSummarySilent, 15000);
+    const onFocus = () => fetchSummarySilent();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') fetchSummarySilent();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const disconnectSocket = createProctoringSocket({
+      onViolation: () => fetchSummarySilent()
+    });
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      disconnectSocket();
+    };
   }, []);
 
   if (loading) {
@@ -94,9 +103,9 @@ export default function AdminDashboard() {
   ];
 
   const quickActions = [
-    { label: 'Add / Manage Students', to: '/admin/students', icon: Users, tone: 'text-primary bg-primary/10' },
+    { label: 'Master Sheet', to: '/admin/students', icon: Users, tone: 'text-primary bg-primary/10' },
     { label: 'Schedule Examination', to: '/admin/examinations', icon: ClipboardList, tone: 'text-secondary bg-secondary/10' },
-    { label: 'AI Question Generator', to: '/admin/ai-generator', icon: Sparkles, tone: 'text-accent bg-accent/10' },
+    { label: 'Assessment Question Generator', to: '/admin/ai-generator', icon: Sparkles, tone: 'text-accent bg-accent/10' },
     { label: 'Violations & Reports', to: '/admin/violations', icon: FileWarning, tone: 'text-primary bg-primary/10' }
   ];
 
@@ -105,14 +114,14 @@ export default function AdminDashboard() {
       <div className="enterprise-card p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-secondary">
-            {getTimeGreeting()}, Placement Officer
+            {getTimeGreeting()}, Officer
           </p>
           <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight mt-0.5">
             University Placement &amp; Assessment Control Center
           </h2>
           <p className="text-xs sm:text-sm text-ink-muted mt-1">
-            {summary.totalExaminations} configured assessments &bull; {summary.totalAttempts} candidate attempts &bull;{' '}
-            <span className="font-semibold text-ink">{summary.pendingViolationReviews} alerts awaiting review</span>
+            {summary.totalExaminations} configured assessments &bull; {summary.totalAttempts} examination attempts &bull;{' '}
+            <span className="font-semibold text-ink">{summary.pendingViolationReviews} incidents awaiting review</span>
           </p>
         </div>
         <div className="flex flex-wrap gap-2.5 shrink-0">
@@ -166,54 +175,6 @@ export default function AdminDashboard() {
         </div>
       </section>
 
-      {/* Analytical Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="enterprise-card p-5">
-          <div className="mb-4">
-            <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-primary" />
-              Examination Participation Analytics
-            </h3>
-            <p className="text-xs text-ink-muted">Eligible cohort vs. recorded candidate attempts</p>
-          </div>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={summary.participationStats || []} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
-                <XAxis dataKey="examCode" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="eligible" name="Eligible Cohort" fill={activeColors.primary} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="attempts" name="Recorded Attempts" fill={activeColors.secondary} radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-
-        <section className="enterprise-card p-5">
-          <div className="mb-4">
-            <h3 className="text-sm font-semibold text-ink flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-accent" />
-              Student Performance by Branch
-            </h3>
-            <p className="text-xs text-ink-muted">Average assessment percentage across academic departments</p>
-          </div>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={summary.performanceByDepartment || []} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
-                <XAxis dataKey="branch" tick={{ fontSize: 10 }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
-                <Tooltip />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="averagePercentage" name="Average Score (%)" fill={activeColors.accent} radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-      </div>
-
       {/* Upcoming Examination Cards & Recent Proctoring Activity Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="enterprise-card p-5 space-y-3.5">
@@ -256,7 +217,7 @@ export default function AdminDashboard() {
             </Link>
           </div>
           {(summary.recentIncidents || []).length === 0 ? (
-            <p className="text-xs text-ink-muted py-4">No recent proctoring incidents.</p>
+            <p className="text-xs text-ink-muted py-4">No pending proctoring activities.</p>
           ) : (
             <div className="space-y-2.5">
               {summary.recentIncidents.map((v) => (

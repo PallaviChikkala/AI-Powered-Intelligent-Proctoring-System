@@ -22,6 +22,7 @@ public class ExamAttemptDto {
         private Integer batteryPercent;
         private Boolean batteryCharging;
         private Boolean batteryApiAvailable;
+        private Boolean instructionsAgreed = false;
 
         public Long getExaminationId() { return examinationId; }
         public void setExaminationId(Long examinationId) { this.examinationId = examinationId; }
@@ -45,6 +46,8 @@ public class ExamAttemptDto {
         public void setBatteryCharging(Boolean batteryCharging) { this.batteryCharging = batteryCharging; }
         public Boolean getBatteryApiAvailable() { return batteryApiAvailable; }
         public void setBatteryApiAvailable(Boolean batteryApiAvailable) { this.batteryApiAvailable = batteryApiAvailable; }
+        public Boolean getInstructionsAgreed() { return instructionsAgreed; }
+        public void setInstructionsAgreed(Boolean instructionsAgreed) { this.instructionsAgreed = instructionsAgreed; }
     }
 
     public static class SaveAnswerRequest {
@@ -77,6 +80,7 @@ public class ExamAttemptDto {
         private Integer batteryPercent;
         private Boolean batteryCharging;
         private Boolean batteryApiAvailable;
+        private Boolean instructionsAgreed = false;
         private Integer latencyMs;
         private String connectionType;
         private String networkEvent; // DISCONNECTED | RECONNECTED | HIGH_LATENCY
@@ -160,6 +164,8 @@ public class ExamAttemptDto {
         private Long id;
         private String optionLabel;
         private String optionText;
+        private List<QuestionDto.OptionContentBlock> contentBlocks;
+        private String imageUrl;
 
         public Long getId() { return id; }
         public void setId(Long id) { this.id = id; }
@@ -167,6 +173,10 @@ public class ExamAttemptDto {
         public void setOptionLabel(String optionLabel) { this.optionLabel = optionLabel; }
         public String getOptionText() { return optionText; }
         public void setOptionText(String optionText) { this.optionText = optionText; }
+        public List<QuestionDto.OptionContentBlock> getContentBlocks() { return contentBlocks; }
+        public void setContentBlocks(List<QuestionDto.OptionContentBlock> contentBlocks) { this.contentBlocks = contentBlocks; }
+        public String getImageUrl() { return imageUrl; }
+        public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
     }
 
     public record ViolationCountItem(

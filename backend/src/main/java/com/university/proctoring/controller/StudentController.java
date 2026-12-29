@@ -87,9 +87,12 @@ public class StudentController {
 
     @GetMapping("/{id}/dashboard")
     @RequiredRole({"ROLE_STUDENT"})
-    public ApiResponse<DashboardDto.StudentSummary> getDashboard(@PathVariable Long id) {
+    public ResponseEntity<ApiResponse<DashboardDto.StudentSummary>> getDashboard(@PathVariable Long id) {
         Long authorizedId = SecurityUtils.resolveAuthorizedStudentId(id);
-        return ApiResponse.ok(dashboardService.getStudentSummary(authorizedId));
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                .header("Pragma", "no-cache")
+                .body(ApiResponse.ok(dashboardService.getStudentSummary(authorizedId)));
     }
 
     @GetMapping("/{id}/history")

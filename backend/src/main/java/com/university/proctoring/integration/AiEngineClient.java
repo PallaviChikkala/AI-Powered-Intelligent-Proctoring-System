@@ -48,6 +48,7 @@ public class AiEngineClient {
 
     private RestTemplate restTemplate;
     private RestTemplate healthRestTemplate;
+    private RestTemplate monitoringRestTemplate;
     private RestTemplate generationRestTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -68,8 +69,14 @@ public class AiEngineClient {
 
         SimpleClientHttpRequestFactory healthFactory = new SimpleClientHttpRequestFactory();
         healthFactory.setConnectTimeout(Math.min(3000, Math.max(1000, connMs)));
-        healthFactory.setReadTimeout(3000);
+        healthFactory.setReadTimeout(6000);
         this.healthRestTemplate = new RestTemplate(healthFactory);
+
+        // Resilient timeout for live monitoring frames so brief CPU spikes never trigger false unavailable alerts
+        SimpleClientHttpRequestFactory monFactory = new SimpleClientHttpRequestFactory();
+        monFactory.setConnectTimeout(Math.min(3000, Math.max(1000, connMs)));
+        monFactory.setReadTimeout(15000);
+        this.monitoringRestTemplate = new RestTemplate(monFactory);
 
         SimpleClientHttpRequestFactory genFactory = new SimpleClientHttpRequestFactory();
         genFactory.setConnectTimeout(Math.max(1000, connMs));
@@ -99,28 +106,37 @@ public class AiEngineClient {
         if (!isConfigured()) {
             return Map.of("up", false, "error", "AI_ENGINE_BASE_URL is not configured");
         }
-        try {
-            ResponseEntity<Map<String, Object>> res = healthRestTemplate.exchange(
-                    endpoint("/health"),
-                    HttpMethod.GET,
-                    null,
-                    new ParameterizedTypeReference<>() {}
-            );
-            Map<String, Object> body = res.getBody() != null ? new HashMap<>(res.getBody()) : new HashMap<>();
-            String reportedStatus = body.get("status") != null ? String.valueOf(body.get("status")) : "";
-            boolean up = res.getStatusCode().is2xxSuccessful()
-                    && (reportedStatus.isBlank() || "UP".equalsIgnoreCase(reportedStatus));
-            body.put("up", up);
-            body.put("status", up ? "UP" : "DOWN");
-            body.put("url", getAiBaseUrl());
-            return body;
-        } catch (Exception ex) {
-            return Map.of(
-                    "up", false,
-                    "url", getAiBaseUrl(),
-                    "error", ex.getMessage() != null ? ex.getMessage() : "Connection refused"
-            );
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                ResponseEntity<Map<String, Object>> res = healthRestTemplate.exchange(
+                        endpoint("/health"),
+                        HttpMethod.GET,
+                        null,
+                        new ParameterizedTypeReference<>() {}
+                );
+                Map<String, Object> body = res.getBody() != null ? new HashMap<>(res.getBody()) : new HashMap<>();
+                String reportedStatus = body.get("status") != null ? String.valueOf(body.get("status")) : "";
+                boolean up = res.getStatusCode().is2xxSuccessful()
+                        && (reportedStatus.isBlank() || "UP".equalsIgnoreCase(reportedStatus));
+                body.put("up", up);
+                body.put("status", up ? "UP" : "DOWN");
+                body.put("url", getAiBaseUrl());
+                return body;
+            } catch (Exception ex) {
+                boolean isTimeout = ex instanceof ResourceAccessException
+                        && ex.getCause() instanceof java.net.SocketTimeoutException;
+                if (attempt == 0 && isTimeout) {
+                    try { Thread.sleep(250); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    continue;
+                }
+                return Map.of(
+                        "up", false,
+                        "url", getAiBaseUrl(),
+                        "error", ex.getMessage() != null ? ex.getMessage() : "Connection refused"
+                );
+            }
         }
+        return Map.of("up", false, "url", getAiBaseUrl(), "error", "Health check failed");
     }
 
     public boolean isConfigured() {
@@ -460,7 +476,7 @@ public class AiEngineClient {
                 }
             });
             HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
-            ResponseEntity<Map<String, Object>> res = restTemplate.exchange(
+            ResponseEntity<Map<String, Object>> res = monitoringRestTemplate.exchange(
                     aiBaseUrl + "/v1/monitoring/analyze-frame",
                     HttpMethod.POST,
                     new HttpEntity<>(body, headers),

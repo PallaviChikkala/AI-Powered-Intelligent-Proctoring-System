@@ -186,6 +186,9 @@ public class ExamAttemptService {
         if (Boolean.TRUE.equals(exam.getRequireScreenShare()) && !screenShareReady) {
             throw new BadRequestException("Active screen sharing is mandatory before starting.");
         }
+        if (!Boolean.TRUE.equals(req.getInstructionsAgreed())) {
+            throw new BadRequestException("Please read the examination instructions and click 'OK, I Agree' before starting.");
+        }
 
         LocalDateTime now = LocalDateTime.now();
         if (exam.getStartTime() != null && now.isBefore(exam.getStartTime())) {
@@ -206,6 +209,8 @@ public class ExamAttemptService {
         attempt.setCameraActive(Boolean.TRUE.equals(req.getCameraActive()));
         attempt.setMicrophoneActive(Boolean.TRUE.equals(req.getMicrophoneActive()));
         attempt.setScreenShareActive(screenShareReady);
+        attempt.setInstructionsAgreed(true);
+        attempt.setInstructionsAgreedAt(now);
         attempt.setStartedAt(now);
         attempt.setExpiresAt(expiresAt);
         attempt.setLastHeartbeatAt(now);
@@ -738,6 +743,8 @@ public class ExamAttemptService {
                 ov.setId(o.getId());
                 ov.setOptionLabel(o.getOptionLabel());
                 ov.setOptionText(o.getOptionText());
+                ov.setContentBlocks(QuestionService.buildPublicOptionBlocks(q.getId(), o));
+                ov.setImageUrl(QuestionService.buildPublicOptionImageUrl(q.getId(), o.getImageUrl()));
                 return ov;
             }).toList());
             qItems.add(item);

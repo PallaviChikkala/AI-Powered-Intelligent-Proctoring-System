@@ -53,9 +53,39 @@ public class ResultController {
             @PathVariable Long examinationId,
             @RequestParam PublicationStatus status
     ) {
-        int count = resultService.setExamResultsPublication(examinationId, status);
-        return ApiResponse.ok("Updated publication status for " + count + " results",
-                Map.of("examinationId", examinationId, "status", status, "updatedCount", count));
+        Map<String, Object> summary = resultService.setExamResultsPublication(examinationId, status);
+        int published = summary.get("publishedCount") instanceof Number n ? n.intValue() : 0;
+        int already = summary.get("alreadyPublishedCount") instanceof Number n ? n.intValue() : 0;
+        int queued = summary.get("queuedEmailCount") instanceof Number n ? n.intValue() : 0;
+        String message = status == PublicationStatus.PUBLISHED
+                ? String.format("Results released (%d newly published, %d already published). %d email notification(s) queued.",
+                        published, already, queued)
+                : "Updated publication status for " + summary.get("updatedCount") + " result(s)";
+        return ApiResponse.ok(message, summary);
+    }
+
+    @GetMapping("/exam/{examinationId}/notifications")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<ResultDto.ExamEmailNotificationSummary> getEmailNotifications(@PathVariable Long examinationId) {
+        return ApiResponse.ok(resultService.getEmailNotificationSummary(examinationId));
+    }
+
+    @PostMapping("/exam/{examinationId}/notifications/retry-failed")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<ResultDto.ExamEmailNotificationSummary> retryFailedEmailNotifications(@PathVariable Long examinationId) {
+        ResultDto.ExamEmailNotificationSummary summary = resultService.retryFailedEmails(examinationId);
+        return ApiResponse.ok(
+                summary.queuedNow() > 0
+                        ? "Queued " + summary.queuedNow() + " failed notification email(s) for retry."
+                        : "No failed notification emails to retry.",
+                summary
+        );
+    }
+
+    @GetMapping("/{resultId}/review")
+    @RequiredRole({"ROLE_STUDENT", "ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<ResultDto.StudentAnswerReviewResponse> getStudentAnswerReview(@PathVariable Long resultId) {
+        return ApiResponse.ok(resultService.getStudentAnswerReview(resultId));
     }
 
     @GetMapping("/exam/{examinationId}/report")
@@ -68,6 +98,12 @@ public class ResultController {
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ApiResponse<List<ResultDto.AnswerDetailView>> getAttemptAnswers(@PathVariable Long attemptId) {
         return ApiResponse.ok(resultService.getAttemptAnswersForOfficer(attemptId));
+    }
+
+    @GetMapping("/attempt/{attemptId}/review")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<ResultDto.StudentAnswerReviewResponse> getAttemptReviewForOfficer(@PathVariable Long attemptId) {
+        return ApiResponse.ok(resultService.getAttemptReviewForOfficer(attemptId));
     }
 
     @PatchMapping("/attempt/{attemptId}/answers/{answerId}/grade")
@@ -84,9 +120,10 @@ public class ResultController {
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ResponseEntity<byte[]> exportCsv(@RequestParam(required = false) Long examinationId) {
         byte[] csv = resultService.exportCsv(examinationId);
+        String filename = resultService.buildExportFilename(examinationId, "csv");
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=placement-results.csv")
-                .contentType(MediaType.parseMediaType("text/csv"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(MediaType.parseMediaType("text/csv; charset=UTF-8"))
                 .body(csv);
     }
 
@@ -94,8 +131,9 @@ public class ResultController {
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ResponseEntity<byte[]> exportPdf(@RequestParam(required = false) Long examinationId) {
         byte[] pdf = resultService.exportPdf(examinationId);
+        String filename = resultService.buildExportFilename(examinationId, "pdf");
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=placement-results-report.pdf")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(pdf);
     }

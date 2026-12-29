@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowRight,
   Award,
   Bell,
   Calendar,
@@ -20,11 +19,16 @@ import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import StatusBadge from '../../components/StatusBadge';
 
+function isFinalizedAttempt(status) {
+  const s = String(status || '').toUpperCase();
+  return s === 'SUBMITTED' || s === 'AUTO_SUBMITTED' || s === 'EXPIRED' || s === 'COMPLETED' || s === 'FINALIZED';
+}
+
 function getTimeGreeting() {
   const hr = new Date().getHours();
-  if (hr < 12) return 'Good Morning';
-  if (hr < 17) return 'Good Afternoon';
-  return 'Good Evening';
+  if (hr < 12) return 'Good morning';
+  if (hr < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 function getInitials(name) {
@@ -63,12 +67,23 @@ export default function StudentDashboard() {
   useEffect(() => {
     loadDashboard();
     if (!selectedStudentId) return;
-    const timer = setInterval(() => {
+    const refreshSilently = () => {
       api.get(`/students/${selectedStudentId}/dashboard`)
         .then((res) => setData(res.data?.data))
         .catch(() => {});
-    }, 15000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(refreshSilently, 15000);
+    const onFocus = () => refreshSilently();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshSilently();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [selectedStudentId]);
 
   if (loading) {
@@ -116,12 +131,11 @@ export default function StudentDashboard() {
 
   const quickActions = [
     { label: 'Examinations', to: '/student/exams', icon: ClipboardList, tone: 'text-primary bg-primary/10' },
-    { label: 'Verify ID', to: '/student/profile', icon: CreditCard, tone: 'text-secondary bg-secondary/10' },
     { label: 'Results', to: '/student/results', icon: Award, tone: 'text-accent bg-accent/10' },
-    { label: 'Exam History', to: '/student/history', icon: History, tone: 'text-primary bg-primary/10' },
+    { label: 'Examination History', to: '/student/history', icon: History, tone: 'text-primary bg-primary/10' },
     { label: 'Notifications', to: '/student/notifications', icon: Bell, tone: 'text-secondary bg-secondary/10', badge: unreadCount },
     { label: 'My Profile', to: '/student/profile', icon: User, tone: 'text-accent bg-accent/10' },
-    { label: 'Theme', to: '/student/settings', icon: Palette, tone: 'text-primary bg-primary/10' }
+    { label: 'Settings', to: '/student/settings', icon: Palette, tone: 'text-primary bg-primary/10' }
   ];
 
   return (
@@ -134,11 +148,11 @@ export default function StudentDashboard() {
                 {getInitials(student.fullName)}
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-secondary uppercase tracking-wider">
-                  {getTimeGreeting()}, Candidate
+                <p className="text-xs font-semibold text-secondary">
+                  {getTimeGreeting()}, {student.fullName || 'Student'}
                 </p>
-                <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight truncate">
-                  {student.fullName}
+                <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight truncate mt-0.5">
+                  {student.fullName || 'Student'}
                 </h2>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-muted">
                   <span className="font-mono font-semibold text-ink">{student.studentCode}</span>
@@ -147,35 +161,6 @@ export default function StudentDashboard() {
                   {student.cgpa && <span className="tabular-nums font-medium text-ink">CGPA {student.cgpa}</span>}
                 </div>
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 pt-3 lg:pt-0 border-t lg:border-t-0 border-border">
-              <div className="px-3.5 py-2 rounded-xl bg-surface-alt/80 border border-border flex items-center gap-2.5 shadow-sm">
-                {idStatus === 'VERIFIED' ? (
-                  <ShieldCheck className="w-4 h-4 text-success shrink-0" />
-                ) : (
-                  <ShieldAlert className="w-4 h-4 text-warning shrink-0" />
-                )}
-                <div>
-                  <span className="text-[10px] uppercase tracking-wider text-ink-muted block leading-none">
-                    College ID Status
-                  </span>
-                  <div className="mt-1">
-                    <StatusBadge status={idStatus} />
-                  </div>
-                </div>
-              </div>
-
-              {activeExaminations.length > 0 ? (
-                <Link to={`/student/readiness/${activeExaminations[0].id}`} className="btn-primary">
-                  Enter Active Exam
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-              ) : (
-                <Link to="/student/exams" className="btn-secondary">
-                  View Schedule
-                </Link>
-              )}
             </div>
           </div>
       </div>
@@ -188,7 +173,7 @@ export default function StudentDashboard() {
             </h3>
             <span className="text-[11px] text-ink-muted">Student Services</span>
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
             {quickActions.map((item) => {
               const Icon = item.icon;
               return (
@@ -260,58 +245,71 @@ export default function StudentDashboard() {
             </Link>
           </div>
 
-          {[...activeExaminations, ...upcomingExaminations].length === 0 ? (
-            <div className="p-5 rounded-lg bg-surface-alt border border-border text-xs text-ink-muted text-center">
-              No active or upcoming placement examinations scheduled at this time.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {[...activeExaminations, ...upcomingExaminations].slice(0, 4).map((exam) => (
-                <div
-                  key={exam.id}
-                  className="enterprise-card p-4 bg-surface-alt/40 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-primary bg-primary/10 px-2 py-0.5 rounded">
-                        {exam.examCode}
-                      </span>
-                      <StatusBadge status={exam.status} />
-                    </div>
-                    <h4 className="text-sm font-semibold text-ink line-clamp-2">{exam.title}</h4>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-muted tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" /> {exam.durationMinutes} min
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5" /> {new Date(exam.startTime).toLocaleDateString()}
-                      </span>
-                      <span>{exam.totalMarks} marks</span>
-                    </div>
-                  </div>
-
-                  {exam.status === 'ACTIVE' ? (
-                    <Link to={`/student/readiness/${exam.id}`} className="btn-primary w-full text-xs py-1.5 min-h-[34px]">
-                      Start Readiness Check
-                    </Link>
-                  ) : exam.status === 'SCHEDULED' || exam.status === 'PUBLISHED' ? (
+          {(() => {
+            const visibleExams = [...activeExaminations, ...upcomingExaminations].filter(
+              (exam) => !isFinalizedAttempt(exam.attemptStatus)
+            );
+            return visibleExams.length === 0 ? (
+              <div className="p-5 rounded-lg bg-surface-alt border border-border text-xs text-ink-muted text-center">
+                No active or upcoming placement examinations scheduled at this time.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {visibleExams.slice(0, 4).map((exam) => (
+                  <div
+                    key={exam.id}
+                    className="enterprise-card p-4 bg-surface-alt/40 flex flex-col justify-between gap-3"
+                  >
                     <div className="space-y-1.5">
-                      <span className="block text-[11px] text-ink-muted font-medium">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] font-semibold text-primary bg-primary/10 px-2 py-0.5 rounded">
+                          {exam.examCode}
+                        </span>
+                        <StatusBadge status={exam.status} />
+                      </div>
+                      <h4 className="text-sm font-semibold text-ink line-clamp-2">{exam.title}</h4>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-muted tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" /> {exam.durationMinutes} min
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5" /> {new Date(exam.startTime).toLocaleDateString()}
+                        </span>
+                        <span>{exam.totalMarks} marks</span>
+                      </div>
+                    </div>
+
+                    {isFinalizedAttempt(exam.attemptStatus) ? (
+                      <span className="inline-flex items-center justify-center w-full text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
+                        {exam.attemptStatus === 'AUTO_SUBMITTED' ? 'Auto-submitted' : exam.attemptStatus === 'EXPIRED' ? 'Expired' : 'Submitted'}
+                      </span>
+                    ) : exam.attemptStatus === 'IN_PROGRESS' && exam.attemptId ? (
+                      <Link to={`/student/exam/${exam.attemptId}`} className="btn-primary w-full text-xs py-1.5 min-h-[34px]">
+                        Resume Exam
+                      </Link>
+                    ) : exam.status === 'ACTIVE' ? (
+                      <Link to={`/student/readiness/${exam.id}`} className="btn-primary w-full text-xs py-1.5 min-h-[34px]">
+                        Start Readiness Check
+                      </Link>
+                    ) : exam.status === 'SCHEDULED' || exam.status === 'PUBLISHED' ? (
+                      <div className="space-y-1.5">
+                        <span className="block text-[11px] text-ink-muted font-medium">
+                          Scheduled for {new Date(exam.startTime).toLocaleString()}
+                        </span>
+                        <Link to={`/student/readiness/${exam.id}`} className="btn-secondary w-full text-xs py-1.5 min-h-[34px]">
+                          Complete Verification Early
+                        </Link>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-ink-muted font-medium">
                         Scheduled for {new Date(exam.startTime).toLocaleString()}
                       </span>
-                      <Link to={`/student/readiness/${exam.id}`} className="btn-secondary w-full text-xs py-1.5 min-h-[34px]">
-                        Complete Verification Early
-                      </Link>
-                    </div>
-                  ) : (
-                    <span className="text-[11px] text-ink-muted font-medium">
-                      Scheduled for {new Date(exam.startTime).toLocaleString()}
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       </div>
 

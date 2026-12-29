@@ -37,9 +37,20 @@ public class AuthDto {
         @NotBlank @Email String email
     ) {}
 
+    public record VerifyResetOtpRequest(
+        @NotBlank @Email String email,
+        @NotBlank String otp
+    ) {}
+
+    public record VerifyResetOtpResponse(
+        String resetToken,
+        long expiresInSeconds
+    ) {}
+
     public record ResetPasswordRequest(
         @NotBlank @Email String email,
-        @NotBlank String otp,
+        String otp,
+        String resetToken,
         @NotBlank @Size(min = 6) String newPassword
     ) {}
 

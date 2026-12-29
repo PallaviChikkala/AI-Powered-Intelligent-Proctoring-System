@@ -18,6 +18,7 @@ import ExamReadinessPage from './pages/student/ExamReadinessPage';
 import ExamInterfacePage from './pages/student/ExamInterfacePage';
 import StudentHistoryPage from './pages/student/StudentHistoryPage';
 import StudentResultsPage from './pages/student/StudentResultsPage';
+import StudentAnswerReviewPage from './pages/student/StudentAnswerReviewPage';
 import StudentNotificationsPage from './pages/student/StudentNotificationsPage';
 import StudentProfilePage from './pages/student/StudentProfilePage';
 
@@ -50,11 +51,11 @@ function ProtectedRoute({ requiredRole, children }) {
 export default function App() {
   return (
     <ErrorBoundary>
-      <ThemeProvider>
-        <AuthProvider>
-          <PortalProvider>
-            <ProctoringStreamProvider>
-              <BrowserRouter>
+      <BrowserRouter>
+        <ThemeProvider>
+          <AuthProvider>
+            <PortalProvider>
+              <ProctoringStreamProvider>
               <Routes>
                 <Route path="/student/login" element={<StudentLoginPage />} />
                 <Route path="/student/register" element={<Navigate to="/student/login" replace />} />
@@ -79,6 +80,7 @@ export default function App() {
                       <Route path="/student/readiness/:examId" element={<ProtectedRoute requiredRole="STUDENT"><ExamReadinessPage /></ProtectedRoute>} />
                       <Route path="/student/history" element={<ProtectedRoute requiredRole="STUDENT"><StudentHistoryPage /></ProtectedRoute>} />
                       <Route path="/student/results" element={<ProtectedRoute requiredRole="STUDENT"><StudentResultsPage /></ProtectedRoute>} />
+                      <Route path="/student/results/:resultId/review" element={<ProtectedRoute requiredRole="STUDENT"><StudentAnswerReviewPage /></ProtectedRoute>} />
                       <Route path="/student/notifications" element={<ProtectedRoute requiredRole="STUDENT"><StudentNotificationsPage /></ProtectedRoute>} />
                       <Route path="/student/profile" element={<ProtectedRoute requiredRole="STUDENT"><StudentProfilePage /></ProtectedRoute>} />
                       <Route path="/student/settings" element={<ProtectedRoute requiredRole="STUDENT"><ThemeSettingsPanel /></ProtectedRoute>} />
@@ -96,12 +98,12 @@ export default function App() {
                   </Layout>
                 }
               />
-            </Routes>
-          </BrowserRouter>
-        </ProctoringStreamProvider>
-      </PortalProvider>
-      </AuthProvider>
-    </ThemeProvider>
+              </Routes>
+              </ProctoringStreamProvider>
+            </PortalProvider>
+          </AuthProvider>
+        </ThemeProvider>
+      </BrowserRouter>
     </ErrorBoundary>
   );
 }

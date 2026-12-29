@@ -33,6 +33,7 @@ import { getStudentAlertContent } from '../../utils/studentAlerts';
 import StatusBadge from '../../components/StatusBadge';
 import SubmissionSummaryCard, { formatAlertTimestamp } from '../../components/SubmissionSummaryCard';
 import MathText from '../../components/MathText';
+import OptionContent from '../../components/OptionContent';
 import QuestionImage from '../../components/QuestionImage';
 
 function formatSeconds(sec) {
@@ -131,6 +132,9 @@ export default function ExamInterfacePage() {
   const pendingSaveSeqRef = useRef(0);
   const textDebounceRef = useRef(null);
   const aiInFlightRef = useRef(false);
+  const aiFailuresRef = useRef(0);
+  const lastAiSuccessAtRef = useRef(null);
+  const monitoringStartedAtRef = useRef(null);
   const monitoringActiveRef = useRef(true);
   const aiIntervalRef = useRef(null);
   const heartbeatIntervalRef = useRef(null);
@@ -254,7 +258,9 @@ export default function ExamInterfacePage() {
     pingIntervalMs: 15000,
     onStateTransition: ({ prev, next, at, latencyMs, effectiveType, connectionType }) => {
       if (next === 'DISCONNECTED') {
-        setSaveState('Offline (Queued)');
+        if (Object.keys(readPendingQueue()).length > 0) {
+          setSaveState('Offline (Queued)');
+        }
         setAlertBanner('Internet/server connection lost. Your answers are safely saved locally and will sync automatically when reconnected.');
         reportViolationRateLimited(
           'CONNECTION_INTERRUPTED',
@@ -634,6 +640,16 @@ export default function ExamInterfacePage() {
       attemptId: session.attemptId,
       onAttemptAlert: (msg) => {
         if (!msg || !monitoringActiveRef.current) return;
+        if (msg.type === 'DEADLINE_UPDATED') {
+          if (typeof msg.remainingSeconds === 'number' && Number.isFinite(msg.remainingSeconds)) {
+            setRemainingSeconds(Math.max(0, Math.floor(msg.remainingSeconds)));
+          }
+          if (msg.expiresAt) {
+            setSession((prev) => (prev ? { ...prev, expiresAt: msg.expiresAt } : prev));
+          }
+          setInfoBanner('The examination deadline has been updated by Placement Administration.');
+          return;
+        }
         if (msg.type === 'AUTO_SUBMITTED' || msg.type === 'SUBMITTED') {
           if (typeof msg.totalWarningCount === 'number') {
             applyAuthoritativeWarningCount(msg.totalWarningCount);
@@ -665,10 +681,14 @@ export default function ExamInterfacePage() {
   }, [session?.attemptId, session?.status, attemptId]);
 
   useEffect(() => {
-    if (previewVideoRef.current && cameraStreamRef.current) {
-      previewVideoRef.current.srcObject = cameraStreamRef.current;
+    const video = previewVideoRef.current;
+    if (video && cameraStreamRef.current) {
+      if (video.srcObject !== cameraStreamRef.current) {
+        video.srcObject = cameraStreamRef.current;
+      }
+      video.play?.().catch(() => {});
     }
-  }, [session, cameraActive]);
+  }, [session?.attemptId, session?.status, cameraActive]);
 
   // Real-time microphone ambient noise monitoring during active exam (no raw audio recorded or stored)
   useEffect(() => {
@@ -762,7 +782,41 @@ export default function ExamInterfacePage() {
 
     let cancelled = false;
     let nextTimer = null;
+    let stalenessTimer = null;
     const captureCanvas = document.createElement('canvas');
+    monitoringStartedAtRef.current = Date.now();
+
+    const markMonitoringUnavailable = (reason) => {
+      if (cancelled || !monitoringActiveRef.current) return;
+      if (reason) {
+        console.warn('[UniProctor AI Monitoring] Unavailable:', reason);
+      }
+      setAiTelemetry((prev) => ({
+        ...prev,
+        aiServiceStatus: 'UNAVAILABLE',
+        faceStatus: 'UNAVAILABLE',
+        phoneDetectionStatus: 'UNAVAILABLE',
+        moduleStatuses: {
+          faceDetection: 'UNAVAILABLE',
+          phoneDetection: 'UNAVAILABLE',
+          eyeGaze: 'UNAVAILABLE',
+          headPose: 'UNAVAILABLE'
+        }
+      }));
+    };
+
+    // Tolerate brief CPU/network delays before showing UNAVAILABLE; keep automatic recovery running
+    stalenessTimer = setInterval(() => {
+      if (cancelled || !monitoringActiveRef.current) return;
+      const lastOk = lastAiSuccessAtRef.current;
+      const referenceMs = lastOk || monitoringStartedAtRef.current || Date.now();
+      const staleMs = Date.now() - referenceMs;
+      if (staleMs > 45000) {
+        markMonitoringUnavailable(`No fresh AI response for ${Math.round(staleMs / 1000)}s`);
+      } else if (staleMs > 20000 && lastOk) {
+        setAiTelemetry((prev) => (prev.aiServiceStatus === 'UNAVAILABLE' ? prev : { ...prev, aiServiceStatus: 'RECONNECTING' }));
+      }
+    }, 5000);
 
     const scheduleNext = (delayMs = 300) => {
       if (cancelled || !monitoringActiveRef.current) return;
@@ -822,7 +876,7 @@ export default function ExamInterfacePage() {
         formData.append('attemptId', String(session.attemptId));
         formData.append('file', blob, `frame-${Date.now()}.jpg`);
 
-        const res = await api.post('/proctoring/ai/analyze-frame', formData);
+        const res = await api.post('/proctoring/ai/analyze-frame', formData, { timeout: 16000 });
         const data = res.data?.data;
         const roundTripMs = Math.round(performance.now() - tCaptured);
         if (!data || cancelled || !monitoringActiveRef.current) return;
@@ -833,20 +887,37 @@ export default function ExamInterfacePage() {
         }
 
         if (data.aiServiceStatus === 'UNAVAILABLE' || data.ok === false) {
-          setAiTelemetry((prev) => ({
-            ...prev,
-            aiServiceStatus: 'UNAVAILABLE',
-            phoneDetectionStatus: 'UNAVAILABLE',
-            moduleStatuses: {
-              faceDetection: 'UNAVAILABLE',
-              phoneDetection: 'UNAVAILABLE',
-              eyeGaze: 'UNAVAILABLE',
-              headPose: 'UNAVAILABLE'
-            },
-            lastLatencyMs: roundTripMs
-          }));
+          aiFailuresRef.current += 1;
+          console.warn(
+            `[UniProctor AI Monitoring] Transient unavailable response (${aiFailuresRef.current}/3):`,
+            data.error || data.aiServiceStatus || 'ok=false'
+          );
+          if (aiFailuresRef.current >= 3) {
+            setAiTelemetry((prev) => ({
+              ...prev,
+              aiServiceStatus: 'UNAVAILABLE',
+              faceStatus: 'UNAVAILABLE',
+              phoneDetectionStatus: 'UNAVAILABLE',
+              moduleStatuses: {
+                faceDetection: 'UNAVAILABLE',
+                phoneDetection: 'UNAVAILABLE',
+                eyeGaze: 'UNAVAILABLE',
+                headPose: 'UNAVAILABLE'
+              },
+              lastLatencyMs: roundTripMs
+            }));
+          } else {
+            setAiTelemetry((prev) => ({
+              ...prev,
+              aiServiceStatus: 'RECONNECTING',
+              lastLatencyMs: roundTripMs
+            }));
+          }
           return;
         }
+
+        aiFailuresRef.current = 0;
+        lastAiSuccessAtRef.current = Date.now();
 
         const detStatus = data.detectionStatus || 'NO_PHONE';
         const phoneConf = typeof data.phoneConfidence === 'number' && data.phoneConfidence > 0 ? data.phoneConfidence : null;
@@ -943,38 +1014,52 @@ export default function ExamInterfacePage() {
             return;
           }
         }
-      } catch {
+      } catch (err) {
+        aiFailuresRef.current += 1;
+        console.warn(`[UniProctor AI Monitoring] Frame request failed (${aiFailuresRef.current}/3):`, err?.message || err);
         if (!cancelled && monitoringActiveRef.current) {
-          setAiTelemetry((prev) => ({
-            ...prev,
-            aiServiceStatus: 'UNAVAILABLE',
-            moduleStatuses: {
-              faceDetection: 'UNAVAILABLE',
-              phoneDetection: 'UNAVAILABLE',
-              eyeGaze: 'UNAVAILABLE',
-              headPose: 'UNAVAILABLE'
-            }
-          }));
+          if (aiFailuresRef.current >= 3) {
+            setAiTelemetry((prev) => ({
+              ...prev,
+              aiServiceStatus: 'UNAVAILABLE',
+              faceStatus: 'UNAVAILABLE',
+              phoneDetectionStatus: 'UNAVAILABLE',
+              moduleStatuses: {
+                faceDetection: 'UNAVAILABLE',
+                phoneDetection: 'UNAVAILABLE',
+                eyeGaze: 'UNAVAILABLE',
+                headPose: 'UNAVAILABLE'
+              }
+            }));
+          } else {
+            setAiTelemetry((prev) => ({
+              ...prev,
+              aiServiceStatus: 'RECONNECTING'
+            }));
+          }
         }
       } finally {
         aiInFlightRef.current = false;
-        // Schedule next frame promptly without queue buildup while preserving model accuracy
+        // Adaptive cadence: responsive when healthy, backs off smoothly during transient failures
         const elapsed = performance.now() - tCaptured;
-        const wait = Math.max(80, 300 - elapsed);
+        const wait = aiFailuresRef.current > 0
+          ? Math.min(4000, 600 * Math.pow(2, Math.min(3, aiFailuresRef.current - 1)))
+          : Math.max(100, 350 - elapsed);
         scheduleNext(wait);
       }
     };
 
-    nextTimer = setTimeout(captureAndAnalyze, 150);
+    nextTimer = setTimeout(captureAndAnalyze, 120);
     return () => {
       cancelled = true;
       if (nextTimer) clearTimeout(nextTimer);
+      if (stalenessTimer) clearInterval(stalenessTimer);
       if (alertHoldTimerRef.current) {
         clearTimeout(alertHoldTimerRef.current);
         alertHoldTimerRef.current = null;
       }
     };
-  }, [session, cameraActive]);
+  }, [session?.attemptId, session?.status, cameraActive]);
 
   // Countdown synced against backend deadline
   useEffect(() => {
@@ -1765,7 +1850,7 @@ export default function ExamInterfacePage() {
                       key={currentQ.questionId}
                       src={currentQ.imageUrl}
                       alt={`Diagram for Question ${currentIdx + 1}`}
-                      caption={currentQ.imageOriginalName ? `Figure: ${currentQ.imageOriginalName} (click to enlarge)` : 'Click image to enlarge'}
+                      caption=""
                       maxHeightClass="max-h-[420px]"
                       allowZoom={true}
                     />
@@ -1774,8 +1859,8 @@ export default function ExamInterfacePage() {
                     <QuestionImage
                       key={`${currentQ.questionId}-extra-${idx}`}
                       src={imgUrl}
-                      alt={`Figure ${idx + 2} for Question ${currentIdx + 1}`}
-                      caption={`Figure ${idx + 2} (click to enlarge)`}
+                      alt={`Additional diagram for Question ${currentIdx + 1}`}
+                      caption=""
                       maxHeightClass="max-h-[420px]"
                       allowZoom={true}
                     />
@@ -1816,11 +1901,11 @@ export default function ExamInterfacePage() {
                             : 'border-border bg-surface/60 hover:bg-surface-alt/70'
                         }`}
                       >
-                        <input type="checkbox" readOnly checked={selected} className="mt-1" />
-                        <span className="text-sm text-ink">
-                          <span className="font-semibold mr-1">{opt.optionLabel}.</span>
-                          <MathText text={opt.optionText} inline />
-                        </span>
+                        <input type="checkbox" readOnly checked={selected} className="mt-1 shrink-0" />
+                        <div className="text-sm text-ink flex items-start gap-2 min-w-0 flex-1">
+                          <span className="font-semibold shrink-0">{opt.optionLabel}.</span>
+                          <OptionContent option={opt} maxImageHeightClass="max-h-36" className="flex-1" />
+                        </div>
                       </button>
                     );
                   })}
@@ -1875,9 +1960,9 @@ export default function ExamInterfacePage() {
                         >
                           {opt.optionLabel}
                         </span>
-                        <span className="text-sm text-ink pt-0.5">
-                          <MathText text={opt.optionText} inline />
-                        </span>
+                        <div className="text-sm text-ink pt-0.5 min-w-0 flex-1">
+                          <OptionContent option={opt} maxImageHeightClass="max-h-40" />
+                        </div>
                       </button>
                     );
                   })}
@@ -1998,8 +2083,10 @@ export default function ExamInterfacePage() {
                 <span className="text-ink-muted font-medium">Face Detection</span>
                 <StatusBadge
                   status={
-                    !cameraActive || aiTelemetry.moduleStatuses?.faceDetection === 'UNAVAILABLE'
+                    !cameraActive
                       ? 'REJECTED'
+                      : aiTelemetry.aiServiceStatus === 'UNAVAILABLE' || aiTelemetry.moduleStatuses?.faceDetection === 'UNAVAILABLE' || aiTelemetry.faceStatus === 'UNAVAILABLE' || aiTelemetry.faceStatus === 'ERROR'
+                      ? 'PENDING'
                       : aiTelemetry.faceStatus === 'MULTIPLE_FACES'
                       ? 'REJECTED'
                       : aiTelemetry.faceStatus === 'NO_FACE'
@@ -2009,15 +2096,19 @@ export default function ExamInterfacePage() {
                       : 'PENDING'
                   }
                   label={
-                    !cameraActive || aiTelemetry.moduleStatuses?.faceDetection === 'UNAVAILABLE'
-                      ? 'NO FACE DETECTED'
+                    !cameraActive
+                      ? 'CAMERA INACTIVE'
+                      : aiTelemetry.aiServiceStatus === 'RECONNECTING'
+                      ? 'RECONNECTING...'
+                      : aiTelemetry.aiServiceStatus === 'UNAVAILABLE' || aiTelemetry.moduleStatuses?.faceDetection === 'UNAVAILABLE' || aiTelemetry.faceStatus === 'UNAVAILABLE' || aiTelemetry.faceStatus === 'ERROR'
+                      ? 'MONITORING UNAVAILABLE'
                       : aiTelemetry.faceStatus === 'MULTIPLE_FACES'
-                      ? 'MULTIPLE FACES'
+                      ? 'MULTIPLE FACES DETECTED'
                       : aiTelemetry.faceStatus === 'NO_FACE'
                       ? 'NO FACE DETECTED'
                       : aiTelemetry.faceStatus === 'SINGLE_FACE'
-                      ? 'SINGLE FACE'
-                      : 'NO FACE DETECTED'
+                      ? 'FACE DETECTED'
+                      : 'CHECKING...'
                   }
                 />
               </li>

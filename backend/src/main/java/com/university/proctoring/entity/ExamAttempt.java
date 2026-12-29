@@ -120,6 +120,12 @@ public class ExamAttempt {
     @Column(name = "battery_charging")
     private Boolean batteryCharging;
 
+    @Column(name = "instructions_agreed")
+    private Boolean instructionsAgreed = false;
+
+    @Column(name = "instructions_agreed_at")
+    private LocalDateTime instructionsAgreedAt;
+
     @Column(name = "battery_api_available")
     private Boolean batteryApiAvailable;
 
@@ -213,4 +219,8 @@ public class ExamAttempt {
     public void setLastConnectionType(String lastConnectionType) { this.lastConnectionType = lastConnectionType; }
     public String getNetworkEventsJson() { return networkEventsJson; }
     public void setNetworkEventsJson(String networkEventsJson) { this.networkEventsJson = networkEventsJson; }
+    public Boolean getInstructionsAgreed() { return instructionsAgreed; }
+    public void setInstructionsAgreed(Boolean instructionsAgreed) { this.instructionsAgreed = instructionsAgreed; }
+    public LocalDateTime getInstructionsAgreedAt() { return instructionsAgreedAt; }
+    public void setInstructionsAgreedAt(LocalDateTime instructionsAgreedAt) { this.instructionsAgreedAt = instructionsAgreedAt; }
 }

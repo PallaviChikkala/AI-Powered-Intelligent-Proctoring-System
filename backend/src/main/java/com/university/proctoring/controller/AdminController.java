@@ -7,6 +7,8 @@ import com.university.proctoring.entity.Admin;
 import com.university.proctoring.repository.AdminRepository;
 import com.university.proctoring.security.RequiredRole;
 import com.university.proctoring.service.DashboardService;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -28,8 +30,10 @@ public class AdminController {
     }
 
     @GetMapping("/dashboard")
-    public ApiResponse<DashboardDto.AdminSummary> getDashboard() {
-        return ApiResponse.ok(dashboardService.getAdminSummary());
+    public ResponseEntity<ApiResponse<DashboardDto.AdminSummary>> getDashboard() {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(ApiResponse.ok(dashboardService.getAdminSummary()));
     }
 
     @GetMapping("/officers")

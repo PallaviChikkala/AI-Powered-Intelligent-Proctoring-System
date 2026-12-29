@@ -56,6 +56,8 @@ export default function ExamReadinessPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
+  const [showInstructions, setShowInstructions] = useState(false);
+  const aiHealthFailuresRef = useRef(0);
   const battery = useBatteryStatus();
 
   // Email OTP state
@@ -132,6 +134,7 @@ export default function ExamReadinessPage() {
       const hData = healthRes?.data?.data || null;
       const lp = hData?.aiHealth?.liveProctoring || null;
       if (hData?.aiServiceUp && lp) {
+        aiHealthFailuresRef.current = 0;
         setAiReadiness({
           status: lp.status || (lp.initialized ? 'READY' : 'INITIALIZING'),
           modules: lp.moduleReadiness || {
@@ -144,16 +147,23 @@ export default function ExamReadinessPage() {
           lastError: lp.lastError || ''
         });
       } else {
-        setAiReadiness({
-          status: 'UNAVAILABLE',
-          modules: {
-            faceDetection: 'UNAVAILABLE',
-            objectDetection: 'UNAVAILABLE',
-            headPose: 'UNAVAILABLE',
-            eyeGaze: 'UNAVAILABLE'
-          },
-          errors: {},
-          lastError: hData?.aiHealth?.error || 'AI proctoring service is unreachable.'
+        aiHealthFailuresRef.current += 1;
+        setAiReadiness((prev) => {
+          // Keep previously READY/INITIALIZING state on a single transient health timeout
+          if (aiHealthFailuresRef.current < 2 && prev && prev.status === 'READY') {
+            return prev;
+          }
+          return {
+            status: aiHealthFailuresRef.current < 2 ? 'INITIALIZING' : 'UNAVAILABLE',
+            modules: {
+              faceDetection: aiHealthFailuresRef.current < 2 ? 'INITIALIZING' : 'UNAVAILABLE',
+              objectDetection: aiHealthFailuresRef.current < 2 ? 'INITIALIZING' : 'UNAVAILABLE',
+              headPose: aiHealthFailuresRef.current < 2 ? 'INITIALIZING' : 'UNAVAILABLE',
+              eyeGaze: aiHealthFailuresRef.current < 2 ? 'INITIALIZING' : 'UNAVAILABLE'
+            },
+            errors: {},
+            lastError: hData?.aiHealth?.error || 'AI proctoring service is unreachable.'
+          };
         });
       }
 
@@ -187,6 +197,13 @@ export default function ExamReadinessPage() {
       }
     };
   }, [examId, selectedStudentId]);
+
+  // Automatically retry AI readiness check every 6s until all detectors report READY
+  useEffect(() => {
+    if (!exam || aiReadiness?.status === 'READY') return;
+    const t = setInterval(() => loadReadinessData(true), 6000);
+    return () => clearInterval(t);
+  }, [exam?.id, aiReadiness?.status]);
 
   // Server-synced countdown tick for scheduled upcoming examinations
   useEffect(() => {
@@ -488,6 +505,7 @@ export default function ExamReadinessPage() {
         microphoneActive: micActive,
         screenShareActive: screenActive,
         screenShareSessionToken,
+        instructionsAgreed: true,
         clientBrowserInfo: navigator.userAgent.slice(0, 240),
         batteryPercent: battery.supported ? battery.level : null,
         batteryCharging: battery.supported ? battery.charging : null,
@@ -589,6 +607,95 @@ export default function ExamReadinessPage() {
   const canEnterExamNow =
     allReady && aiDetectorsReady && !waitingForStart && !examClosed && effectiveStatus === 'ACTIVE';
 
+  // Step 2 & Step 3: Mandatory Examination Instructions + explicit "OK, I Agree" before starting timer/attempt
+  if (showInstructions && canEnterExamNow) {
+    return (
+      <div className="max-w-3xl mx-auto space-y-5">
+        <PageHeader
+          eyebrow={`${exam.examCode} • Examination Instructions`}
+          title={exam.title}
+          description="Read all examination rules carefully before agreeing and starting your timed attempt."
+        />
+
+        {error && (
+          <div className="enterprise-card p-3 border-danger bg-red-500/10 text-xs text-danger">
+            {error}
+          </div>
+        )}
+
+        <div className="enterprise-card p-5 sm:p-6 space-y-5 text-sm">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-lg bg-surface-alt border border-border">
+              <span className="text-ink-muted block">Duration</span>
+              <strong className="text-ink text-sm">{exam.durationMinutes} minutes</strong>
+            </div>
+            <div className="p-3 rounded-lg bg-surface-alt border border-border">
+              <span className="text-ink-muted block">Total Marks</span>
+              <strong className="text-ink text-sm">{exam.totalMarks} marks</strong>
+            </div>
+            <div className="p-3 rounded-lg bg-surface-alt border border-border">
+              <span className="text-ink-muted block">Deadline</span>
+              <strong className="text-ink">{new Date(exam.endTime).toLocaleString()}</strong>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold text-ink">Mandatory Examination &amp; Proctoring Rules</h3>
+            <ul className="list-disc list-inside space-y-1.5 text-xs sm:text-sm text-ink-muted leading-relaxed">
+              <li>Your timer starts only when you click <strong>OK, I Agree</strong> below.</li>
+              <li>The examination will automatically submit when your duration ends or at the scheduled deadline ({new Date(exam.endTime).toLocaleString()}).</li>
+              {exam.requireCamera !== false && <li>Keep your webcam enabled and stay clearly visible throughout the examination.</li>}
+              {exam.requireMicrophone !== false && <li>Keep your microphone active in a quiet environment during the examination.</li>}
+              {exam.requireScreenShare !== false && <li>Keep entire-screen sharing active until you submit the examination.</li>}
+              <li>Do not switch browser tabs, minimize, or leave the examination window. Violations are recorded automatically.</li>
+              <li>Copying, pasting, cutting, and context menus are restricted during the examination.</li>
+              <li>Reaching the maximum warning limit (<strong>5 warnings</strong>) will automatically submit your examination.</li>
+            </ul>
+          </div>
+
+          {exam.instructions && exam.instructions.trim() && (
+            <div className="p-4 rounded-xl bg-surface-alt border border-border space-y-1.5">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                Additional Instructions
+              </h4>
+              <p className="text-xs sm:text-sm text-ink whitespace-pre-line leading-relaxed">
+                {exam.instructions}
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>All four readiness verification checks are complete. Your timer has not started yet.</span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+            <button
+              type="button"
+              disabled={starting}
+              onClick={() => {
+                setShowInstructions(false);
+                setError('');
+              }}
+              className="btn-secondary text-xs sm:text-sm"
+            >
+              Back to Verification
+            </button>
+            <button
+              type="button"
+              disabled={starting}
+              onClick={handleStartExamination}
+              className="btn-primary text-xs sm:text-sm px-6 py-2.5"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {starting ? 'Starting Examination...' : 'OK, I Agree'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const steps = [
     { num: 1, title: 'Email OTP', done: otpOk, unlocked: true },
     { num: 2, title: 'Camera Test', done: camOk, unlocked: camUnlocked },
@@ -604,7 +711,7 @@ export default function ExamReadinessPage() {
       <PageHeader
         eyebrow="Enforced Pre-Exam Sequence"
         title={exam.title}
-        description={`Exam Code: ${exam.examCode} • Duration: ${exam.durationMinutes} minutes • Total Marks: ${exam.totalMarks}`}
+        description={`Exam Code: ${exam.examCode}${exam.subject ? ` • Subject: ${exam.subject}` : ''} • Duration: ${exam.durationMinutes} minutes • Total Marks: ${exam.totalMarks}${exam.description ? ` — ${exam.description}` : ''}`}
         actions={<StatusBadge status={effectiveStatus} />}
       />
 
@@ -718,7 +825,7 @@ export default function ExamReadinessPage() {
             ) : (
               <div className="space-y-3 text-xs">
                 <p className="text-ink-muted leading-relaxed">
-                  A 6-digit one-time verification code will be sent exclusively to your Master Sheet email address:{' '}
+                  A 6-digit one-time verification code will be sent exclusively to your registered institutional email address:{' '}
                   <strong className="font-mono text-ink">{maskedEmail}</strong>. The code expires in <strong>5 minutes</strong>.
                 </p>
 
@@ -1066,17 +1173,18 @@ export default function ExamReadinessPage() {
               <button
                 type="button"
                 disabled={!canEnterExamNow || starting}
-                onClick={handleStartExamination}
+                onClick={() => {
+                  setError('');
+                  setShowInstructions(true);
+                }}
                 className="btn-primary w-full py-2.5"
               >
                 <ShieldCheck className="w-4 h-4" />
-                {starting
-                  ? 'Starting Server Timer...'
-                  : examClosed
+                {examClosed
                   ? 'Examination Closed'
                   : waitingForStart
                   ? `Waiting (${formatCountdown(secondsUntilStart)})`
-                  : 'Start Examination'}
+                  : 'Proceed to Instructions'}
               </button>
               {!allReady && (
                 <p className="text-[11px] text-ink-muted text-center">

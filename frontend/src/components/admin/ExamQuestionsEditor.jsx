@@ -13,6 +13,9 @@ import {
   X
 } from 'lucide-react';
 import QuestionImage from '../QuestionImage';
+import MathText from '../MathText';
+import OptionContent, { hasCorruptedGlyphs, optionHasContent } from '../OptionContent';
+import OptionBlocksEditor from '../OptionBlocksEditor';
 
 export const QUESTION_TYPE_OPTIONS = [
   { value: 'MCQ', label: 'MCQ (Single Choice)' },
@@ -92,9 +95,17 @@ export function validateInlineQuestion(q, indexLabel = '') {
   }
   if (OBJECTIVE_TYPES.has(q.questionType)) {
     const opts = Array.isArray(q.options) ? q.options : [];
-    const filled = opts.filter((o) => o.optionText && o.optionText.trim());
+    for (const o of opts) {
+      if (hasCorruptedGlyphs(o.optionText)) {
+        return `${prefix}Option ${o.optionLabel} contains corrupted PDF font glyphs.`;
+      }
+      if (o.needsReview) {
+        return `${prefix}Option ${o.optionLabel} requires math review before saving.`;
+      }
+    }
+    const filled = opts.filter(optionHasContent);
     if (filled.length < 2) {
-      return `${prefix}Objective questions require at least 2 non-empty options.`;
+      return `${prefix}Objective questions require at least 2 non-empty options (text or image).`;
     }
     const hasCorrect = filled.some((o) => Boolean(o.isCorrect));
     if (!hasCorrect) {
@@ -235,7 +246,13 @@ export default function ExamQuestionsEditor({
         ...prev,
         options: [
           ...prev.options,
-          { optionLabel: LABELS[nextIdx], optionText: '', isCorrect: false, sortOrder: nextIdx }
+          {
+            optionLabel: LABELS[nextIdx],
+            optionText: '',
+            contentBlocks: [{ type: 'text', text: '' }],
+            isCorrect: false,
+            sortOrder: nextIdx
+          }
         ]
       };
     });
@@ -299,11 +316,11 @@ export default function ExamQuestionsEditor({
 
     const cleanedOptions = OBJECTIVE_TYPES.has(draft.questionType)
       ? draft.options
-          .filter((o) => o.optionText && o.optionText.trim())
+          .filter(optionHasContent)
           .map((o, i) => ({
             ...o,
             optionLabel: LABELS[i] || String(i + 1),
-            optionText: o.optionText.trim(),
+            optionText: (o.optionText || '').trim(),
             isCorrect: Boolean(o.isCorrect),
             sortOrder: i
           }))
@@ -440,11 +457,11 @@ export default function ExamQuestionsEditor({
         {OBJECTIVE_TYPES.has(q.questionType) && (
           <div className="space-y-1.5">
             {(q.options || [])
-              .filter((o) => o.optionText && o.optionText.trim())
+              .filter(optionHasContent)
               .map((o, i) => (
                 <div
                   key={i}
-                  className={`flex items-center gap-2.5 p-2.5 rounded-lg border text-xs ${
+                  className={`flex items-start gap-2.5 p-2.5 rounded-lg border text-xs min-w-0 ${
                     o.isCorrect
                       ? 'border-emerald-500/60 bg-emerald-500/10 text-ink font-medium'
                       : 'border-border bg-surface-alt/50 text-ink-muted'
@@ -457,9 +474,11 @@ export default function ExamQuestionsEditor({
                   >
                     {o.optionLabel || LABELS[i]}
                   </span>
-                  <span className="flex-1">{o.optionText}</span>
+                  <div className="flex-1 min-w-0">
+                    <OptionContent option={o} maxImageHeightClass="max-h-28" />
+                  </div>
                   {o.isCorrect && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
                       <CheckCircle2 className="w-3.5 h-3.5" /> Correct
                     </span>
                   )}
@@ -679,8 +698,10 @@ export default function ExamQuestionsEditor({
                             : 'border-border/70 bg-surface-alt/40 text-ink-muted'
                         }`}
                       >
-                        <span className="font-bold">{o.optionLabel || LABELS[i]}.</span>
-                        <span className="truncate">{o.optionText}</span>
+                        <span className="font-bold shrink-0">{o.optionLabel || LABELS[i]}.</span>
+                        <div className="min-w-0 flex-1">
+                          <OptionContent option={o} maxImageHeightClass="max-h-16" allowZoom={false} />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -845,38 +866,31 @@ export default function ExamQuestionsEditor({
                       </button>
                     )}
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     {draft.options.map((opt, i) => (
-                      <div key={i} className="flex items-center gap-2">
-                        <input
-                          type={draft.questionType === 'CHECKBOXES' ? 'checkbox' : 'radio'}
-                          name="draft-correct-option"
-                          checked={Boolean(opt.isCorrect)}
-                          onChange={() => handleMarkCorrect(i)}
-                          title="Mark as correct answer"
-                          className="shrink-0 cursor-pointer"
-                        />
-                        <span className="w-6 h-6 rounded bg-surface-alt border border-border flex items-center justify-center text-[11px] font-bold shrink-0">
-                          {opt.optionLabel || LABELS[i]}
-                        </span>
-                        <input
-                          type="text"
-                          value={opt.optionText}
-                          onChange={(e) => handleOptionTextChange(i, e.target.value)}
-                          placeholder={`Option ${opt.optionLabel || LABELS[i]}`}
-                          className="enterprise-input flex-1"
-                        />
-                        {draft.options.length > 2 && (
-                          <button
-                            type="button"
-                            onClick={() => removeOption(i)}
-                            title="Remove option"
-                            className="p-1.5 rounded hover:bg-red-500/10 text-danger shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      <OptionBlocksEditor
+                        key={opt.id || `${opt.optionLabel}-${i}`}
+                        questionId={draft.id || null}
+                        option={opt}
+                        optionIndex={i}
+                        isCheckbox={draft.questionType === 'CHECKBOXES'}
+                        radioName="draft-correct-option"
+                        canRemove={draft.options.length > 2}
+                        onRemove={() => removeOption(i)}
+                        onChange={(updatedOpt) => {
+                          const isMulti = draft.questionType === 'CHECKBOXES';
+                          setDraft((prev) => ({
+                            ...prev,
+                            options: prev.options.map((o, idx) => {
+                              if (idx === i) return updatedOpt;
+                              if (!isMulti && updatedOpt.isCorrect && !opt.isCorrect) {
+                                return { ...o, isCorrect: false };
+                              }
+                              return o;
+                            })
+                          }));
+                        }}
+                      />
                     ))}
                   </div>
                 </div>

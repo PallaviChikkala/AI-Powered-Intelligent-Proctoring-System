@@ -33,6 +33,7 @@ public class ViolationService {
     private final NotificationService notificationService;
     private final StorageService storageService;
     private final ExamAttemptService examAttemptService;
+    private final MasterSheetAuthorizationService masterSheetAuthService;
 
     public ViolationService(
             ViolationRepository violationRepository,
@@ -43,7 +44,8 @@ public class ViolationService {
             SimpMessagingTemplate messagingTemplate,
             NotificationService notificationService,
             StorageService storageService,
-            @Lazy ExamAttemptService examAttemptService
+            @Lazy ExamAttemptService examAttemptService,
+            MasterSheetAuthorizationService masterSheetAuthService
     ) {
         this.violationRepository = violationRepository;
         this.examAttemptRepository = examAttemptRepository;
@@ -54,6 +56,38 @@ public class ViolationService {
         this.notificationService = notificationService;
         this.storageService = storageService;
         this.examAttemptService = examAttemptService;
+        this.masterSheetAuthService = masterSheetAuthService;
+    }
+
+    private List<Violation> filterToActiveMasterSheet(List<Violation> rows) {
+        Long activeBatchId = masterSheetAuthService.getAuthoritativeActiveBatchId().orElse(null);
+        if (activeBatchId == null) {
+            return List.of();
+        }
+        java.util.Set<String> validRolls = masterSheetAuthService.getNormalizedActiveRollNumbers();
+        return rows.stream()
+                .filter(v -> {
+                    Student s = v.getStudent();
+                    if (s == null) return false;
+                    return java.util.Objects.equals(s.getMasterSheetBatchId(), activeBatchId)
+                            && validRolls.contains(MasterSheetAuthorizationService.normalizeCode(s.getStudentCode()));
+                })
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<Violation> searchActiveQueueEntities(
+            Long studentId,
+            Long examinationId,
+            ReviewStatus reviewStatus,
+            String search,
+            Boolean hasEvidence,
+            Boolean archived
+    ) {
+        String q = (search != null && !search.isBlank()) ? search.trim() : null;
+        return filterToActiveMasterSheet(
+                violationRepository.searchViolations(studentId, examinationId, reviewStatus, q, hasEvidence, archived)
+        );
     }
 
     @Transactional(readOnly = true)
@@ -63,8 +97,30 @@ public class ViolationService {
             ReviewStatus reviewStatus,
             String search
     ) {
-        String q = (search != null && !search.isBlank()) ? search.trim() : null;
-        return violationRepository.searchViolations(studentId, examinationId, reviewStatus, q)
+        return search(studentId, examinationId, reviewStatus, search, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ViolationDto.Response> search(
+            Long studentId,
+            Long examinationId,
+            ReviewStatus reviewStatus,
+            String search,
+            Boolean hasEvidence
+    ) {
+        return search(studentId, examinationId, reviewStatus, search, hasEvidence, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ViolationDto.Response> search(
+            Long studentId,
+            Long examinationId,
+            ReviewStatus reviewStatus,
+            String search,
+            Boolean hasEvidence,
+            Boolean archived
+    ) {
+        return searchActiveQueueEntities(studentId, examinationId, reviewStatus, search, hasEvidence, archived)
                 .stream().map(this::toDto).toList();
     }
 
@@ -303,7 +359,62 @@ public class ViolationService {
         if (req.getAdminId() != null) {
             v.setReviewedBy(adminRepository.findById(req.getAdminId()).orElse(null));
         }
-        return toDto(violationRepository.save(v));
+        ViolationDto.Response savedDto = toDto(violationRepository.save(v));
+        messagingTemplate.convertAndSend("/topic/violations", savedDto);
+        return savedDto;
+    }
+
+    @Transactional
+    public ViolationDto.Response archiveIncident(Long id) {
+        Violation v = violationRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Violation record not found: " + id));
+        if (!Boolean.TRUE.equals(v.getArchivedFromQueue())) {
+            v.setArchivedFromQueue(Boolean.TRUE);
+            v.setArchivedAt(LocalDateTime.now());
+            v = violationRepository.save(v);
+        }
+        ViolationDto.Response dto = toDto(v);
+        messagingTemplate.convertAndSend("/topic/violations", dto);
+        return dto;
+    }
+
+    @Transactional
+    public java.util.Map<String, Object> archiveQueue(
+            Long studentId,
+            Long examinationId,
+            ReviewStatus reviewStatus,
+            String search,
+            String confirm
+    ) {
+        if (!"CLEAR_QUEUE".equals(confirm)) {
+            throw new com.university.proctoring.exception.BadRequestException(
+                    "Explicit confirmation token 'CLEAR_QUEUE' is required to clear incidents from the active review queue."
+            );
+        }
+        String q = (search != null && !search.isBlank()) ? search.trim() : null;
+        List<Violation> activeMatches = searchActiveQueueEntities(
+                studentId, examinationId, reviewStatus, q, null, Boolean.FALSE
+        );
+        LocalDateTime now = LocalDateTime.now();
+        int archivedCount = 0;
+        for (Violation v : activeMatches) {
+            if (!Boolean.TRUE.equals(v.getArchivedFromQueue())) {
+                v.setArchivedFromQueue(Boolean.TRUE);
+                v.setArchivedAt(now);
+                archivedCount++;
+            }
+        }
+        if (archivedCount > 0) {
+            violationRepository.saveAllAndFlush(activeMatches);
+            ViolationDto.Response lastDto = toDto(activeMatches.get(0));
+            messagingTemplate.convertAndSend("/topic/violations", lastDto);
+        }
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("archivedCount", archivedCount);
+        result.put("remainingActiveCount", searchActiveQueueEntities(null, null, null, null, null, Boolean.FALSE).size());
+        result.put("remainingPendingCount", searchActiveQueueEntities(null, null, ReviewStatus.PENDING_REVIEW, null, null, Boolean.FALSE).size());
+        result.put("totalHistoricalCount", violationRepository.count());
+        return result;
     }
 
     @Transactional
@@ -325,7 +436,7 @@ public class ViolationService {
     ) {
         String q = (search != null && !search.isBlank()) ? search.trim() : null;
         boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
-        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q);
+        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q, null);
 
         java.util.Set<Long> matchedAttemptIds = new java.util.HashSet<>();
         java.util.Set<String> matchedReferencedUrls = new java.util.LinkedHashSet<>();
@@ -389,7 +500,7 @@ public class ViolationService {
         }
         String q = (search != null && !search.isBlank()) ? search.trim() : null;
         boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
-        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q);
+        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q, null);
         int clearedCount = 0;
         int deletedFilesCount = 0;
         int missingFilesCount = 0;
@@ -431,7 +542,7 @@ public class ViolationService {
         failedFilesCount += orphanStats.getOrDefault("failed", 0);
 
         int remainingReferencedCount = (int) violationRepository
-                .searchViolations(studentId, examinationId, reviewStatus, q)
+                .searchViolations(studentId, examinationId, reviewStatus, q, null)
                 .stream()
                 .filter(v -> v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank())
                 .count();
@@ -500,6 +611,8 @@ public class ViolationService {
         dto.setReviewerRemarks(v.getReviewerRemarks());
         dto.setOccurredAt(v.getOccurredAt());
         dto.setReviewedAt(v.getReviewedAt());
+        dto.setArchivedFromQueue(Boolean.TRUE.equals(v.getArchivedFromQueue()));
+        dto.setArchivedAt(v.getArchivedAt());
         dto.setHiddenAt(v.getHiddenAt());
         dto.setReturnedAt(v.getReturnedAt());
         dto.setDurationSeconds(v.getDurationSeconds());

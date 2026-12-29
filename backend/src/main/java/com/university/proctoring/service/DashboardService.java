@@ -64,8 +64,12 @@ public class DashboardService {
                 + examinationRepository.countByStatus(ExamStatus.COMPLETED)
                 + examinationRepository.countByStatus(ExamStatus.EXPIRED));
         summary.setTotalAttempts(examAttemptRepository.count());
-        summary.setTotalFlaggedIncidents(violationRepository.count());
-        summary.setPendingViolationReviews(violationRepository.countByReviewStatus(ReviewStatus.PENDING_REVIEW));
+        List<com.university.proctoring.dto.ViolationDto.Response> activePendingQueue =
+                violationService.search(null, null, ReviewStatus.PENDING_REVIEW, null, null, Boolean.FALSE);
+        summary.setTotalFlaggedIncidents(
+                violationService.search(null, null, null, null, null, null).size()
+        );
+        summary.setPendingViolationReviews(activePendingQueue.size());
 
         List<ExaminationDto.Response> allExams = examinationService.listAll();
         summary.setUpcomingSchedule(allExams.stream()
@@ -104,7 +108,9 @@ public class DashboardService {
             perfStats.add(row);
         }
         summary.setPerformanceByDepartment(perfStats);
-        summary.setRecentIncidents(violationService.search(null, null, null, null).stream().limit(5).toList());
+        summary.setRecentIncidents(
+                activePendingQueue.stream().limit(5).toList()
+        );
         return summary;
     }
 
@@ -115,14 +121,20 @@ public class DashboardService {
         summary.setLatestIdVerification(idVerificationService.getLatestForStudent(studentId));
 
         List<ExaminationDto.Response> studentExams = examinationService.listForStudent(studentId);
-        summary.setActiveExaminations(studentExams.stream().filter(e -> e.getStatus() == ExamStatus.ACTIVE).toList());
+        java.util.Set<String> finalizedAttemptStatuses = java.util.Set.of("SUBMITTED", "AUTO_SUBMITTED", "EXPIRED");
+        summary.setActiveExaminations(studentExams.stream()
+                .filter(e -> e.getStatus() == ExamStatus.ACTIVE
+                        && (e.getAttemptStatus() == null || !finalizedAttemptStatuses.contains(e.getAttemptStatus().toUpperCase())))
+                .toList());
         summary.setUpcomingExaminations(studentExams.stream()
-                .filter(e -> e.getStatus() == ExamStatus.SCHEDULED || e.getStatus() == ExamStatus.PUBLISHED)
+                .filter(e -> (e.getStatus() == ExamStatus.SCHEDULED || e.getStatus() == ExamStatus.PUBLISHED)
+                        && (e.getAttemptStatus() == null || !finalizedAttemptStatuses.contains(e.getAttemptStatus().toUpperCase())))
                 .toList());
         summary.setCompletedExaminations(studentExams.stream()
                 .filter(e -> e.getStatus() == ExamStatus.CLOSED
                         || e.getStatus() == ExamStatus.COMPLETED
-                        || e.getStatus() == ExamStatus.EXPIRED)
+                        || e.getStatus() == ExamStatus.EXPIRED
+                        || (e.getAttemptStatus() != null && finalizedAttemptStatuses.contains(e.getAttemptStatus().toUpperCase())))
                 .toList());
 
         summary.setRecentResults(resultService.getByStudent(studentId));

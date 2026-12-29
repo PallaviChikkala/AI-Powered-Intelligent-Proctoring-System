@@ -14,6 +14,7 @@ import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.entity.ExamQuestion;
 import com.university.proctoring.entity.enums.ExamStatus;
 import com.university.proctoring.repository.AdminRepository;
+import com.university.proctoring.repository.ExamAttemptRepository;
 import com.university.proctoring.repository.ExamQuestionRepository;
 import com.university.proctoring.repository.QuestionRepository;
 import com.university.proctoring.security.AuthenticatedUser;
@@ -36,6 +37,7 @@ public class QuestionService {
     private final QuestionRepository questionRepository;
     private final AdminRepository adminRepository;
     private final ExamQuestionRepository examQuestionRepository;
+    private final ExamAttemptRepository examAttemptRepository;
     private final StorageService storageService;
     private final ExaminationService examinationService;
 
@@ -43,12 +45,14 @@ public class QuestionService {
             QuestionRepository questionRepository,
             AdminRepository adminRepository,
             ExamQuestionRepository examQuestionRepository,
+            ExamAttemptRepository examAttemptRepository,
             StorageService storageService,
             ExaminationService examinationService
     ) {
         this.questionRepository = questionRepository;
         this.adminRepository = adminRepository;
         this.examQuestionRepository = examQuestionRepository;
+        this.examAttemptRepository = examAttemptRepository;
         this.storageService = storageService;
         this.examinationService = examinationService;
     }
@@ -198,10 +202,107 @@ public class QuestionService {
         return result;
     }
 
+    public static final java.util.regex.Pattern CORRUPT_GLYPH_PATTERN =
+            java.util.regex.Pattern.compile("[\\ufffd\\u239b-\\u23b3\\u25a0-\\u25ff\\ue000-\\uf8ff\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]");
+    private static final com.fasterxml.jackson.databind.ObjectMapper OPTION_MAPPER =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    public static boolean hasCorruptedGlyphs(String text) {
+        return text != null && CORRUPT_GLYPH_PATTERN.matcher(text).find();
+    }
+
+    public static String normalizeStorageOptionUrl(String url) {
+        if (url == null || url.isBlank()) return null;
+        String trimmed = url.trim();
+        if (trimmed.startsWith("/uploads/question-options/")) {
+            return trimmed;
+        }
+        int marker = trimmed.indexOf("/option-images/");
+        if (marker >= 0) {
+            String filePart = trimmed.substring(marker + "/option-images/".length());
+            int qIdx = filePart.indexOf('?');
+            if (qIdx >= 0) filePart = filePart.substring(0, qIdx);
+            if (!filePart.isBlank() && !filePart.contains("/") && !filePart.contains("\\") && !filePart.contains("..")) {
+                return "/uploads/question-options/" + filePart;
+            }
+        }
+        return null;
+    }
+
+    public static String buildPublicOptionImageUrl(Long questionId, String storageUrl) {
+        if (questionId == null || storageUrl == null || storageUrl.isBlank()) return null;
+        String norm = normalizeStorageOptionUrl(storageUrl);
+        if (norm == null) return storageUrl;
+        String fname = norm.substring("/uploads/question-options/".length());
+        return "/api/questions/" + questionId + "/option-images/" + fname;
+    }
+
+    public static List<QuestionDto.OptionContentBlock> parseOptionBlocks(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            return OPTION_MAPPER.readValue(
+                    json,
+                    new com.fasterxml.jackson.core.type.TypeReference<List<QuestionDto.OptionContentBlock>>() {}
+            );
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    public static List<QuestionDto.OptionContentBlock> buildPublicOptionBlocks(Long questionId, QuestionOption o) {
+        List<QuestionDto.OptionContentBlock> raw = parseOptionBlocks(o.getContentBlocksJson());
+        if (raw.isEmpty()) {
+            return List.of();
+        }
+        List<QuestionDto.OptionContentBlock> out = new java.util.ArrayList<>();
+        for (QuestionDto.OptionContentBlock b : raw) {
+            if (b == null || b.getType() == null) continue;
+            if ("image".equalsIgnoreCase(b.getType())) {
+                String pubUrl = buildPublicOptionImageUrl(questionId, b.getUrl());
+                if (pubUrl != null && !pubUrl.isBlank()) {
+                    out.add(new QuestionDto.OptionContentBlock("image", null, pubUrl, b.getOriginalName()));
+                }
+            } else {
+                out.add(new QuestionDto.OptionContentBlock("text", b.getText() != null ? b.getText() : "", null, null));
+            }
+        }
+        return out;
+    }
+
+    public static boolean optionHasContent(QuestionOption o) {
+        if (o == null) return false;
+        if (o.getOptionText() != null && !o.getOptionText().isBlank()) return true;
+        if (o.getImageUrl() != null && !o.getImageUrl().isBlank()) return true;
+        for (QuestionDto.OptionContentBlock b : parseOptionBlocks(o.getContentBlocksJson())) {
+            if (b == null) continue;
+            if ("image".equalsIgnoreCase(b.getType()) && b.getUrl() != null && !b.getUrl().isBlank()) return true;
+            if ("text".equalsIgnoreCase(b.getType()) && b.getText() != null && !b.getText().isBlank()) return true;
+        }
+        return false;
+    }
+
+    public static QuestionDto.OptionItem toOptionItemDto(Long questionId, QuestionOption o) {
+        QuestionDto.OptionItem oi = new QuestionDto.OptionItem();
+        oi.setId(o.getId());
+        oi.setOptionLabel(o.getOptionLabel());
+        oi.setOptionText(o.getOptionText() != null ? o.getOptionText() : "");
+        oi.setContentBlocks(buildPublicOptionBlocks(questionId, o));
+        oi.setImageUrl(buildPublicOptionImageUrl(questionId, o.getImageUrl()));
+        oi.setSourceImageUrl(buildPublicOptionImageUrl(questionId, o.getSourceImageUrl()));
+        oi.setNeedsReview(Boolean.TRUE.equals(o.getNeedsReview()));
+        oi.setReviewReason(o.getReviewReason());
+        oi.setIsCorrect(o.getIsCorrect());
+        oi.setSortOrder(o.getSortOrder());
+        return oi;
+    }
+
     public static String validateForApproval(Question q) {
         if (q == null) return "Question is missing.";
         if (q.getQuestionText() == null || q.getQuestionText().isBlank()) {
             return "Question text is required.";
+        }
+        if (hasCorruptedGlyphs(q.getQuestionText())) {
+            return "Question text contains corrupted PDF font glyphs (□/▯/missing Unicode). Fix the text or attach the original PDF crop before approving.";
         }
         if (q.getMarks() == null || q.getMarks() < 1 || q.getMarks() > 100) {
             return "Marks must be between 1 and 100.";
@@ -220,11 +321,20 @@ public class QuestionService {
                 }
             }
             default -> {
+                for (QuestionOption o : opts) {
+                    if (hasCorruptedGlyphs(o.getOptionText())) {
+                        return "Option " + o.getOptionLabel() + " contains corrupted PDF font glyphs. Replace with the original PDF image or fix the text before approving.";
+                    }
+                    if (Boolean.TRUE.equals(o.getNeedsReview())) {
+                        return "Option " + o.getOptionLabel() + " is flagged for math review (" +
+                                (o.getReviewReason() != null ? o.getReviewReason() : "verify against source PDF") + ").";
+                    }
+                }
                 long nonEmptyOpts = opts.stream()
-                        .filter(o -> o.getOptionText() != null && !o.getOptionText().isBlank())
+                        .filter(QuestionService::optionHasContent)
                         .count();
                 if (nonEmptyOpts < 2) {
-                    return "Objective question must have at least 2 non-empty options.";
+                    return "Objective question must have at least 2 non-empty options (text or image).";
                 }
                 long correctCount = opts.stream().filter(o -> Boolean.TRUE.equals(o.getIsCorrect())).count();
                 if (correctCount == 0) {
@@ -360,6 +470,86 @@ public class QuestionService {
     }
 
     @Transactional(readOnly = true)
+    public ImagePayload loadProtectedOptionImage(Long questionId, String filename) {
+        if (filename == null || filename.isBlank() || !filename.matches("^[a-zA-Z0-9._-]+$")) {
+            throw new BadRequestException("Invalid option image filename.");
+        }
+        Question question = findEntity(questionId);
+        assertCanViewQuestionImage(questionId);
+        String expectedStorageUrl = "/uploads/question-options/" + filename;
+        boolean belongsToQuestion = question.getOptions() != null && question.getOptions().stream().anyMatch(o -> {
+            if (expectedStorageUrl.equals(o.getImageUrl()) || expectedStorageUrl.equals(o.getSourceImageUrl())) {
+                return true;
+            }
+            return parseOptionBlocks(o.getContentBlocksJson()).stream()
+                    .anyMatch(b -> b != null && "image".equalsIgnoreCase(b.getType())
+                            && expectedStorageUrl.equals(normalizeStorageOptionUrl(b.getUrl())));
+        });
+        if (!belongsToQuestion) {
+            throw new ResourceNotFoundException("Option image not found for question " + questionId);
+        }
+        Path path = storageService.resolveLocalPath(expectedStorageUrl);
+        if (path == null || !Files.exists(path)) {
+            throw new ResourceNotFoundException("Option image file not found.");
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(path);
+            String contentType = storageService.detectImageContentType(path);
+            return new ImagePayload(bytes, contentType, filename);
+        } catch (Exception ex) {
+            throw new ResourceNotFoundException("Unable to read option image.");
+        }
+    }
+
+    @Transactional
+    public java.util.Map<String, String> uploadOptionImage(Long questionId, MultipartFile file) {
+        Question question = findEntity(questionId);
+        enforceOwnership(question);
+        StorageService.StoredFile stored = storageService.storeOptionImage(file);
+        return java.util.Map.of(
+                "storageUrl", stored.url(),
+                "publicUrl", buildPublicOptionImageUrl(questionId, stored.url()),
+                "originalName", stored.originalFilename() != null ? stored.originalFilename() : "option_image.png"
+        );
+    }
+
+    @Transactional
+    public void attachExtractedOptionMetadata(
+            Long questionId,
+            String optionLabel,
+            byte[] cropBytes,
+            String cropFilename,
+            boolean replaceWithCrop,
+            boolean needsReview,
+            String reviewReason
+    ) {
+        Question question = findEntity(questionId);
+        QuestionOption target = question.getOptions().stream()
+                .filter(o -> o.getOptionLabel() != null && o.getOptionLabel().equalsIgnoreCase(optionLabel))
+                .findFirst()
+                .orElse(null);
+        if (target == null) return;
+
+        target.setNeedsReview(needsReview);
+        target.setReviewReason(reviewReason);
+        if (cropBytes != null && cropBytes.length > 0) {
+            StorageService.StoredFile stored = storageService.storeOptionImageBytes(cropBytes, cropFilename);
+            target.setSourceImageUrl(stored.url());
+            if (replaceWithCrop) {
+                target.setImageUrl(stored.url());
+                target.setOptionText("");
+                try {
+                    List<QuestionDto.OptionContentBlock> blocks = List.of(
+                            new QuestionDto.OptionContentBlock("image", null, stored.url(), stored.originalFilename())
+                    );
+                    target.setContentBlocksJson(OPTION_MAPPER.writeValueAsString(blocks));
+                } catch (Exception ignored) {}
+            }
+        }
+        questionRepository.save(question);
+    }
+
+    @Transactional(readOnly = true)
     public ImagePayload loadProtectedImage(Long questionId) {
         Question question = findEntity(questionId);
         if (question.getImageUrl() == null || question.getImageUrl().isBlank()) {
@@ -386,11 +576,14 @@ public class QuestionService {
             boolean allowed = links.stream()
                     .filter(eq -> eq.getExamination().getStatus() != ExamStatus.DRAFT)
                     .anyMatch(eq -> {
+                        Long examId = eq.getExamination().getId();
                         try {
-                            examinationService.assertStudentEligible(eq.getExamination().getId(), studentId);
+                            examinationService.assertStudentEligible(examId, studentId);
                             return true;
                         } catch (Exception ignored) {
-                            return false;
+                            return examAttemptRepository
+                                    .findTopByExaminationIdAndStudentIdOrderByAttemptNumberDesc(examId, studentId)
+                                    .isPresent();
                         }
                     });
             if (!allowed) {
@@ -537,7 +730,47 @@ public class QuestionService {
                 QuestionOption opt = new QuestionOption();
                 opt.setQuestion(q);
                 opt.setOptionLabel(item.getOptionLabel().trim());
-                opt.setOptionText(item.getOptionText().trim());
+                String textVal = item.getOptionText() != null ? item.getOptionText().trim() : "";
+
+                // Normalize ordered mixed content blocks (text + images) into durable storage paths
+                List<QuestionDto.OptionContentBlock> storedBlocks = new java.util.ArrayList<>();
+                String firstImgUrl = null;
+                if (item.getContentBlocks() != null && !item.getContentBlocks().isEmpty()) {
+                    StringBuilder joinedText = new StringBuilder();
+                    for (QuestionDto.OptionContentBlock b : item.getContentBlocks()) {
+                        if (b == null || b.getType() == null) continue;
+                        if ("image".equalsIgnoreCase(b.getType())) {
+                            String normUrl = normalizeStorageOptionUrl(b.getUrl());
+                            if (normUrl != null) {
+                                storedBlocks.add(new QuestionDto.OptionContentBlock("image", null, normUrl, b.getOriginalName()));
+                                if (firstImgUrl == null) firstImgUrl = normUrl;
+                            }
+                        } else {
+                            String bt = b.getText() != null ? b.getText() : "";
+                            storedBlocks.add(new QuestionDto.OptionContentBlock("text", bt, null, null));
+                            if (!bt.isBlank()) {
+                                if (joinedText.length() > 0) joinedText.append(" ");
+                                joinedText.append(bt.trim());
+                            }
+                        }
+                    }
+                    if (!storedBlocks.isEmpty()) {
+                        try {
+                            opt.setContentBlocksJson(OPTION_MAPPER.writeValueAsString(storedBlocks));
+                        } catch (Exception ex) {
+                            opt.setContentBlocksJson(null);
+                        }
+                        textVal = joinedText.toString();
+                    }
+                }
+                if (storedBlocks.isEmpty() && firstImgUrl == null && item.getImageUrl() != null && !item.getImageUrl().isBlank()) {
+                    firstImgUrl = normalizeStorageOptionUrl(item.getImageUrl());
+                }
+                opt.setOptionText(textVal);
+                opt.setImageUrl(firstImgUrl);
+                opt.setSourceImageUrl(normalizeStorageOptionUrl(item.getSourceImageUrl()));
+                opt.setNeedsReview(Boolean.TRUE.equals(item.getNeedsReview()));
+                opt.setReviewReason(item.getReviewReason());
                 opt.setIsCorrect(Boolean.TRUE.equals(item.getIsCorrect()));
                 opt.setSortOrder(item.getSortOrder() != null ? item.getSortOrder() : idx);
                 q.getOptions().add(opt);
@@ -574,15 +807,7 @@ public class QuestionService {
         dto.setExtractionStatus(q.getExtractionStatus());
         dto.setExtractionNotes(q.getExtractionNotes());
         dto.setCreatedAt(q.getCreatedAt());
-        dto.setOptions(q.getOptions().stream().map(o -> {
-            QuestionDto.OptionItem oi = new QuestionDto.OptionItem();
-            oi.setId(o.getId());
-            oi.setOptionLabel(o.getOptionLabel());
-            oi.setOptionText(o.getOptionText());
-            oi.setIsCorrect(o.getIsCorrect());
-            oi.setSortOrder(o.getSortOrder());
-            return oi;
-        }).toList());
+        dto.setOptions(q.getOptions().stream().map(o -> toOptionItemDto(q.getId(), o)).toList());
         return dto;
     }
 }

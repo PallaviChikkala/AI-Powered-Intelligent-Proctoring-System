@@ -150,8 +150,8 @@ export default function StudentManagementPage() {
       const skipped = (completed.invalidRows || 0) + (completed.duplicateRows || 0);
       setBanner(
         skipped > 0
-          ? `Master Sheet updated: ${completed.savedRows} of ${completed.totalRows} student(s) imported and authorized (${completed.invalidRows || 0} invalid, ${completed.duplicateRows || 0} duplicate skipped).`
-          : `Master Sheet updated successfully: all ${completed.savedRows} student(s) imported and authorized.`
+          ? `Master Sheet updated: ${completed.savedRows} of ${completed.totalRows} student(s) imported and eligible (${completed.invalidRows || 0} invalid, ${completed.duplicateRows || 0} duplicate skipped).`
+          : `Master Sheet updated successfully: all ${completed.savedRows} student(s) imported and eligible.`
       );
     } catch (err) {
       setError(err.message || 'Failed to upload Master Sheet.');
@@ -251,13 +251,13 @@ export default function StudentManagementPage() {
     );
   }
 
-  // Minimal Master Sheet Management View — NO student table or individual details
+  // Centered, balanced responsive Student Eligibility Register view — NO student table or individual details
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="w-full max-w-5xl mx-auto space-y-6">
       <PageHeader
         eyebrow="Access Control"
         title="Master Sheet Management"
-        description="Upload an Excel Master Sheet to authorize students, or reset the active roster to revoke all student login access."
+        description="Upload an Excel Master Sheet to authorize eligible students, or reset the active sheet to revoke student login access."
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -268,7 +268,7 @@ export default function StudentManagementPage() {
           tone={status.configured ? 'text-success bg-emerald-500/10' : 'text-warning bg-amber-500/10'}
         />
         <StatCard
-          label="Authorized Students"
+          label="Eligible Students"
           value={loading ? '...' : status.authorizedStudents}
           icon={UserCheck}
           tone="text-primary bg-primary/10"
@@ -303,58 +303,60 @@ export default function StudentManagementPage() {
         </div>
       )}
 
-      <div className="enterprise-card p-6 space-y-5">
-        <div className="space-y-1 text-xs text-ink-muted">
-          <p className="text-sm font-semibold text-ink">Master Sheet Controls</p>
-          {status.configured ? (
-            <p>
-              Active file: <strong className="text-ink">{status.activeFilename}</strong>
-              {status.lastUpdatedAt ? ` • Last updated ${new Date(status.lastUpdatedAt).toLocaleString()}` : ''}
-              {(status.invalidRows > 0 || status.duplicateRows > 0)
-                ? ` • ${status.invalidRows} invalid, ${status.duplicateRows} duplicate skipped`
-                : ''}
-            </p>
-          ) : (
-            <p>No Master Sheet is currently active. No students can log in until you upload one.</p>
-          )}
+      <div className="enterprise-card p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+          <div className="space-y-1 text-xs text-ink-muted">
+            <p className="text-base font-semibold text-ink">Master Sheet Controls</p>
+            {status.configured ? (
+              <p>
+                Active file: <strong className="text-ink">{status.activeFilename}</strong>
+                {status.lastUpdatedAt ? ` • Last updated ${new Date(status.lastUpdatedAt).toLocaleString()}` : ''}
+                {(status.invalidRows > 0 || status.duplicateRows > 0)
+                  ? ` • ${status.invalidRows} invalid, ${status.duplicateRows} duplicate skipped`
+                  : ''}
+              </p>
+            ) : (
+              <p>No Master Sheet is currently active. No students can sign in until you upload one.</p>
+            )}
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            onChange={handleExcelSelected}
+            className="hidden"
+          />
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              disabled={uploading || resetting}
+              onClick={() => fileInputRef.current?.click()}
+              className="btn-primary px-5 py-2.5"
+            >
+              <Upload className="w-4 h-4" />
+              {uploading ? `Uploading (${uploadProgress}%)...` : 'Upload Master Sheet'}
+            </button>
+
+            <button
+              type="button"
+              disabled={uploading || resetting || !status.configured}
+              onClick={openResetModal}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-red-500/60 bg-red-500/10 text-danger text-sm font-semibold hover:bg-red-500/20 disabled:opacity-45 disabled:cursor-not-allowed transition"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Reset Master Sheet
+            </button>
+          </div>
         </div>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-          onChange={handleExcelSelected}
-          className="hidden"
-        />
-
-        <div className="flex flex-wrap items-center gap-3 pt-1">
-          <button
-            type="button"
-            disabled={uploading || resetting}
-            onClick={() => fileInputRef.current?.click()}
-            className="btn-primary px-5 py-2.5"
-          >
-            <Upload className="w-4 h-4" />
-            {uploading ? `Uploading (${uploadProgress}%)...` : 'Upload Master Sheet'}
-          </button>
-
-          <button
-            type="button"
-            disabled={uploading || resetting || !status.configured}
-            onClick={openResetModal}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-red-500/60 bg-red-500/10 text-danger text-sm font-semibold hover:bg-red-500/20 disabled:opacity-45 disabled:cursor-not-allowed transition"
-          >
-            <RotateCcw className="w-4 h-4" />
-            Reset Master Sheet
-          </button>
-        </div>
-
-        <p className="text-[11px] text-ink-muted leading-relaxed border-t border-border pt-4">
+        <p className="text-xs text-ink-muted leading-relaxed border-t border-border pt-4">
           Excel files must contain <strong>Name</strong>, <strong>Roll Number</strong>, and <strong>Email</strong> columns (in any order). All additional columns (including <strong>Registration Number</strong> and custom columns) are preserved automatically. Historical examination records are never deleted by uploading or resetting the Master Sheet.
         </p>
       </div>
 
-      {/* Reset Master Sheet Confirmation Modal (Warning -> Password + Final Confirm) */}
+      {/* Reset Student Eligibility Register Confirmation Modal */}
       {resetOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="enterprise-card max-w-md w-full p-6 space-y-4">
@@ -375,13 +377,13 @@ export default function StudentManagementPage() {
                   </p>
                   <ul className="list-disc pl-4 space-y-1">
                     <li>The currently active Master Sheet will be deactivated.</li>
-                    <li>All <strong>{status.authorizedStudents}</strong> authorized students will lose login eligibility immediately.</li>
-                    <li>Existing student JWT tokens and protected student API access will be rejected.</li>
-                    <li>No students will be able to log in until a new Master Sheet is uploaded.</li>
+                    <li>All <strong>{status.authorizedStudents}</strong> eligible students will lose login access immediately.</li>
+                    <li>Existing student sessions and protected student API access will be rejected.</li>
+                    <li>No students will be able to sign in until a new Master Sheet is uploaded.</li>
                   </ul>
                 </div>
                 <p className="text-ink-muted">
-                  Historical examination attempts, answers, results, violations, and evidence will remain completely preserved and accessible to officers.
+                  Historical examination attempts, answers, results, incidents, and evidence will remain completely preserved and accessible to officers.
                 </p>
                 <div className="flex justify-end gap-2 pt-2">
                   <button type="button" onClick={() => setResetOpen(false)} className="btn-secondary">Cancel</button>
@@ -420,7 +422,7 @@ export default function StudentManagementPage() {
                     onChange={(e) => setResetConfirmChecked(e.target.checked)}
                     className="mt-0.5"
                   />
-                  <span>I understand this will immediately revoke login access for all currently authorized students until a new Master Sheet is uploaded.</span>
+                  <span>I understand this will immediately revoke login access for all currently eligible students until a new Master Sheet is uploaded.</span>
                 </label>
 
                 {resetError && (

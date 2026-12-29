@@ -19,8 +19,23 @@ public class QuestionOption {
     @Column(name = "option_label", nullable = false, length = 8)
     private String optionLabel;
 
-    @Column(name = "option_text", nullable = false, length = 1000)
-    private String optionText;
+    @Column(name = "option_text", nullable = false, columnDefinition = "TEXT")
+    private String optionText = "";
+
+    @Column(name = "content_blocks_json", columnDefinition = "TEXT")
+    private String contentBlocksJson;
+
+    @Column(name = "image_url", length = 512)
+    private String imageUrl;
+
+    @Column(name = "source_image_url", length = 512)
+    private String sourceImageUrl;
+
+    @Column(name = "needs_review", nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    private Boolean needsReview = false;
+
+    @Column(name = "review_reason", length = 500)
+    private String reviewReason;
 
     @Column(name = "is_correct", nullable = false)
     private Boolean isCorrect = false;
@@ -35,7 +50,17 @@ public class QuestionOption {
     public String getOptionLabel() { return optionLabel; }
     public void setOptionLabel(String optionLabel) { this.optionLabel = optionLabel; }
     public String getOptionText() { return optionText; }
-    public void setOptionText(String optionText) { this.optionText = optionText; }
+    public void setOptionText(String optionText) { this.optionText = optionText != null ? optionText : ""; }
+    public String getContentBlocksJson() { return contentBlocksJson; }
+    public void setContentBlocksJson(String contentBlocksJson) { this.contentBlocksJson = contentBlocksJson; }
+    public String getImageUrl() { return imageUrl; }
+    public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+    public String getSourceImageUrl() { return sourceImageUrl; }
+    public void setSourceImageUrl(String sourceImageUrl) { this.sourceImageUrl = sourceImageUrl; }
+    public Boolean getNeedsReview() { return Boolean.TRUE.equals(needsReview); }
+    public void setNeedsReview(Boolean needsReview) { this.needsReview = Boolean.TRUE.equals(needsReview); }
+    public String getReviewReason() { return reviewReason; }
+    public void setReviewReason(String reviewReason) { this.reviewReason = reviewReason; }
     public Boolean getIsCorrect() { return isCorrect; }
     public void setIsCorrect(Boolean isCorrect) { this.isCorrect = isCorrect; }
     public Integer getSortOrder() { return sortOrder; }

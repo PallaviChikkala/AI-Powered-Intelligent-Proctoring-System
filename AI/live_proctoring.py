@@ -1127,6 +1127,7 @@ class LiveProctoringEngine:
                     },
                 }
 
+        t_decode = time.perf_counter()
         arr = np.frombuffer(image_bytes, dtype=np.uint8)
         bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if bgr is None:
@@ -1162,7 +1163,14 @@ class LiveProctoringEngine:
 
         frame_h, frame_w = bgr.shape[:2]
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        decode_ms = round((time.perf_counter() - t_decode) * 1000.0, 1)
         now = time.monotonic()
+
+        pending_evidence_events: List[Tuple[Dict[str, Any], str]] = []
+        face_ms = 0.0
+        yolo_ms = 0.0
+        ed_ms = 0.0
+        head_pose_reason: Optional[str] = None
 
         with self._lock:
             if aid in self._closed_attempts:
@@ -1185,20 +1193,27 @@ class LiveProctoringEngine:
                 "direction": "UNKNOWN",
                 "detectionStatus": "UNAVAILABLE" if self._face_landmarker is None else "NO_FACE",
             }
+            if self._face_landmarker is None:
+                head_pose_reason = "FaceLandmarker model is unavailable"
             events: List[Dict[str, Any]] = []
             immediate_alerts: List[Dict[str, Any]] = []
 
             raw_pose_capture: Dict[str, Any] = {"ok": False, "yaw": 0.0, "pitch": 0.0, "roll": 0.0}
             if self._face_landmarker is not None:
+                t_face = time.perf_counter()
                 try:
                     mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                     res = self._face_landmarker.detect(mp_img)
                     raw_faces = res.face_landmarks if res and res.face_landmarks else []
                     faces = _deduplicate_distinct_faces(raw_faces, frame_w, frame_h)
                     face_count = len(faces)
-                    if face_count >= 1:
+                    if face_count == 0:
+                        head_pose_reason = "No face landmarks detected in webcam frame"
+                    elif face_count >= 1:
                         raw_pose = estimate_head_pose_angles(faces[0], frame_w, frame_h)
                         raw_pose_capture = raw_pose
+                        if not raw_pose["ok"]:
+                            head_pose_reason = "Head pose estimation failed on detected landmarks"
                         if raw_pose["ok"]:
                             raw_adj_yaw = raw_pose["yaw"] - state.pose_neutral_yaw
                             # When candidate snaps back to center, do not let decayed EMA lag keep a stale turn alive
@@ -1271,11 +1286,14 @@ class LiveProctoringEngine:
                         )
                 except Exception as exc:
                     self._init_error = f"Face detection error: {exc}"
+                    head_pose_reason = f"Face detection inference error: {exc}"
                     head_pose_info["detectionStatus"] = "UNAVAILABLE"
                     gaze_info = {"status": "UNAVAILABLE", "calibrated": False, "reason": str(exc)}
+                finally:
+                    face_ms = round((time.perf_counter() - t_face) * 1000.0, 1)
 
             # Face status & immediate alerts (run person/phone detection first if face_count==0 so extreme 90° profile turns keep HEAD_POSE instead of dropping to NO_FACE)
-            # Phone & additional-person detection (dual-model: EfficientDet-Lite2 + YOLOv8n ONNX)
+            # Fast dual-model phone & person detection (YOLOv8n full-frame first with early exit, EfficientDet-Lite2 corroboration/fallback, rotating edge scan)
             person_count = face_count
             additional_person_detected = face_count > 1
             phone_result: Dict[str, Any] = {
@@ -1295,35 +1313,92 @@ class LiveProctoringEngine:
                     det_diag: Optional[Dict[str, Any]] = None
                     ed_persons = face_count
                     yolo_persons = 0
+                    tracking_recent = (
+                        state.phone_last_seen_at is not None
+                        and (now - state.phone_last_seen_at) <= self.phone_tracking_window_sec
+                    )
 
-                    if has_ed:
-                        tracking_recent = (
-                            state.phone_last_seen_at is not None
-                            and (now - state.phone_last_seen_at) <= self.phone_tracking_window_sec
-                        )
-                        priority_tile = state.phone_last_tile_index if tracking_recent else None
-                        priority_crop_box = (
-                            expand_bbox_to_crop(state.phone_last_bbox, frame_w, frame_h)
-                            if tracking_recent and state.phone_last_bbox is not None
-                            else None
-                        )
-                        ev = self._supporting_monitor.update(
-                            rgb,
-                            timestamp_ms=ts_ms,
-                            face_count=face_count,
-                            priority_tile_index=priority_tile,
-                            priority_crop_box=priority_crop_box,
-                        )
-                        ed_persons = int(ev.get("person_count", face_count))
-                        raw_phones = list(ev.get("phone_detections") or ev.get("phones") or [])
-                        det_diag = ev.get("diagnostics") if self.phone_diagnostics else None
-
+                    # 1. Run fast YOLOv8n full-frame first (~250-320ms on CPU)
+                    yolo_strong_hit = False
                     if has_yolo:
-                        y_phones, y_persons = self._yolo_detector.detect_with_edge_scan(
-                            rgb, early_exit_score=self.phone_high_confidence
+                        t_yolo = time.perf_counter()
+                        y_phones, y_persons = self._yolo_detector.detect_region(
+                            rgb, crop_box=None, method="yolo-full"
                         )
-                        yolo_phones = y_phones
+                        yolo_ms = round((time.perf_counter() - t_yolo) * 1000.0, 1)
+                        yolo_phones = list(y_phones)
                         yolo_persons = len(y_persons)
+                        yolo_strong_hit = any(
+                            p.score >= self.phone_high_confidence for p in yolo_phones
+                        )
+
+                    # 2. Run EfficientDet-Lite2 when YOLO didn't already confirm high-confidence:
+                    #    - always when YOLO found a candidate phone (enables instant dual-model agreement!)
+                    #    - always when tracking a recent phone or checking extreme profile turn (face_count==0)
+                    #    - otherwise on alternating frames to cut average CPU load ~50% with prompt recall
+                    need_ed = has_ed and (
+                        not yolo_strong_hit
+                        and (
+                            not has_yolo
+                            or bool(yolo_phones)
+                            or tracking_recent
+                            or face_count == 0
+                            or (state.frame_index % 2) == 1
+                        )
+                    )
+                    if need_ed:
+                        t_ed = time.perf_counter()
+                        if self._using_lite2:
+                            ed_objs = self._supporting_monitor._shared.detect(rgb, timestamp_ms=ts_ms)
+                            ed_persons = len(self._supporting_monitor.person_detector.filter_persons(ed_objs))
+                            raw_phones = [
+                                {
+                                    "label": o.label,
+                                    "score": o.score,
+                                    "bbox": o.bbox,
+                                    "detection_method": "full-frame",
+                                    "crop_index": None,
+                                }
+                                for o in ed_objs
+                                if o.label in _VALID_PHONE_LABELS and o.score >= self.phone_cross_model_secondary_min
+                            ]
+                        else:
+                            priority_tile = state.phone_last_tile_index if tracking_recent else None
+                            priority_crop_box = (
+                                expand_bbox_to_crop(state.phone_last_bbox, frame_w, frame_h)
+                                if tracking_recent and state.phone_last_bbox is not None
+                                else None
+                            )
+                            ev = self._supporting_monitor.update(
+                                rgb,
+                                timestamp_ms=ts_ms,
+                                face_count=face_count,
+                                priority_tile_index=priority_tile,
+                                priority_crop_box=priority_crop_box,
+                            )
+                            ed_persons = int(ev.get("person_count", face_count))
+                            raw_phones = list(ev.get("phone_detections") or ev.get("phones") or [])
+                            det_diag = ev.get("diagnostics") if self.phone_diagnostics else None
+                        ed_ms = round((time.perf_counter() - t_ed) * 1000.0, 1)
+
+                    # 3. Only run one rotating edge crop if NO phone candidate was seen and on every 3rd clear frame
+                    if has_yolo and not yolo_phones and not raw_phones and (state.frame_index % 3) == 0:
+                        h_f, w_f = rgb.shape[:2]
+                        if w_f >= 240 and h_f >= 200:
+                            t_edge = time.perf_counter()
+                            crop_w = int(round(w_f * 0.58))
+                            edge_boxes = [
+                                (0, 0, crop_w, h_f),
+                                (w_f - crop_w, 0, w_f, h_f),
+                                (int(w_f * 0.21), int(h_f * 0.18), int(w_f * 0.79), h_f),
+                            ]
+                            eidx = self._yolo_detector._edge_cursor % len(edge_boxes)
+                            self._yolo_detector._edge_cursor = (self._yolo_detector._edge_cursor + 1) % len(edge_boxes)
+                            edge_phones, _ = self._yolo_detector.detect_region(
+                                rgb, crop_box=edge_boxes[eidx], method="yolo-edge", crop_index=eidx
+                            )
+                            yolo_ms = round(yolo_ms + (time.perf_counter() - t_edge) * 1000.0, 1)
+                            yolo_phones.extend(edge_phones)
 
                     person_count = max(face_count, ed_persons, yolo_persons)
                     additional_person_detected = person_count > 1 or face_count > 1
@@ -1391,16 +1466,17 @@ class LiveProctoringEngine:
                     )
                     eid = self._claim_incident_event_id(state, "FACE_NOT_DETECTED", now)
                     if eid:
-                        ev_url, ev_b64 = self._save_evidence(bgr, aid, "FACE_NOT_DETECTED")
-                        events.append({
+                        ev_obj = {
                             "eventId": eid,
                             "violationType": "FACE_NOT_DETECTED",
                             "severity": "MEDIUM",
                             "confidenceScore": 90.0,
                             "description": f"Candidate face not visible for {int(missing_sec)}s.",
-                            "screenshotUrl": ev_url,
-                            "evidenceBase64": ev_b64,
-                        })
+                            "screenshotUrl": None,
+                            "evidenceBase64": None,
+                        }
+                        events.append(ev_obj)
+                        pending_evidence_events.append((ev_obj, "FACE_NOT_DETECTED"))
             elif face_count == 0 and profile_turn_inferred:
                 face_status = "SINGLE_FACE"
                 state.multi_face_confirm_count = 0
@@ -1428,16 +1504,17 @@ class LiveProctoringEngine:
                     )
                     eid = self._claim_incident_event_id(state, "MULTIPLE_FACES_DETECTED", now)
                     if eid:
-                        ev_url, ev_b64 = self._save_evidence(bgr, aid, "MULTIPLE_FACES_DETECTED")
-                        events.append({
+                        ev_obj = {
                             "eventId": eid,
                             "violationType": "MULTIPLE_FACES_DETECTED",
                             "severity": "CRITICAL",
                             "confidenceScore": 95.0,
                             "description": f"Multiple faces ({face_count}) detected in webcam frame.",
-                            "screenshotUrl": ev_url,
-                            "evidenceBase64": ev_b64,
-                        })
+                            "screenshotUrl": None,
+                            "evidenceBase64": None,
+                        }
+                        events.append(ev_obj)
+                        pending_evidence_events.append((ev_obj, "MULTIPLE_FACES_DETECTED"))
                 else:
                     # Wait for consecutive-frame confirmation before reporting MULTIPLE_FACES
                     face_status = "SINGLE_FACE"
@@ -1483,16 +1560,17 @@ class LiveProctoringEngine:
                         )
                         eid = self._claim_incident_event_id(state, key, now)
                         if eid:
-                            ev_url, ev_b64 = self._save_evidence(bgr, aid, vtype)
-                            events.append({
+                            ev_obj = {
                                 "eventId": eid,
                                 "violationType": vtype,
                                 "severity": "MEDIUM",
                                 "confidenceScore": 85.0,
                                 "description": f"Sustained head movement: {angle_desc} for {held_sec:.1f}s.",
-                                "screenshotUrl": ev_url,
-                                "evidenceBase64": ev_b64,
-                            })
+                                "screenshotUrl": None,
+                                "evidenceBase64": None,
+                            }
+                            events.append(ev_obj)
+                            pending_evidence_events.append((ev_obj, vtype))
 
             # Context-aware Eye-Gaze detection:
             # - NEVER alerts while CALIBRATING or on blinks/unreliable steep angles
@@ -1523,16 +1601,17 @@ class LiveProctoringEngine:
                     ev_type = "PROLONGED_LOOKING_AWAY" if gaze_held >= 4.0 else "SUSPICIOUS_EYE_GAZE"
                     eid = self._claim_incident_event_id(state, "EYE_GAZE", now)
                     if eid:
-                        ev_url, ev_b64 = self._save_evidence(bgr, aid, ev_type)
-                        events.append({
+                        ev_obj = {
                             "eventId": eid,
                             "violationType": ev_type,
                             "severity": "MEDIUM" if gaze_held >= 4.0 else "LOW",
                             "confidenceScore": 78.0,
                             "description": f"Sustained eye gaze {gaze_dir} away from calibrated screen area for {gaze_held:.1f}s.",
-                            "screenshotUrl": ev_url,
-                            "evidenceBase64": ev_b64,
-                        })
+                            "screenshotUrl": None,
+                            "evidenceBase64": None,
+                        }
+                        events.append(ev_obj)
+                        pending_evidence_events.append((ev_obj, ev_type))
             else:
                 state.gaze_away_since = None
                 self._mark_incident_clear(state, "EYE_GAZE", now)
@@ -1552,8 +1631,7 @@ class LiveProctoringEngine:
                 )
                 eid = self._claim_incident_event_id(state, "PHONE_DETECTED", now)
                 if eid:
-                    ev_url, ev_b64 = self._save_evidence(bgr, aid, "PHONE_DETECTED")
-                    events.append({
+                    ev_obj = {
                         "eventId": eid,
                         "violationType": "PHONE_DETECTED",
                         "severity": "HIGH",
@@ -1562,9 +1640,11 @@ class LiveProctoringEngine:
                             f"Mobile phone detected (confidence {phone_result['phoneConfidence']:.1f}%). "
                             "Please remove the phone from your surroundings."
                         ),
-                        "screenshotUrl": ev_url,
-                        "evidenceBase64": ev_b64,
-                    })
+                        "screenshotUrl": None,
+                        "evidenceBase64": None,
+                    }
+                    events.append(ev_obj)
+                    pending_evidence_events.append((ev_obj, "PHONE_DETECTED"))
             elif phone_result["detectionStatus"] == "SUSPECTED":
                 # Uncertain detection: emit soft caution alert ONLY (never increment violation count yet)
                 immediate_alerts.append(
@@ -1585,16 +1665,17 @@ class LiveProctoringEngine:
                     )
                     eid = self._claim_incident_event_id(state, "ADDITIONAL_PERSON_DETECTED", now)
                     if eid:
-                        ev_url, ev_b64 = self._save_evidence(bgr, aid, "ADDITIONAL_PERSON_DETECTED")
-                        events.append({
+                        ev_obj = {
                             "eventId": eid,
                             "violationType": "ADDITIONAL_PERSON_DETECTED",
                             "severity": "HIGH",
                             "confidenceScore": 85.0,
                             "description": f"Additional person detected in frame (persons={person_count}, faces={face_count}).",
-                            "screenshotUrl": ev_url,
-                            "evidenceBase64": ev_b64,
-                        })
+                            "screenshotUrl": None,
+                            "evidenceBase64": None,
+                        }
+                        events.append(ev_obj)
+                        pending_evidence_events.append((ev_obj, "ADDITIONAL_PERSON_DETECTED"))
                 else:
                     additional_person_detected = False
             else:
@@ -1664,6 +1745,7 @@ class LiveProctoringEngine:
                 "persistenceSec": hp_held_sec,
                 "eventGenerated": hp_event_generated,
                 "profileFallback": bool(head_pose_info.get("profileFallback")),
+                "reason": head_pose_reason,
             }
             eye_gaze_diag = {
                 "timestampMs": int(time.time() * 1000),
@@ -1687,7 +1769,7 @@ class LiveProctoringEngine:
                     f"ph={phone_result['detectionStatus']}",
                     flush=True,
                 )
-            return {
+            response_payload = {
                 "ok": True,
                 "monitoringStopped": False,
                 "attemptId": aid,
@@ -1710,12 +1792,27 @@ class LiveProctoringEngine:
                 "headPoseDirection": head_pose_info.get("direction", "UNKNOWN"),
                 "headPose": head_pose_info,
                 "headPoseDiag": head_pose_diag,
+                "stageTimingsMs": {
+                    "decodeMs": decode_ms,
+                    "faceMs": face_ms,
+                    "yoloMs": yolo_ms,
+                    "efficientDetMs": ed_ms,
+                    "totalMs": inference_ms,
+                },
                 "roughWorkAllowed": bool(rough_work_allowed),
                 "moduleStatuses": module_statuses,
                 "immediateAlerts": immediate_alerts,
                 "aiError": self._init_error,
                 "events": events,
             }
+            response_payload_ready = True
+        if response_payload_ready and pending_evidence_events:
+            # Encode & persist evidence frames OUTSIDE self._lock so model inference is never blocked by disk I/O
+            for ev_obj, ev_type in pending_evidence_events:
+                ev_url, ev_b64 = self._save_evidence(bgr, aid, ev_type)
+                ev_obj["screenshotUrl"] = ev_url
+                ev_obj["evidenceBase64"] = ev_b64
+        return response_payload
 
     def close_session(self, attempt_id: str) -> None:
         aid = str(attempt_id)

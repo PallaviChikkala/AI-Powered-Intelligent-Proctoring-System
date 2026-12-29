@@ -8,4 +8,8 @@ public interface OtpVerificationTokenRepository extends JpaRepository<OtpVerific
     Optional<OtpVerificationToken> findTopByEmailIgnoreCaseAndRoleAndPurposeAndUsedFalseOrderByLastSentAtDesc(
         String email, String role, String purpose
     );
+
+    Optional<OtpVerificationToken> findByResetTokenHashAndEmailIgnoreCaseAndRoleAndPurposeAndUsedFalse(
+        String resetTokenHash, String email, String role, String purpose
+    );
 }

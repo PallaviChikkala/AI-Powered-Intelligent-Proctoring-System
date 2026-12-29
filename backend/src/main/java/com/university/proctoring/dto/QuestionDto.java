@@ -11,12 +11,41 @@ import java.util.List;
 
 public class QuestionDto {
 
+    public static class OptionContentBlock {
+        private String type; // "text" | "image"
+        private String text;
+        private String url;
+        private String originalName;
+
+        public OptionContentBlock() {}
+
+        public OptionContentBlock(String type, String text, String url, String originalName) {
+            this.type = type;
+            this.text = text;
+            this.url = url;
+            this.originalName = originalName;
+        }
+
+        public String getType() { return type; }
+        public void setType(String type) { this.type = type; }
+        public String getText() { return text; }
+        public void setText(String text) { this.text = text; }
+        public String getUrl() { return url; }
+        public void setUrl(String url) { this.url = url; }
+        public String getOriginalName() { return originalName; }
+        public void setOriginalName(String originalName) { this.originalName = originalName; }
+    }
+
     public static class OptionItem {
         private Long id;
         @NotBlank(message = "Option label is required")
         private String optionLabel;
-        @NotBlank(message = "Option text is required")
-        private String optionText;
+        private String optionText = "";
+        private List<OptionContentBlock> contentBlocks;
+        private String imageUrl;
+        private String sourceImageUrl;
+        private Boolean needsReview = false;
+        private String reviewReason;
         private Boolean isCorrect = false;
         private Integer sortOrder = 0;
 
@@ -24,8 +53,18 @@ public class QuestionDto {
         public void setId(Long id) { this.id = id; }
         public String getOptionLabel() { return optionLabel; }
         public void setOptionLabel(String optionLabel) { this.optionLabel = optionLabel; }
-        public String getOptionText() { return optionText; }
-        public void setOptionText(String optionText) { this.optionText = optionText; }
+        public String getOptionText() { return optionText != null ? optionText : ""; }
+        public void setOptionText(String optionText) { this.optionText = optionText != null ? optionText : ""; }
+        public List<OptionContentBlock> getContentBlocks() { return contentBlocks; }
+        public void setContentBlocks(List<OptionContentBlock> contentBlocks) { this.contentBlocks = contentBlocks; }
+        public String getImageUrl() { return imageUrl; }
+        public void setImageUrl(String imageUrl) { this.imageUrl = imageUrl; }
+        public String getSourceImageUrl() { return sourceImageUrl; }
+        public void setSourceImageUrl(String sourceImageUrl) { this.sourceImageUrl = sourceImageUrl; }
+        public Boolean getNeedsReview() { return Boolean.TRUE.equals(needsReview); }
+        public void setNeedsReview(Boolean needsReview) { this.needsReview = Boolean.TRUE.equals(needsReview); }
+        public String getReviewReason() { return reviewReason; }
+        public void setReviewReason(String reviewReason) { this.reviewReason = reviewReason; }
         public Boolean getIsCorrect() { return isCorrect; }
         public void setIsCorrect(Boolean isCorrect) { this.isCorrect = isCorrect; }
         public Integer getSortOrder() { return sortOrder; }

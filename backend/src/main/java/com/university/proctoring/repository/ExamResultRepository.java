@@ -10,6 +10,9 @@ import java.util.Optional;
 public interface ExamResultRepository extends JpaRepository<ExamResult, Long> {
     Optional<ExamResult> findByAttemptId(Long attemptId);
 
+    @Query("SELECT r FROM ExamResult r JOIN FETCH r.examination JOIN FETCH r.student JOIN FETCH r.attempt WHERE r.id = :id")
+    Optional<ExamResult> findByIdWithDetails(@Param("id") Long id);
+
     @Query("SELECT r FROM ExamResult r JOIN FETCH r.examination JOIN FETCH r.student WHERE r.student.id = :studentId ORDER BY r.evaluatedAt DESC")
     List<ExamResult> findByStudentIdWithDetails(@Param("studentId") Long studentId);
 

@@ -13,13 +13,20 @@ import com.university.proctoring.exception.ConflictException;
 import com.university.proctoring.exception.ForbiddenException;
 import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.repository.*;
+import com.university.proctoring.security.AuthenticatedUser;
+import com.university.proctoring.security.SecurityUtils;
 import com.university.proctoring.util.StorageService;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class ExaminationService {
@@ -33,6 +40,7 @@ public class ExaminationService {
     private final MasterSheetRecordRepository masterSheetRecordRepository;
     private final ExamAttemptRepository examAttemptRepository;
     private final ExamResultRepository examResultRepository;
+    private final ResultEmailNotificationRepository resultEmailNotificationRepository;
     private final StudentAnswerRepository studentAnswerRepository;
     private final ViolationRepository violationRepository;
     private final ScreenShareSessionRepository screenShareSessionRepository;
@@ -41,6 +49,9 @@ public class ExaminationService {
     private final StorageService storageService;
     private final NotificationService notificationService;
     private final StudentService studentService;
+    private final UserAccountRepository userAccountRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final SimpMessagingTemplate messagingTemplate;
 
     public ExaminationService(
             ExaminationRepository examinationRepository,
@@ -52,6 +63,7 @@ public class ExaminationService {
             MasterSheetRecordRepository masterSheetRecordRepository,
             ExamAttemptRepository examAttemptRepository,
             ExamResultRepository examResultRepository,
+            ResultEmailNotificationRepository resultEmailNotificationRepository,
             StudentAnswerRepository studentAnswerRepository,
             ViolationRepository violationRepository,
             ScreenShareSessionRepository screenShareSessionRepository,
@@ -59,7 +71,10 @@ public class ExaminationService {
             PreExamCheckStateRepository preExamCheckStateRepository,
             StorageService storageService,
             NotificationService notificationService,
-            StudentService studentService
+            StudentService studentService,
+            UserAccountRepository userAccountRepository,
+            PasswordEncoder passwordEncoder,
+            SimpMessagingTemplate messagingTemplate
     ) {
         this.examinationRepository = examinationRepository;
         this.examQuestionRepository = examQuestionRepository;
@@ -70,6 +85,7 @@ public class ExaminationService {
         this.masterSheetRecordRepository = masterSheetRecordRepository;
         this.examAttemptRepository = examAttemptRepository;
         this.examResultRepository = examResultRepository;
+        this.resultEmailNotificationRepository = resultEmailNotificationRepository;
         this.studentAnswerRepository = studentAnswerRepository;
         this.violationRepository = violationRepository;
         this.screenShareSessionRepository = screenShareSessionRepository;
@@ -78,6 +94,9 @@ public class ExaminationService {
         this.storageService = storageService;
         this.notificationService = notificationService;
         this.studentService = studentService;
+        this.userAccountRepository = userAccountRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.messagingTemplate = messagingTemplate;
     }
 
     @Transactional
@@ -203,7 +222,12 @@ public class ExaminationService {
     }
 
     private void populateStudentAttemptStatus(ExaminationDto.Response dto, Examination exam, Long studentId) {
-        var attemptOpt = examAttemptRepository.findTopByExaminationIdAndStudentIdOrderByAttemptNumberDesc(exam.getId(), studentId);
+        var finalizedOpt = examAttemptRepository
+                .findByExaminationIdAndStudentIdAndStatus(exam.getId(), studentId, com.university.proctoring.entity.enums.AttemptStatus.SUBMITTED)
+                .or(() -> examAttemptRepository.findByExaminationIdAndStudentIdAndStatus(exam.getId(), studentId, com.university.proctoring.entity.enums.AttemptStatus.AUTO_SUBMITTED));
+        var attemptOpt = finalizedOpt.isPresent()
+                ? finalizedOpt
+                : examAttemptRepository.findTopByExaminationIdAndStudentIdOrderByAttemptNumberDesc(exam.getId(), studentId);
         if (attemptOpt.isPresent()) {
             ExamAttempt a = attemptOpt.get();
             dto.setAttemptId(a.getId());
@@ -255,15 +279,7 @@ public class ExaminationService {
             dto.setExtractionStatus(q.getExtractionStatus());
             dto.setExtractionNotes(q.getExtractionNotes());
             dto.setCreatedAt(q.getCreatedAt());
-            dto.setOptions(q.getOptions().stream().map(o -> {
-                QuestionDto.OptionItem oi = new QuestionDto.OptionItem();
-                oi.setId(o.getId());
-                oi.setOptionLabel(o.getOptionLabel());
-                oi.setOptionText(o.getOptionText());
-                oi.setIsCorrect(o.getIsCorrect());
-                oi.setSortOrder(o.getSortOrder());
-                return oi;
-            }).toList());
+            dto.setOptions(q.getOptions().stream().map(o -> QuestionService.toOptionItemDto(q.getId(), o)).toList());
             ordered.put(q.getId(), dto);
         }
         return new ArrayList<>(ordered.values());
@@ -291,40 +307,205 @@ public class ExaminationService {
 
     @Transactional
     public ExaminationDto.Response update(Long id, ExaminationDto.CreateOrUpdateRequest req) {
-        Examination exam = findEntity(id);
-        if (exam.getStatus() != ExamStatus.DRAFT) {
+        Examination exam = reconcileStatusIfNeeded(findEntity(id));
+        ExamStatus previousStatus = exam.getStatus();
+
+        if (previousStatus == ExamStatus.COMPLETED
+                || previousStatus == ExamStatus.CLOSED
+                || previousStatus == ExamStatus.EXPIRED) {
             throw new BadRequestException(
-                    "Only DRAFT examinations can be edited. Published/scheduled/ongoing/completed examinations are locked."
+                    "Completed, closed, or expired examinations are locked and cannot be edited."
             );
         }
+
+        boolean hasAnyAttempts = examAttemptRepository.existsByExaminationId(id);
+        boolean isActiveOrAttempted = previousStatus == ExamStatus.ACTIVE || hasAnyAttempts;
+
+        if (isActiveOrAttempted) {
+            // Protect live attempts, saved answers, and questions. Safe metadata updates and controlled end-time adjustments are allowed.
+            List<String> lockedChanges = new ArrayList<>();
+            if (!exam.getExamCode().equalsIgnoreCase(req.getExamCode().trim())) {
+                lockedChanges.add("exam code");
+            }
+            if (!java.util.Objects.equals(exam.getDurationMinutes(), req.getDurationMinutes())) {
+                lockedChanges.add("duration");
+            }
+            if (!java.util.Objects.equals(exam.getTotalMarks(), req.getTotalMarks())) {
+                lockedChanges.add("total marks");
+            }
+            Integer reqPassing = req.getPassingMarks() != null ? req.getPassingMarks() : 0;
+            Integer existingPassing = exam.getPassingMarks() != null ? exam.getPassingMarks() : 0;
+            if (!java.util.Objects.equals(existingPassing, reqPassing)) {
+                lockedChanges.add("passing marks");
+            }
+            if (exam.getStartTime() != null && req.getStartTime() != null
+                    && !exam.getStartTime().truncatedTo(java.time.temporal.ChronoUnit.MINUTES)
+                        .equals(req.getStartTime().truncatedTo(java.time.temporal.ChronoUnit.MINUTES))) {
+                lockedChanges.add("start time");
+            }
+            if (req.getQuestionIds() != null) {
+                List<Long> currentQIds = examQuestionRepository.findByExaminationIdWithQuestions(id)
+                        .stream().map(eq -> eq.getQuestion().getId()).toList();
+                List<Long> requestedQIds = new ArrayList<>(new java.util.LinkedHashSet<>(
+                        req.getQuestionIds().stream().filter(java.util.Objects::nonNull).toList()
+                ));
+                if (!currentQIds.equals(requestedQIds)) {
+                    lockedChanges.add("questions");
+                }
+            }
+            String currentFilter = exam.getEligibilityFilterJson() != null && !exam.getEligibilityFilterJson().isBlank()
+                    ? exam.getEligibilityFilterJson() : "{}";
+            String reqFilter = req.getEligibilityFilterJson() != null && !req.getEligibilityFilterJson().isBlank()
+                    ? req.getEligibilityFilterJson() : currentFilter;
+            if (!java.util.Objects.equals(currentFilter, reqFilter)) {
+                lockedChanges.add("eligibility filters");
+            }
+            if (!lockedChanges.isEmpty()) {
+                throw new BadRequestException(
+                        "Cannot modify " + String.join(", ", lockedChanges)
+                                + " because this examination is already " + previousStatus
+                                + (hasAnyAttempts ? " with existing student attempts" : "")
+                                + ". Only title, subject, description, instructions, end time, and auto-release settings can be updated safely."
+                );
+            }
+
+            LocalDateTime oldEndTime = exam.getEndTime();
+            LocalDateTime newEndTime = req.getEndTime();
+            boolean endTimeChanged = oldEndTime != null && newEndTime != null
+                    && !oldEndTime.truncatedTo(java.time.temporal.ChronoUnit.MINUTES)
+                        .equals(newEndTime.truncatedTo(java.time.temporal.ChronoUnit.MINUTES));
+
+            if (endTimeChanged) {
+                LocalDateTime now = LocalDateTime.now();
+                if (!now.isBefore(newEndTime)) {
+                    throw new BadRequestException("Updated examination end time must be in the future.");
+                }
+                if (exam.getStartTime() != null && !newEndTime.isAfter(exam.getStartTime())) {
+                    throw new BadRequestException("Examination end time must be after the start time.");
+                }
+                boolean shortening = newEndTime.isBefore(oldEndTime);
+                if (shortening && !Boolean.TRUE.equals(req.getConfirmShortenEndTime())) {
+                    throw new BadRequestException(
+                            "CONFIRM_SHORTEN_END_TIME: You are shortening the end time of an active examination. Please confirm to update active student deadlines."
+                    );
+                }
+                exam.setEndTime(newEndTime);
+            }
+
+            exam.setTitle(req.getTitle().trim());
+            exam.setSubject(req.getSubject() != null && !req.getSubject().isBlank() ? req.getSubject().trim() : null);
+            exam.setDescription(req.getDescription());
+            exam.setInstructions(req.getInstructions());
+            exam.setReleaseResultsAutomatically(Boolean.TRUE.equals(req.getReleaseResultsAutomatically()));
+            Examination saved = examinationRepository.save(exam);
+
+            if (endTimeChanged) {
+                List<ExamAttempt> activeAttempts = examAttemptRepository.findInProgressByExaminationId(saved.getId());
+                LocalDateTime now = LocalDateTime.now();
+                for (ExamAttempt attempt : activeAttempts) {
+                    LocalDateTime updatedExpiry;
+                    if (newEndTime.isAfter(oldEndTime)) {
+                        // Extend attempts whose timer was bounded by the previous deadline (or within the new window)
+                        if (attempt.getExpiresAt() == null
+                                || !attempt.getExpiresAt().isBefore(oldEndTime.minusSeconds(5))
+                                || newEndTime.isAfter(attempt.getExpiresAt())) {
+                            LocalDateTime durationCap = attempt.getStartedAt() != null && saved.getDurationMinutes() != null
+                                    ? attempt.getStartedAt().plusMinutes(saved.getDurationMinutes())
+                                    : newEndTime;
+                            updatedExpiry = newEndTime.isAfter(durationCap) ? durationCap : newEndTime;
+                            // If the attempt was already capped by the previous exam endTime, allow extending up to newEndTime
+                            if (attempt.getExpiresAt() != null
+                                    && attempt.getExpiresAt().truncatedTo(java.time.temporal.ChronoUnit.MINUTES)
+                                        .equals(oldEndTime.truncatedTo(java.time.temporal.ChronoUnit.MINUTES))) {
+                                updatedExpiry = newEndTime;
+                            }
+                        } else {
+                            updatedExpiry = attempt.getExpiresAt();
+                        }
+                    } else {
+                        updatedExpiry = attempt.getExpiresAt() == null || attempt.getExpiresAt().isAfter(newEndTime)
+                                ? newEndTime
+                                : attempt.getExpiresAt();
+                    }
+                    if (!java.util.Objects.equals(attempt.getExpiresAt(), updatedExpiry)) {
+                        attempt.setExpiresAt(updatedExpiry);
+                        examAttemptRepository.save(attempt);
+                        long remainingSeconds = Math.max(0L, Duration.between(now, updatedExpiry).getSeconds());
+                        try {
+                            Map<String, Object> msg = new LinkedHashMap<>();
+                            msg.put("type", "DEADLINE_UPDATED");
+                            msg.put("attemptId", attempt.getId());
+                            msg.put("examinationId", saved.getId());
+                            msg.put("expiresAt", updatedExpiry.toString());
+                            msg.put("examEndTime", newEndTime.toString());
+                            msg.put("remainingSeconds", remainingSeconds);
+                            msg.put("serverNow", now.toString());
+                            messagingTemplate.convertAndSend("/topic/attempts/" + attempt.getId() + "/alerts", msg);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+
+            return toDto(saved);
+        }
+
+        // Full editing allowed for DRAFT, SCHEDULED, and PUBLISHED exams that have NOT yet started and have zero attempts.
         if (!exam.getExamCode().equalsIgnoreCase(req.getExamCode().trim())
                 && examinationRepository.existsByExamCode(req.getExamCode().trim())) {
             throw new ConflictException("Examination code already exists: " + req.getExamCode());
         }
         validateConfiguration(req);
+        boolean isScheduledOrPublished = previousStatus == ExamStatus.SCHEDULED || previousStatus == ExamStatus.PUBLISHED;
+        if (isScheduledOrPublished && !LocalDateTime.now().isBefore(req.getEndTime())) {
+            throw new BadRequestException("Examination end time must be in the future.");
+        }
+        if (isScheduledOrPublished && req.getQuestionIds() != null && req.getQuestionIds().isEmpty()) {
+            throw new BadRequestException("A scheduled examination must have at least one question.");
+        }
+
         String previousFilterJson = exam.getEligibilityFilterJson();
-        ExamStatus previousStatus = exam.getStatus();
         applyRequest(exam, req);
         if (exam.getEligibilityFilterJson() == null || exam.getEligibilityFilterJson().isBlank()) {
             exam.setEligibilityFilterJson(previousFilterJson != null && !previousFilterJson.isBlank() ? previousFilterJson : "{}");
         }
-        // Preserve lifecycle state driven by the scheduler instead of allowing manual status overrides.
+        // Preserve lifecycle state driven by the scheduler instead of allowing manual status downgrades/overrides.
         exam.setStatus(previousStatus);
         Examination saved = examinationRepository.save(exam);
-        if (previousStatus != ExamStatus.DRAFT) {
-            saved = reconcileStatusIfNeeded(saved);
-        }
         if (req.getQuestionIds() != null) {
             syncQuestions(saved, req.getQuestionIds());
+            if (isScheduledOrPublished) {
+                List<ExamQuestion> updatedQuestions = examQuestionRepository.findByExaminationIdWithQuestions(saved.getId());
+                if (updatedQuestions.isEmpty()) {
+                    throw new BadRequestException("A scheduled examination must have at least one question.");
+                }
+                for (ExamQuestion eq : updatedQuestions) {
+                    if (eq.getQuestion().getApprovalStatus() != com.university.proctoring.entity.enums.ApprovalStatus.APPROVED) {
+                        throw new BadRequestException(
+                                "All assigned questions in a scheduled examination must be approved before saving."
+                        );
+                    }
+                    String validationErr = QuestionService.validateForApproval(eq.getQuestion());
+                    if (validationErr != null) {
+                        throw new BadRequestException(
+                                "Question #" + eq.getQuestionOrder() + " is invalid: " + validationErr
+                        );
+                    }
+                }
+            }
         }
         boolean isDraft = previousStatus == ExamStatus.DRAFT;
         boolean filterChanged = !java.util.Objects.equals(previousFilterJson, saved.getEligibilityFilterJson());
-        // Automatically recompute assignments for drafts or when filter criteria are updated;
-        // preserve historical eligibility snapshots for already-published/completed exams when unchanged.
         if (isDraft || filterChanged) {
             List<Long> autoEligibleIds = studentService.filterEligibleEntitiesFromJson(saved.getEligibilityFilterJson())
                     .stream().map(Student::getId).toList();
             syncAssignments(saved, autoEligibleIds);
+            if (isScheduledOrPublished && autoEligibleIds.isEmpty()) {
+                throw new BadRequestException("No students in the currently active Master Sheet match the updated eligibility filters.");
+            }
+        }
+        if (isScheduledOrPublished) {
+            saved = reconcileStatusIfNeeded(saved);
         }
         return toDto(saved);
     }
@@ -444,10 +625,29 @@ public class ExaminationService {
     }
 
     @Transactional
-    public java.util.Map<String, Object> deleteAllExaminations(String confirmToken) {
-        if (!"DELETE_ALL".equals(confirmToken)) {
-            throw new BadRequestException("Explicit confirmation token 'DELETE_ALL' is required to delete all examinations.");
+    public java.util.Map<String, Object> deleteAllExaminationsWithPassword(String officerPassword) {
+        AuthenticatedUser actor = SecurityUtils.getCurrentUser()
+                .orElseThrow(() -> new ForbiddenException("Officer authentication required."));
+        if (officerPassword == null || officerPassword.isBlank()) {
+            throw new BadRequestException("Officer account password is required to delete all examinations.");
         }
+        UserAccount officer = userAccountRepository.findByEmailIgnoreCase(actor.email())
+                .orElseThrow(() -> new ForbiddenException("Authentication verification failed."));
+        if (!"OFFICER".equalsIgnoreCase(officer.getRole()) || !Boolean.TRUE.equals(officer.getActive())) {
+            throw new ForbiddenException("Only an active Placement Officer account can perform this operation.");
+        }
+        if (!passwordEncoder.matches(officerPassword, officer.getPasswordHash())) {
+            throw new ForbiddenException("Incorrect password. No examinations were deleted.");
+        }
+        return deleteAllExaminationsInternal();
+    }
+
+    @Transactional
+    public java.util.Map<String, Object> deleteAllExaminations(String confirmToken) {
+        throw new BadRequestException("Officer password verification is required via POST /api/examinations/delete-all.");
+    }
+
+    private java.util.Map<String, Object> deleteAllExaminationsInternal() {
         List<Examination> allExams = new ArrayList<>(examinationRepository.findAllByOrderByStartTimeDesc());
         int deletedCount = 0;
         int deletedEvidenceFiles = 0;
@@ -487,6 +687,7 @@ public class ExaminationService {
                 evidenceUrls.add(v.getScreenshotUrl());
             }
         }
+        resultEmailNotificationRepository.deleteByExaminationId(examId);
         if (!attemptIds.isEmpty()) {
             for (Violation v : violationRepository.findByAttemptIdIn(attemptIds)) {
                 if (v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank()) {
@@ -496,6 +697,7 @@ public class ExaminationService {
         }
 
         // Delete dependent rows strictly in FK-safe order; never touch students, master sheets, admins, or questions
+        resultEmailNotificationRepository.deleteByExaminationId(examId);
         if (!attemptIds.isEmpty()) {
             violationRepository.deleteByAttemptIdIn(attemptIds);
             studentAnswerRepository.deleteByAttemptIdIn(attemptIds);

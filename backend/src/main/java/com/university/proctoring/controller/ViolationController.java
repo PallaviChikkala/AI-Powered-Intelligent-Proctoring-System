@@ -46,9 +46,11 @@ public class ViolationController {
             @RequestParam(required = false) Long studentId,
             @RequestParam(required = false) Long examinationId,
             @RequestParam(required = false) ReviewStatus reviewStatus,
-            @RequestParam(required = false) String search
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) Boolean hasEvidence,
+            @RequestParam(required = false) Boolean archived
     ) {
-        return ApiResponse.ok(violationService.search(studentId, examinationId, reviewStatus, search));
+        return ApiResponse.ok(violationService.search(studentId, examinationId, reviewStatus, search, hasEvidence, archived));
     }
 
     @PostMapping
@@ -72,6 +74,32 @@ public class ViolationController {
             @Valid @RequestBody ViolationDto.ReviewRequest req
     ) {
         return ApiResponse.ok("Violation alert reviewed", violationService.reviewIncident(id, req));
+    }
+
+    @PostMapping("/{id}/archive")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<ViolationDto.Response> archiveIncident(@PathVariable Long id) {
+        return ApiResponse.ok(
+                "Incident cleared from active review queue. Audit record preserved.",
+                violationService.archiveIncident(id)
+        );
+    }
+
+    @PostMapping("/archive-queue")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<Map<String, Object>> archiveQueue(
+            @RequestParam(required = false) Long studentId,
+            @RequestParam(required = false) Long examinationId,
+            @RequestParam(required = false) ReviewStatus reviewStatus,
+            @RequestParam(required = false) String search,
+            @RequestParam(name = "confirm", required = false) String confirm
+    ) {
+        Map<String, Object> result = violationService.archiveQueue(studentId, examinationId, reviewStatus, search, confirm);
+        int archived = result.get("archivedCount") instanceof Number n ? n.intValue() : 0;
+        return ApiResponse.ok(
+                "Cleared " + archived + " incident(s) from the active review queue. Audit records preserved.",
+                result
+        );
     }
 
     @GetMapping("/{id}/evidence-image")

@@ -15,17 +15,35 @@ public interface ViolationRepository extends JpaRepository<Violation, Long> {
         WHERE (:studentId IS NULL OR s.id = :studentId)
           AND (:examinationId IS NULL OR e.id = :examinationId)
           AND (:reviewStatus IS NULL OR v.reviewStatus = :reviewStatus)
+          AND (:hasEvidence IS NULL
+               OR (:hasEvidence = true AND v.screenshotUrl IS NOT NULL AND TRIM(v.screenshotUrl) <> '')
+               OR (:hasEvidence = false AND (v.screenshotUrl IS NULL OR TRIM(v.screenshotUrl) = '')))
+          AND (:archived IS NULL
+               OR (:archived = true AND v.archivedFromQueue = true)
+               OR (:archived = false AND (v.archivedFromQueue IS NULL OR v.archivedFromQueue = false)))
           AND (:search IS NULL OR LOWER(s.fullName) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(s.studentCode) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(v.description) LIKE LOWER(CONCAT('%', :search, '%')))
-        ORDER BY v.occurredAt DESC
+        ORDER BY v.occurredAt DESC, v.id DESC
     """)
     List<Violation> searchViolations(
         @Param("studentId") Long studentId,
         @Param("examinationId") Long examinationId,
         @Param("reviewStatus") ReviewStatus reviewStatus,
-        @Param("search") String search
+        @Param("search") String search,
+        @Param("hasEvidence") Boolean hasEvidence,
+        @Param("archived") Boolean archived
     );
+
+    default List<Violation> searchViolations(
+        Long studentId,
+        Long examinationId,
+        ReviewStatus reviewStatus,
+        String search,
+        Boolean hasEvidence
+    ) {
+        return searchViolations(studentId, examinationId, reviewStatus, search, hasEvidence, null);
+    }
 
     List<Violation> findByAttemptIdOrderByOccurredAtDesc(Long attemptId);
     List<Violation> findByAttemptIdOrderByOccurredAtAscIdAsc(Long attemptId);
@@ -38,6 +56,19 @@ public interface ViolationRepository extends JpaRepository<Violation, Long> {
     long countByAttemptIdAndViolationTypeIn(Long attemptId, List<com.university.proctoring.entity.enums.ViolationType> types);
     long countByAttemptId(Long attemptId);
     long countByReviewStatus(ReviewStatus reviewStatus);
+
+    @Query("""
+        SELECT COUNT(v) FROM Violation v
+        WHERE v.reviewStatus = :reviewStatus
+          AND (v.archivedFromQueue IS NULL OR v.archivedFromQueue = false)
+    """)
+    long countActiveByReviewStatus(@Param("reviewStatus") ReviewStatus reviewStatus);
+
+    @Query("""
+        SELECT COUNT(v) FROM Violation v
+        WHERE v.archivedFromQueue IS NULL OR v.archivedFromQueue = false
+    """)
+    long countActiveViolations();
     boolean existsByStudentId(Long studentId);
     java.util.Optional<Violation> findByExternalEventId(String externalEventId);
 }

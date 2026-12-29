@@ -35,6 +35,15 @@ public class OtpVerificationToken {
     @Column(nullable = false)
     private Boolean used = false;
 
+    @Column(nullable = false)
+    private Boolean verified = false;
+
+    @Column(name = "reset_token_hash", length = 128)
+    private String resetTokenHash;
+
+    @Column(name = "reset_token_expires_at")
+    private LocalDateTime resetTokenExpiresAt;
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getEmail() { return email; }
@@ -53,4 +62,10 @@ public class OtpVerificationToken {
     public void setAttempts(Integer attempts) { this.attempts = attempts; }
     public Boolean getUsed() { return used; }
     public void setUsed(Boolean used) { this.used = used; }
+    public Boolean getVerified() { return verified; }
+    public void setVerified(Boolean verified) { this.verified = verified; }
+    public String getResetTokenHash() { return resetTokenHash; }
+    public void setResetTokenHash(String resetTokenHash) { this.resetTokenHash = resetTokenHash; }
+    public LocalDateTime getResetTokenExpiresAt() { return resetTokenExpiresAt; }
+    public void setResetTokenExpiresAt(LocalDateTime resetTokenExpiresAt) { this.resetTokenExpiresAt = resetTokenExpiresAt; }
 }

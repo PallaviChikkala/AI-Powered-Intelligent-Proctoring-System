@@ -37,4 +37,19 @@ public class NotificationController {
     public ApiResponse<NotificationDto.Response> markRead(@PathVariable Long id) {
         return ApiResponse.ok(notificationService.markAsRead(id));
     }
+
+    @DeleteMapping("/student/{studentId}")
+    @RequiredRole({"ROLE_STUDENT", "ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<java.util.Map<String, Object>> clearForStudent(@PathVariable Long studentId) {
+        Long authorizedId = SecurityUtils.resolveAuthorizedStudentId(studentId);
+        int cleared = notificationService.clearForStudent(authorizedId);
+        return ApiResponse.ok("Notifications cleared", java.util.Map.of("clearedCount", cleared));
+    }
+
+    @DeleteMapping("/admin")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<java.util.Map<String, Object>> clearForAdmin() {
+        int cleared = notificationService.clearForAdmin();
+        return ApiResponse.ok("Notifications cleared", java.util.Map.of("clearedCount", cleared));
+    }
 }

@@ -6,15 +6,21 @@ import com.university.proctoring.security.RequiredRole;
 import com.university.proctoring.security.SecurityUtils;
 import com.university.proctoring.service.ProctoringMonitorService;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/api/proctoring")
 public class ProctoringMonitorController {
+
+    private static final Logger log = LoggerFactory.getLogger(ProctoringMonitorController.class);
 
     private final ProctoringMonitorService proctoringMonitorService;
 
@@ -150,7 +156,18 @@ public class ProctoringMonitorController {
                     attemptId, file.getBytes(), file.getOriginalFilename()
             ));
         } catch (Exception ex) {
-            return ApiResponse.ok(Map.of("ok", false, "aiServiceStatus", "UNAVAILABLE", "error", ex.getMessage()));
+            String message = ex.getMessage() != null && !ex.getMessage().isBlank()
+                    ? ex.getMessage()
+                    : ex.getClass().getSimpleName();
+            log.error("Live AI frame analysis failed for attempt {}: {}", attemptId, message, ex);
+            Map<String, Object> fallback = new LinkedHashMap<>();
+            fallback.put("ok", false);
+            fallback.put("aiServiceStatus", "UNAVAILABLE");
+            fallback.put("detectionStatus", "UNAVAILABLE");
+            fallback.put("phoneDetected", false);
+            fallback.put("error", message);
+            fallback.put("events", List.of());
+            return ApiResponse.ok(fallback);
         }
     }
 }
