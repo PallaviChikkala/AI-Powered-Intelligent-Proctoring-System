@@ -10,7 +10,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.*;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import java.net.http.HttpClient;
+import java.time.Duration;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -62,25 +64,31 @@ public class AiEngineClient {
     }
 
     private void initRestTemplates(int connMs, int readMs, int genReadMs) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Math.max(1000, connMs));
-        factory.setReadTimeout(Math.max(5000, readMs));
+        // Persistent HTTP/1.1 keep-alive connection pool via JDK 21 HttpClient (eliminates TCP TIME_WAIT exhaustion under 500+ concurrent students)
+        HttpClient pooledClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(Math.max(1000, connMs)))
+                .build();
+
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(pooledClient);
+        factory.setReadTimeout(Duration.ofMillis(Math.max(5000, readMs)));
         this.restTemplate = new RestTemplate(factory);
 
-        SimpleClientHttpRequestFactory healthFactory = new SimpleClientHttpRequestFactory();
-        healthFactory.setConnectTimeout(Math.min(3000, Math.max(1000, connMs)));
-        healthFactory.setReadTimeout(6000);
+        HttpClient healthClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofMillis(Math.min(3000, Math.max(1000, connMs))))
+                .build();
+        JdkClientHttpRequestFactory healthFactory = new JdkClientHttpRequestFactory(healthClient);
+        healthFactory.setReadTimeout(Duration.ofMillis(6000));
         this.healthRestTemplate = new RestTemplate(healthFactory);
 
-        // Resilient timeout for live monitoring frames so brief CPU spikes never trigger false unavailable alerts
-        SimpleClientHttpRequestFactory monFactory = new SimpleClientHttpRequestFactory();
-        monFactory.setConnectTimeout(Math.min(3000, Math.max(1000, connMs)));
-        monFactory.setReadTimeout(15000);
+        // Resilient timeout for live monitoring frames using shared keep-alive pool
+        JdkClientHttpRequestFactory monFactory = new JdkClientHttpRequestFactory(pooledClient);
+        monFactory.setReadTimeout(Duration.ofMillis(15000));
         this.monitoringRestTemplate = new RestTemplate(monFactory);
 
-        SimpleClientHttpRequestFactory genFactory = new SimpleClientHttpRequestFactory();
-        genFactory.setConnectTimeout(Math.max(1000, connMs));
-        genFactory.setReadTimeout(Math.max(10000, genReadMs));
+        JdkClientHttpRequestFactory genFactory = new JdkClientHttpRequestFactory(pooledClient);
+        genFactory.setReadTimeout(Duration.ofMillis(Math.max(10000, genReadMs)));
         this.generationRestTemplate = new RestTemplate(genFactory);
     }
 
@@ -173,6 +181,46 @@ public class AiEngineClient {
         }
     }
 
+    public Map<String, Object> previewCoveragePlan(
+            List<MultipartFile> files,
+            int quantity,
+            String difficulty
+    ) {
+        if (!isConfigured()) {
+            throw new BadRequestException("AI microservice URL (AI_ENGINE_BASE_URL) is not configured.");
+        }
+        try {
+            MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+            for (MultipartFile f : files) {
+                byte[] bytes = f.getBytes();
+                String filename = f.getOriginalFilename() != null ? f.getOriginalFilename() : "document.txt";
+                body.add("files", new ByteArrayResource(bytes) {
+                    @Override
+                    public String getFilename() {
+                        return filename;
+                    }
+                });
+            }
+            body.add("quantity", String.valueOf(quantity));
+            body.add("difficulty", difficulty != null ? difficulty : "MIXED");
+
+            HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
+            ResponseEntity<Map<String, Object>> response = generationRestTemplate.exchange(
+                    endpoint("/v1/questions/coverage-plan"),
+                    HttpMethod.POST,
+                    new HttpEntity<>(body, headers),
+                    new ParameterizedTypeReference<>() {}
+            );
+            return response.getBody();
+        } catch (HttpStatusCodeException ex) {
+            throw new BadRequestException(extractFastApiDetail(ex.getResponseBodyAsString(), "Unable to build document coverage plan"));
+        } catch (ResourceAccessException ex) {
+            throw new BadRequestException(unreachableMessage("Document coverage plan", ex));
+        } catch (Exception ex) {
+            throw new BadRequestException("Document coverage plan error: " + ex.getMessage());
+        }
+    }
+
     public Map<String, Object> generateQuestionsSync(
             List<MultipartFile> files,
             String subject,
@@ -181,6 +229,19 @@ public class AiEngineClient {
             String questionTypes,
             int marksPerQuestion,
             String topics
+    ) {
+        return generateQuestionsSync(files, subject, quantity, difficulty, questionTypes, marksPerQuestion, topics, null);
+    }
+
+    public Map<String, Object> generateQuestionsSync(
+            List<MultipartFile> files,
+            String subject,
+            int quantity,
+            String difficulty,
+            String questionTypes,
+            int marksPerQuestion,
+            String topics,
+            String requestId
     ) {
         if (!isConfigured()) {
             throw new BadRequestException("AI microservice URL (AI_ENGINE_BASE_URL) is not configured.");
@@ -207,8 +268,14 @@ public class AiEngineClient {
             if (topics != null && !topics.isBlank()) {
                 body.add("topics", topics);
             }
+            if (requestId != null && !requestId.isBlank()) {
+                body.add("requestId", requestId);
+            }
 
             HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
+            if (requestId != null && !requestId.isBlank()) {
+                headers.set("X-Request-Id", requestId);
+            }
             ResponseEntity<Map<String, Object>> response = generationRestTemplate.exchange(
                     endpoint("/v1/questions/generate-sync"),
                     HttpMethod.POST,
@@ -499,6 +566,118 @@ public class AiEngineClient {
             HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
             restTemplate.postForEntity(aiBaseUrl + "/v1/monitoring/close-session", new HttpEntity<>(body, headers), String.class);
         } catch (Exception ignored) {
+        }
+    }
+
+    public Map<String, Object> analyzeMonitoringPose(Long attemptId, byte[] imageBytes, String filename) {
+        if (!isConfigured()) {
+            return null;
+        }
+        try {
+            MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+            body.add("attemptId", String.valueOf(attemptId));
+            String safeName = (filename != null && !filename.isBlank()) ? filename : "pose.jpg";
+            body.add("file", new ByteArrayResource(imageBytes) {
+                @Override
+                public String getFilename() {
+                    return safeName;
+                }
+            });
+            HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
+            ResponseEntity<Map<String, Object>> res = monitoringRestTemplate.exchange(
+                    endpoint("/v1/monitoring/analyze-pose"),
+                    HttpMethod.POST,
+                    new HttpEntity<>(body, headers),
+                    new ParameterizedTypeReference<>() {}
+            );
+            return res.getBody();
+        } catch (Exception ex) {
+            log.debug("Fast pose analysis failed for attempt {}: {}", attemptId, ex.getMessage());
+            return null;
+        }
+    }
+
+    public Map<String, Object> checkFaceFrameQuality(byte[] liveCaptureBytes, String liveFilename) {
+        if (!isConfigured()) {
+            return Map.of("ready", true, "status", "OK_NO_DETECTOR", "message", "Ready to capture.");
+        }
+        try {
+            MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+            String liveName = (liveFilename != null && !liveFilename.isBlank()) ? liveFilename : "preview.jpg";
+            body.add("livePhoto", new ByteArrayResource(liveCaptureBytes) {
+                @Override
+                public String getFilename() {
+                    return liveName;
+                }
+            });
+            HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
+            ResponseEntity<Map<String, Object>> res = monitoringRestTemplate.exchange(
+                    endpoint("/v1/identity/check-frame-quality"),
+                    HttpMethod.POST,
+                    new HttpEntity<>(body, headers),
+                    new ParameterizedTypeReference<>() {}
+            );
+            return res.getBody() != null ? res.getBody() : Map.of("ready", true, "status", "OK", "message", "Ready to capture.");
+        } catch (Exception ex) {
+            return Map.of("ready", true, "status", "PREVIEW_UNAVAILABLE", "message", "Position your face clearly inside the guide.");
+        }
+    }
+
+    public Map<String, Object> verifyFaceIdentity(
+            byte[] referencePhotoBytes,
+            String referenceFilename,
+            byte[] liveCaptureBytes,
+            String liveFilename
+    ) {
+        if (!isConfigured()) {
+            return Map.of(
+                    "matched", false,
+                    "status", "ENGINE_UNAVAILABLE",
+                    "message", "Identity verification service is not configured."
+            );
+        }
+        try {
+            MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+            String refName = (referenceFilename != null && !referenceFilename.isBlank()) ? referenceFilename : "reference.jpg";
+            String liveName = (liveFilename != null && !liveFilename.isBlank()) ? liveFilename : "live_capture.jpg";
+            body.add("referencePhoto", new ByteArrayResource(referencePhotoBytes) {
+                @Override
+                public String getFilename() {
+                    return refName;
+                }
+            });
+            body.add("livePhoto", new ByteArrayResource(liveCaptureBytes) {
+                @Override
+                public String getFilename() {
+                    return liveName;
+                }
+            });
+            HttpHeaders headers = buildHeaders(MediaType.MULTIPART_FORM_DATA);
+            ResponseEntity<Map<String, Object>> res = monitoringRestTemplate.exchange(
+                    endpoint("/v1/identity/verify-face"),
+                    HttpMethod.POST,
+                    new HttpEntity<>(body, headers),
+                    new ParameterizedTypeReference<>() {}
+            );
+            return res.getBody() != null ? res.getBody() : Map.of(
+                    "matched", false,
+                    "status", "ENGINE_UNAVAILABLE",
+                    "message", "Identity verification service returned an empty response."
+            );
+        } catch (HttpStatusCodeException ex) {
+            log.warn("Face identity verification HTTP error: {}", ex.getResponseBodyAsString());
+            return Map.of(
+                    "matched", false,
+                    "status", "ENGINE_UNAVAILABLE",
+                    "message", extractFastApiDetail(ex.getResponseBodyAsString(), "Identity verification service returned an error.")
+            );
+        } catch (Exception ex) {
+            log.warn("Face identity verification unreachable: {}", ex.getMessage());
+            return Map.of(
+                    "matched", false,
+                    "status", "ENGINE_UNAVAILABLE",
+                    "message", "Identity verification service is temporarily unavailable. Please try again."
+            );
         }
     }
 

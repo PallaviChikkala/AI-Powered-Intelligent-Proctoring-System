@@ -91,7 +91,7 @@ export default function StudentRegisterPage() {
             </div>
             <div>
               <h1 className="text-lg font-bold text-ink">Student Registration</h1>
-              <p className="text-xs text-ink-muted">UniProctor University Placement Portal</p>
+              <p className="text-xs text-ink-muted">NEXA · NIT Andhra Pradesh — Examination and AI Monitoring Platform</p>
             </div>
           </div>
           <Link to="/student/login" className="text-xs font-semibold text-primary hover:underline">
@@ -171,6 +171,9 @@ export default function StudentRegisterPage() {
             </div>
           </form>
         )}
+        <p className="pt-3 border-t border-border text-center text-[11px] text-ink-muted">
+          <span className="font-semibold text-ink">NEXA</span> · NIT Andhra Pradesh · Examination and AI Monitoring Platform
+        </p>
       </div>
     </div>
   );

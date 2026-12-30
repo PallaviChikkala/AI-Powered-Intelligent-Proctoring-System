@@ -58,6 +58,7 @@ public class ExamAttemptDto {
         private String submittedTextAnswer;
         private Boolean submittedBooleanAnswer;
         private Boolean markedForReview = false;
+        private Long clientUpdatedAtMs;
 
         public Long getQuestionId() { return questionId; }
         public void setQuestionId(Long questionId) { this.questionId = questionId; }
@@ -71,6 +72,8 @@ public class ExamAttemptDto {
         public void setSubmittedBooleanAnswer(Boolean submittedBooleanAnswer) { this.submittedBooleanAnswer = submittedBooleanAnswer; }
         public Boolean getMarkedForReview() { return markedForReview; }
         public void setMarkedForReview(Boolean markedForReview) { this.markedForReview = markedForReview; }
+        public Long getClientUpdatedAtMs() { return clientUpdatedAtMs; }
+        public void setClientUpdatedAtMs(Long clientUpdatedAtMs) { this.clientUpdatedAtMs = clientUpdatedAtMs; }
     }
 
     public static class TelemetryUpdateRequest {
@@ -124,6 +127,7 @@ public class ExamAttemptDto {
         private String submittedTextAnswer;
         private Boolean submittedBooleanAnswer;
         private Boolean markedForReview;
+        private Long clientUpdatedAtMs;
         private List<OptionView> options;
 
         public Long getQuestionId() { return questionId; }
@@ -156,6 +160,8 @@ public class ExamAttemptDto {
         public void setSubmittedBooleanAnswer(Boolean submittedBooleanAnswer) { this.submittedBooleanAnswer = submittedBooleanAnswer; }
         public Boolean getMarkedForReview() { return markedForReview; }
         public void setMarkedForReview(Boolean markedForReview) { this.markedForReview = markedForReview; }
+        public Long getClientUpdatedAtMs() { return clientUpdatedAtMs; }
+        public void setClientUpdatedAtMs(Long clientUpdatedAtMs) { this.clientUpdatedAtMs = clientUpdatedAtMs; }
         public List<OptionView> getOptions() { return options; }
         public void setOptions(List<OptionView> options) { this.options = options; }
     }
@@ -240,9 +246,6 @@ public class ExamAttemptDto {
         private String submissionSummaryMessage;
         private List<ViolationCountItem> violationBreakdown;
         private List<ViolationTimelineItem> violationTimeline;
-        private Boolean requireSafeExamBrowser;
-        private Boolean sebVerified;
-        private String sebMode;
         private Integer batteryStartPercent;
         private Integer batteryEndPercent;
         private Integer batteryLastPercent;
@@ -318,12 +321,6 @@ public class ExamAttemptDto {
         public void setViolationBreakdown(List<ViolationCountItem> violationBreakdown) { this.violationBreakdown = violationBreakdown; }
         public List<ViolationTimelineItem> getViolationTimeline() { return violationTimeline; }
         public void setViolationTimeline(List<ViolationTimelineItem> violationTimeline) { this.violationTimeline = violationTimeline; }
-        public Boolean getRequireSafeExamBrowser() { return requireSafeExamBrowser; }
-        public void setRequireSafeExamBrowser(Boolean requireSafeExamBrowser) { this.requireSafeExamBrowser = requireSafeExamBrowser; }
-        public Boolean getSebVerified() { return sebVerified; }
-        public void setSebVerified(Boolean sebVerified) { this.sebVerified = sebVerified; }
-        public String getSebMode() { return sebMode; }
-        public void setSebMode(String sebMode) { this.sebMode = sebMode; }
         public Integer getBatteryStartPercent() { return batteryStartPercent; }
         public void setBatteryStartPercent(Integer batteryStartPercent) { this.batteryStartPercent = batteryStartPercent; }
         public Integer getBatteryEndPercent() { return batteryEndPercent; }

@@ -48,7 +48,7 @@ public class GoogleOAuthController {
         }
         googleOAuthService.exchangeCodeForTokens(code, state);
         return ResponseEntity.ok(
-            "<html><body style='font-family:sans-serif;padding:24px'><h3>Google Account Connected</h3><p>You may close this window and click <strong>Import Questions</strong> in UniProctor.</p><script>if(window.opener){window.opener.postMessage('google-oauth-connected','*');}window.close();</script></body></html>"
+            "<html><body style='font-family:sans-serif;padding:24px'><h3>Google Account Connected</h3><p>You may close this window and click <strong>Import Questions</strong> in NEXA.</p><script>if(window.opener){window.opener.postMessage('google-oauth-connected','*');}window.close();</script></body></html>"
         );
     }
 

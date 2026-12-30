@@ -239,7 +239,8 @@ class PdfExactExtractionIntegrationTest {
                                 "idVerified", true,
                                 "cameraActive", true,
                                 "microphoneActive", true,
-                                "screenShareActive", true
+                                "screenShareActive", true,
+                                "instructionsAgreed", true
                         )))
                         .header("Authorization", studentAuth))
                 .andExpect(status().isOk())

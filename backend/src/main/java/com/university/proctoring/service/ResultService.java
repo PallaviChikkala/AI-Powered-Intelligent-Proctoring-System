@@ -10,6 +10,8 @@ import com.university.proctoring.exception.ResourceNotFoundException;
 import com.university.proctoring.repository.*;
 import com.university.proctoring.security.SecurityUtils;
 import com.university.proctoring.util.ReportExportUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -23,6 +25,8 @@ import java.util.*;
 @Service
 public class ResultService {
 
+    private static final Logger log = LoggerFactory.getLogger(ResultService.class);
+
     private final ExamResultRepository examResultRepository;
     private final ExamAttemptService examAttemptService;
     private final ExaminationRepository examinationRepository;
@@ -34,6 +38,9 @@ public class ResultService {
     private final NotificationService notificationService;
     private final ResultEmailNotificationRepository resultEmailNotificationRepository;
     private final ResultEmailDispatcher resultEmailDispatcher;
+    private final MasterSheetBatchRepository masterSheetBatchRepository;
+    private final MasterSheetRecordRepository masterSheetRecordRepository;
+    private final MasterSheetAuthorizationService masterSheetAuthorizationService;
 
     public ResultService(
             ExamResultRepository examResultRepository,
@@ -46,7 +53,10 @@ public class ResultService {
             StudentAnswerRepository studentAnswerRepository,
             NotificationService notificationService,
             ResultEmailNotificationRepository resultEmailNotificationRepository,
-            ResultEmailDispatcher resultEmailDispatcher
+            ResultEmailDispatcher resultEmailDispatcher,
+            MasterSheetBatchRepository masterSheetBatchRepository,
+            MasterSheetRecordRepository masterSheetRecordRepository,
+            MasterSheetAuthorizationService masterSheetAuthorizationService
     ) {
         this.examResultRepository = examResultRepository;
         this.examAttemptService = examAttemptService;
@@ -59,6 +69,9 @@ public class ResultService {
         this.notificationService = notificationService;
         this.resultEmailNotificationRepository = resultEmailNotificationRepository;
         this.resultEmailDispatcher = resultEmailDispatcher;
+        this.masterSheetBatchRepository = masterSheetBatchRepository;
+        this.masterSheetRecordRepository = masterSheetRecordRepository;
+        this.masterSheetAuthorizationService = masterSheetAuthorizationService;
     }
 
     @Transactional(readOnly = true)
@@ -87,16 +100,20 @@ public class ResultService {
         result.setPublicationStatus(status);
         if (newlyPublished) {
             result.setPublishedAt(LocalDateTime.now());
-            notificationService.send(
-                    RecipientType.STUDENT,
-                    result.getStudent(),
-                    "Results Released: " + result.getExamination().getTitle(),
-                    "Your score for " + result.getExamination().getExamCode() + " is now published. Sign in to review your answers.",
-                    NotificationCategory.RESULT
-            );
             ExamResult saved = examResultRepository.save(result);
-            List<Long> toDispatch = queueEmailNotificationForResult(saved);
-            scheduleAsyncDispatch(saved.getExamination().getId(), toDispatch);
+            Optional<MasterSheetRecord> masterRecOpt =
+                    resolveActiveMasterSheetRecipient(saved.getStudent(), saved.getExamination().getId(), "togglePublication");
+            if (masterRecOpt.isPresent()) {
+                notificationService.send(
+                        RecipientType.STUDENT,
+                        saved.getStudent(),
+                        "Results Released: " + saved.getExamination().getTitle(),
+                        "Your score for " + saved.getExamination().getExamCode() + " is now published. Sign in to review your answers.",
+                        NotificationCategory.RESULT
+                );
+                List<Long> toDispatch = queueEmailNotificationForResult(saved, masterRecOpt.get());
+                scheduleAsyncDispatch(saved.getExamination().getId(), toDispatch);
+            }
             return examAttemptService.toResultDto(saved);
         }
         return examAttemptService.toResultDto(examResultRepository.save(result));
@@ -106,19 +123,33 @@ public class ResultService {
     public Map<String, Object> setExamResultsPublication(Long examinationId, PublicationStatus status) {
         Examination exam = examinationRepository.findById(examinationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
+        // Ensure every finalized attempt (including warning-based AUTO_SUBMITTED) has an evaluated ExamResult
+        // before releasing results so none are ever silently skipped.
+        LocalDateTime now = LocalDateTime.now();
+        if (status == PublicationStatus.PUBLISHED) {
+            List<ExamAttempt> allAttempts = examAttemptRepository.findByExaminationIdOrderByStartedAtDesc(examinationId);
+            for (ExamAttempt att : allAttempts) {
+                if ((att.getStatus() == AttemptStatus.SUBMITTED || att.getStatus() == AttemptStatus.AUTO_SUBMITTED)
+                        && examResultRepository.findByAttemptId(att.getId()).isEmpty()) {
+                    examAttemptService.evaluateAndSaveResult(att, now);
+                }
+            }
+        }
         List<ExamResult> results = examResultRepository.findAllWithDetails(examinationId);
         if (status == PublicationStatus.PUBLISHED && results.isEmpty()) {
             throw new BadRequestException("No evaluated examination results exist to release for " + exam.getExamCode() + ".");
         }
 
-        LocalDateTime now = LocalDateTime.now();
         int newlyPublishedCount = 0;
         int alreadyPublishedCount = 0;
         List<Long> emailNotificationIdsToDispatch = new ArrayList<>();
         int skippedAlreadySentCount = 0;
+        int skippedUnmatchedMasterSheetCount = 0;
 
         for (ExamResult r : results) {
             if (status == PublicationStatus.PUBLISHED) {
+                Optional<MasterSheetRecord> masterRecOpt =
+                        resolveActiveMasterSheetRecipient(r.getStudent(), examinationId, "setExamResultsPublication");
                 if (r.getPublicationStatus() == PublicationStatus.PUBLISHED) {
                     alreadyPublishedCount++;
                 } else {
@@ -126,20 +157,28 @@ public class ResultService {
                     r.setPublishedAt(now);
                     examResultRepository.save(r);
                     newlyPublishedCount++;
-                    notificationService.send(
-                            RecipientType.STUDENT,
-                            r.getStudent(),
-                            "Results Released: " + exam.getTitle(),
-                            "Your score for " + exam.getExamCode() + " is now published. Sign in to review your answers.",
-                            NotificationCategory.RESULT
-                    );
+                    if (masterRecOpt.isPresent()) {
+                        notificationService.send(
+                                RecipientType.STUDENT,
+                                r.getStudent(),
+                                "Results Released: " + exam.getTitle(),
+                                "Your score for " + exam.getExamCode() + " is now published. Sign in to review your answers.",
+                                NotificationCategory.RESULT
+                        );
+                    }
                 }
                 if (isValidAttemptForEmail(r)) {
-                    List<Long> queued = queueEmailNotificationForResult(r);
-                    if (queued.isEmpty()) {
-                        skippedAlreadySentCount++;
+                    if (masterRecOpt.isEmpty()) {
+                        skippedUnmatchedMasterSheetCount++;
+                        markExistingPendingAsSkippedIfPresent(examinationId, r.getStudent(),
+                                "NOT_IN_ACTIVE_MASTER_SHEET");
                     } else {
-                        emailNotificationIdsToDispatch.addAll(queued);
+                        List<Long> queued = queueEmailNotificationForResult(r, masterRecOpt.get());
+                        if (queued.isEmpty()) {
+                            skippedAlreadySentCount++;
+                        } else {
+                            emailNotificationIdsToDispatch.addAll(queued);
+                        }
                     }
                 }
             } else {
@@ -160,6 +199,7 @@ public class ResultService {
         summary.put("alreadyPublishedCount", alreadyPublishedCount);
         summary.put("queuedEmailCount", emailNotificationIdsToDispatch.size());
         summary.put("skippedEmailCount", skippedAlreadySentCount);
+        summary.put("skippedUnmatchedMasterSheetCount", skippedUnmatchedMasterSheetCount);
         summary.put("notificationSummary", buildEmailSummary(examinationId, emailNotificationIdsToDispatch.size()));
         return summary;
     }
@@ -170,15 +210,68 @@ public class ResultService {
         return st == AttemptStatus.SUBMITTED || st == AttemptStatus.AUTO_SUBMITTED;
     }
 
-    private List<Long> queueEmailNotificationForResult(ExamResult r) {
+    /**
+     * Verifies strictly by normalized roll number / studentCode against VALID records in the
+     * currently ACTIVE Master Sheet before queueing or sending any result notification.
+     * Logs roll number, reason, and exam ID whenever a student is skipped.
+     */
+    private Optional<MasterSheetRecord> resolveActiveMasterSheetRecipient(Student student, Long examId, String workflow) {
+        String rollNumber = (student != null && student.getStudentCode() != null)
+                ? student.getStudentCode().trim()
+                : "";
+        if (student == null || rollNumber.isEmpty()) {
+            log.info("Skipping result notification (workflow={}) for examId={} rollNumber=<missing> reason=MISSING_ROLL_NUMBER",
+                    workflow, examId);
+            return Optional.empty();
+        }
+        Optional<MasterSheetRecord> masterOpt =
+                masterSheetAuthorizationService.findActiveMasterSheetRecordByRollNumber(student);
+        if (masterOpt.isEmpty()) {
+            log.info("Skipping result notification (workflow={}) for examId={} rollNumber={} reason=NOT_IN_ACTIVE_MASTER_SHEET",
+                    workflow, examId, rollNumber);
+            return Optional.empty();
+        }
+        MasterSheetRecord masterRec = masterOpt.get();
+        String registeredEmail = MasterSheetAuthorizationService.resolveAuthoritativeCollegeEmail(masterRec);
+        if (registeredEmail.isEmpty()) {
+            log.info("Skipping result notification (workflow={}) for examId={} rollNumber={} reason=MISSING_COLLEGE_EMAIL",
+                    workflow, examId, rollNumber);
+            return Optional.empty();
+        }
+        return Optional.of(masterRec);
+    }
+
+    private void markExistingPendingAsSkippedIfPresent(Long examId, Student student, String reasonCode) {
+        if (student == null || student.getId() == null) return;
+        resultEmailNotificationRepository.findByExaminationIdAndStudentId(examId, student.getId())
+                .ifPresent(existing -> {
+                    if ("PENDING".equalsIgnoreCase(existing.getStatus())) {
+                        String roll = student.getStudentCode() != null ? student.getStudentCode().trim() : "";
+                        existing.setStatus("SKIPPED");
+                        existing.setLastError(reasonCode + ": Roll number '" + roll + "' is not present in the current active Master Sheet.");
+                        existing.setLastAttemptAt(LocalDateTime.now());
+                        resultEmailNotificationRepository.save(existing);
+                    }
+                });
+    }
+
+    private List<Long> queueEmailNotificationForResult(ExamResult r, MasterSheetRecord masterRec) {
         Long examId = r.getExamination().getId();
         Long studentId = r.getStudent().getId();
+        String authoritativeEmail = MasterSheetAuthorizationService.resolveAuthoritativeCollegeEmail(masterRec);
+        if (authoritativeEmail.isEmpty()) {
+            log.info("Skipping result email queueing for examId={} rollNumber={} reason=MISSING_COLLEGE_EMAIL",
+                    examId, r.getStudent().getStudentCode());
+            return List.of();
+        }
         Optional<ResultEmailNotification> existingOpt =
                 resultEmailNotificationRepository.findByExaminationIdAndStudentId(examId, studentId);
         if (existingOpt.isPresent()) {
             ResultEmailNotification existing = existingOpt.get();
             // Prevent duplicate emails: only dispatch if still PENDING (never re-send SENT; FAILED requires explicit retry)
             if ("PENDING".equalsIgnoreCase(existing.getStatus())) {
+                existing.setRecipientEmail(authoritativeEmail);
+                resultEmailNotificationRepository.save(existing);
                 return List.of(existing.getId());
             }
             return List.of();
@@ -187,7 +280,7 @@ public class ResultService {
         n.setExamination(r.getExamination());
         n.setStudent(r.getStudent());
         n.setResult(r);
-        n.setRecipientEmail(r.getStudent().getEmail() != null ? r.getStudent().getEmail().trim() : "");
+        n.setRecipientEmail(authoritativeEmail);
         n.setStatus("PENDING");
         n.setAttempts(0);
         ResultEmailNotification saved = resultEmailNotificationRepository.saveAndFlush(n);
@@ -224,10 +317,19 @@ public class ResultService {
                 .findByExaminationIdAndStatusIn(examinationId, List.of("FAILED"));
         List<Long> idsToRetry = new ArrayList<>();
         for (ResultEmailNotification n : failed) {
-            // Refresh recipient email from student record if updated
-            if (n.getStudent() != null && n.getStudent().getEmail() != null && !n.getStudent().getEmail().isBlank()) {
-                n.setRecipientEmail(n.getStudent().getEmail().trim());
+            Optional<MasterSheetRecord> masterRecOpt =
+                    resolveActiveMasterSheetRecipient(n.getStudent(), examinationId, "retryFailedEmails");
+            if (masterRecOpt.isEmpty()) {
+                String roll = (n.getStudent() != null && n.getStudent().getStudentCode() != null)
+                        ? n.getStudent().getStudentCode().trim() : "";
+                n.setStatus("SKIPPED");
+                n.setLastError("NOT_IN_ACTIVE_MASTER_SHEET: Roll number '" + roll + "' is not present in the current active Master Sheet.");
+                n.setLastAttemptAt(LocalDateTime.now());
+                resultEmailNotificationRepository.save(n);
+                continue;
             }
+            String registeredEmail = MasterSheetAuthorizationService.resolveAuthoritativeCollegeEmail(masterRecOpt.get());
+            n.setRecipientEmail(registeredEmail);
             n.setStatus("PENDING");
             resultEmailNotificationRepository.save(n);
             idsToRetry.add(n.getId());
@@ -249,7 +351,7 @@ public class ResultService {
             String st = n.getStatus() != null ? n.getStatus().toUpperCase() : "PENDING";
             if ("SENT".equals(st)) sent++;
             else if ("FAILED".equals(st)) failed++;
-            else pending++;
+            else if (!"SKIPPED".equals(st)) pending++;
             rows.add(new ResultDto.EmailNotificationRow(
                     n.getId(),
                     n.getStudent().getId(),
@@ -750,6 +852,476 @@ public class ResultService {
         );
     }
 
+    /**
+     * Reliable, idempotent post-deadline automatic evaluation and publication.
+     * - Releases results ONLY after the examination deadline has passed.
+     * - Verifies objective answer key completeness before releasing anything.
+     * - Leaves attempts with pending ungraded subjective answers in PENDING status.
+     * - Re-running after a server restart never creates duplicate results or duplicate emails.
+     */
+    @Transactional
+    public Map<String, Object> autoEvaluateAndPublishAfterDeadline(Long examinationId) {
+        Examination exam = examinationRepository.findById(examinationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
+        LocalDateTime now = LocalDateTime.now();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("examinationId", examinationId);
+
+        if (exam.getEndTime() == null || now.isBefore(exam.getEndTime())) {
+            out.put("skipped", true);
+            out.put("reason", "DEADLINE_NOT_REACHED");
+            return out;
+        }
+
+        // Verify complete objective answer key before releasing results
+        List<ExamQuestion> examQuestions = examQuestionRepository.findByExaminationIdWithQuestions(examinationId);
+        if (examQuestions.isEmpty()) {
+            out.put("skipped", true);
+            out.put("reason", "NO_QUESTIONS");
+            return out;
+        }
+        for (ExamQuestion eq : examQuestions) {
+            Question q = eq.getQuestion();
+            QuestionType qt = q.getQuestionType() != null ? q.getQuestionType() : QuestionType.MCQ;
+            if (qt == QuestionType.SHORT_ANSWER || qt == QuestionType.PARAGRAPH || qt == QuestionType.THEORY) {
+                continue;
+            }
+            if (qt == QuestionType.TRUE_FALSE) {
+                boolean hasBool = q.getCorrectBooleanAnswer() != null;
+                boolean hasOpt = q.getOptions() != null && q.getOptions().stream().anyMatch(o -> Boolean.TRUE.equals(o.getIsCorrect()));
+                if (!hasBool && !hasOpt) {
+                    out.put("skipped", true);
+                    out.put("reason", "INCOMPLETE_ANSWER_KEY_Q" + q.getId());
+                    return out;
+                }
+            } else {
+                boolean hasCorrectOpt = q.getOptions() != null && q.getOptions().stream().anyMatch(o -> Boolean.TRUE.equals(o.getIsCorrect()));
+                if (!hasCorrectOpt) {
+                    out.put("skipped", true);
+                    out.put("reason", "INCOMPLETE_ANSWER_KEY_Q" + q.getId());
+                    return out;
+                }
+            }
+        }
+
+        // Ensure every finalized attempt has an evaluated ExamResult
+        List<ExamAttempt> attempts = examAttemptRepository.findByExaminationIdOrderByStartedAtDesc(examinationId);
+        int evaluatedCount = 0;
+        int publishedCount = 0;
+        int pendingSubjectiveSkipped = 0;
+        List<Long> emailIdsToDispatch = new ArrayList<>();
+
+        for (ExamAttempt att : attempts) {
+            if (att.getStatus() != AttemptStatus.SUBMITTED && att.getStatus() != AttemptStatus.AUTO_SUBMITTED) {
+                continue;
+            }
+            Optional<ExamResult> existingRes = examResultRepository.findByAttemptId(att.getId());
+            ExamResult res = existingRes.orElseGet(() -> examAttemptService.evaluateAndSaveResult(att, now));
+            if (existingRes.isEmpty()) evaluatedCount++;
+
+            // Hold back attempts with non-empty ungraded subjective answers
+            boolean hasPendingSubjective = studentAnswerRepository.findByAttemptId(att.getId()).stream()
+                    .anyMatch(sa -> {
+                        QuestionType qt = sa.getQuestion() != null && sa.getQuestion().getQuestionType() != null
+                                ? sa.getQuestion().getQuestionType() : QuestionType.MCQ;
+                        boolean isSubj = qt == QuestionType.SHORT_ANSWER || qt == QuestionType.PARAGRAPH || qt == QuestionType.THEORY;
+                        return isSubj
+                                && sa.getSubmittedTextAnswer() != null && !sa.getSubmittedTextAnswer().isBlank()
+                                && sa.getEvaluationStatus() != AnswerEvaluationStatus.MANUALLY_EVALUATED;
+                    });
+            if (hasPendingSubjective) {
+                pendingSubjectiveSkipped++;
+                continue;
+            }
+
+            if (res.getPublicationStatus() != PublicationStatus.PUBLISHED) {
+                res.setPublicationStatus(PublicationStatus.PUBLISHED);
+                res.setPublishedAt(now);
+                res.setEvaluationStatus("EVALUATED");
+                examResultRepository.save(res);
+                publishedCount++;
+                Optional<MasterSheetRecord> masterRecOpt =
+                        resolveActiveMasterSheetRecipient(res.getStudent(), examinationId, "autoEvaluateAndPublishAfterDeadline");
+                if (masterRecOpt.isPresent()) {
+                    notificationService.send(
+                            RecipientType.STUDENT,
+                            res.getStudent(),
+                            "Results Released: " + exam.getTitle(),
+                            "Your score for " + exam.getExamCode() + " is now available. Sign in to review your answers.",
+                            NotificationCategory.RESULT
+                    );
+                    if (isValidAttemptForEmail(res)) {
+                        emailIdsToDispatch.addAll(queueEmailNotificationForResult(res, masterRecOpt.get()));
+                    }
+                }
+            }
+        }
+
+        if (!emailIdsToDispatch.isEmpty()) {
+            scheduleAsyncDispatch(examinationId, emailIdsToDispatch);
+        }
+
+        out.put("skipped", false);
+        out.put("evaluatedCount", evaluatedCount);
+        out.put("publishedCount", publishedCount);
+        out.put("pendingSubjectiveSkipped", pendingSubjectiveSkipped);
+        out.put("queuedEmailCount", emailIdsToDispatch.size());
+        return out;
+    }
+
+    private static String classifyScoreRange(double pct) {
+        if (pct >= 90.0) return "90-100";
+        if (pct >= 80.0) return "80-89.99";
+        if (pct >= 70.0) return "70-79.99";
+        if (pct >= 60.0) return "60-69.99";
+        return "BELOW_60";
+    }
+
+    private static String normalizeDepartmentLabel(String branch, String department) {
+        String candidate = null;
+        if (branch != null && !branch.isBlank()) {
+            candidate = branch.trim();
+        } else if (department != null && !department.isBlank()) {
+            candidate = department.trim();
+        }
+        if (candidate == null || candidate.isEmpty()) return null;
+        String compact = candidate.replaceAll("\\s+", " ");
+        if (compact.length() <= 5 && compact.matches("[A-Za-z]+")) {
+            return compact.toUpperCase(Locale.ROOT);
+        }
+        if (compact.equalsIgnoreCase("btech") || compact.equalsIgnoreCase("b.tech")) {
+            return "B.Tech";
+        }
+        if (compact.equalsIgnoreCase("mtech") || compact.equalsIgnoreCase("m.tech")) {
+            return "M.Tech";
+        }
+        return compact;
+    }
+
+    private static String resolveMasterSheetDepartment(MasterSheetRecord rec) {
+        if (rec == null) return null;
+        return normalizeDepartmentLabel(rec.getBranch(), rec.getDepartment());
+    }
+
+    private static String resolveMasterSheetBatch(MasterSheetRecord rec) {
+        if (rec == null) return null;
+        if (rec.getGraduationBatch() != null && !rec.getGraduationBatch().isBlank()) {
+            return rec.getGraduationBatch().trim();
+        }
+        if (rec.getYearOfStudy() != null) {
+            return "Year " + rec.getYearOfStudy();
+        }
+        return null;
+    }
+
+    private static String normalizeRollKey(String code) {
+        if (code == null) return "";
+        return code.trim().replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+    }
+
+    private static final String UNMAPPED_DEPT_LABEL = "Not in Active Master Sheet";
+
+    private static String resolveBatchLabel(Student s) {
+        if (s == null) return null;
+        if (s.getGraduationBatch() != null && !s.getGraduationBatch().isBlank()) {
+            return s.getGraduationBatch().trim();
+        }
+        if (s.getYearOfStudy() != null) {
+            return "Year " + s.getYearOfStudy();
+        }
+        return null;
+    }
+
+    @Transactional(readOnly = true)
+    public ResultDto.ExamAnalyticsResponse getAnalytics(
+            Long examinationId,
+            String department,
+            String batch,
+            String scoreRange
+    ) {
+        Examination exam = examinationId != null
+                ? examinationRepository.findById(examinationId).orElse(null)
+                : null;
+
+        // Authoritative department & batch mapping strictly from the currently ACTIVE Master Sheet
+        Optional<MasterSheetBatch> activeBatchOpt =
+                masterSheetBatchRepository.findFirstByStatusOrderByActivatedAtDescIdDesc(BatchStatus.ACTIVE);
+        Map<String, MasterSheetRecord> masterByRoll = new HashMap<>();
+        Map<String, String> deptOptionsMap = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Map<String, String> batchOptionsMap = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        if (activeBatchOpt.isPresent()) {
+            List<MasterSheetRecord> msRecords =
+                    masterSheetRecordRepository.findByBatchIdOrderByRowNumberAsc(activeBatchOpt.get().getId());
+            for (MasterSheetRecord rec : msRecords) {
+                if (rec.getValidationStatus() != MasterSheetValidationStatus.VALID) continue;
+                String rollKey = normalizeRollKey(rec.getStudentCode());
+                if (!rollKey.isEmpty()) {
+                    masterByRoll.putIfAbsent(rollKey, rec);
+                }
+                String d = resolveMasterSheetDepartment(rec);
+                if (d != null) deptOptionsMap.putIfAbsent(d, d);
+                String b = resolveMasterSheetBatch(rec);
+                if (b != null) batchOptionsMap.putIfAbsent(b, b);
+            }
+        }
+
+        List<ExamResult> rawResults = examResultRepository.findAllWithDetails(examinationId);
+
+        // Deduplicate strictly by attemptId (keep the latest evaluated result if duplicates ever existed)
+        Map<Long, ExamResult> uniqueResultByAttempt = new LinkedHashMap<>();
+        for (ExamResult r : rawResults) {
+            if (r.getExamination() == null) continue;
+            Long attId = r.getAttempt() != null ? r.getAttempt().getId() : null;
+            if (attId == null) continue;
+            uniqueResultByAttempt.putIfAbsent(attId, r);
+        }
+        List<ExamResult> allResults = new ArrayList<>(uniqueResultByAttempt.values());
+
+        // Fetch authoritative attempts & assignments for accurate denominators (eligible / attempted / completed / pending)
+        List<ExamAttempt> rawAttempts = examinationId != null
+                ? examAttemptRepository.findByExaminationIdOrderByStartedAtDesc(examinationId)
+                : examAttemptRepository.findAll();
+        List<ExamAssignment> rawAssignments = examinationId != null
+                ? examAssignmentRepository.findByExaminationId(examinationId)
+                : examAssignmentRepository.findAll();
+
+        // Helper: resolve authoritative department from current active Master Sheet by roll number;
+        // never guess or fall back to stale student department if absent from active Master Sheet.
+        java.util.function.Function<Student, String> deptOf = (s) -> {
+            if (s == null) return UNMAPPED_DEPT_LABEL;
+            MasterSheetRecord rec = masterByRoll.get(normalizeRollKey(s.getStudentCode()));
+            if (rec == null) return UNMAPPED_DEPT_LABEL;
+            String d = resolveMasterSheetDepartment(rec);
+            return d != null ? d : UNMAPPED_DEPT_LABEL;
+        };
+        java.util.function.Function<Student, String> batchOf = (s) -> {
+            if (s == null) return null;
+            MasterSheetRecord rec = masterByRoll.get(normalizeRollKey(s.getStudentCode()));
+            if (rec != null) {
+                return resolveMasterSheetBatch(rec);
+            }
+            return resolveBatchLabel(s);
+        };
+
+        String deptFilter = (department != null && !department.isBlank() && !"ALL".equalsIgnoreCase(department)) ? department.trim() : null;
+        String batchFilter = (batch != null && !batch.isBlank() && !"ALL".equalsIgnoreCase(batch)) ? batch.trim() : null;
+        String rangeFilter = (scoreRange != null && !scoreRange.isBlank() && !"ALL".equalsIgnoreCase(scoreRange)) ? scoreRange.trim() : null;
+
+        // Eligible students matching dept + batch (unique student-exam pairs)
+        Set<String> eligibleKeys = new HashSet<>();
+        for (ExamAssignment ea : rawAssignments) {
+            if (!Boolean.TRUE.equals(ea.getEligible())) continue;
+            Student s = ea.getStudent();
+            String d = deptOf.apply(s);
+            String b = batchOf.apply(s);
+            if (deptFilter != null && !d.equalsIgnoreCase(deptFilter)) continue;
+            if (batchFilter != null && (b == null || !b.equalsIgnoreCase(batchFilter))) continue;
+            Long exId = ea.getExamination() != null ? ea.getExamination().getId() : examinationId;
+            if (s != null && s.getId() != null) {
+                eligibleKeys.add(exId + ":" + s.getId());
+            }
+        }
+
+        // Attempts matching dept + batch (strictly distinguish completed/submitted vs in-progress/pending)
+        int attemptedCount = 0;
+        int completedCount = 0;
+        int autoSubmittedCount = 0;
+        int pendingEvaluationCount = 0;
+        Set<Long> seenAttemptIds = new HashSet<>();
+        for (ExamAttempt att : rawAttempts) {
+            if (att == null || att.getId() == null || !seenAttemptIds.add(att.getId())) continue;
+            Student s = att.getStudent();
+            String d = deptOf.apply(s);
+            String b = batchOf.apply(s);
+            if (deptFilter != null && !d.equalsIgnoreCase(deptFilter)) continue;
+            if (batchFilter != null && (b == null || !b.equalsIgnoreCase(batchFilter))) continue;
+            AttemptStatus st = att.getStatus();
+            if (st == AttemptStatus.SUBMITTED || st == AttemptStatus.AUTO_SUBMITTED) {
+                attemptedCount++;
+                completedCount++;
+                if (st == AttemptStatus.AUTO_SUBMITTED) autoSubmittedCount++;
+                ExamResult linked = uniqueResultByAttempt.get(att.getId());
+                if (linked == null || !"EVALUATED".equalsIgnoreCase(linked.getEvaluationStatus())) {
+                    pendingEvaluationCount++;
+                }
+            } else if (st == AttemptStatus.IN_PROGRESS) {
+                attemptedCount++;
+            }
+        }
+
+        List<ResultDto.AnalyticsResultRow> filteredRows = new ArrayList<>();
+        Map<String, List<ResultDto.AnalyticsResultRow>> byDept = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        Set<Integer> distinctMaxMarks = new HashSet<>();
+        int publishedCount = 0;
+        int unpublishedCount = 0;
+
+        for (ExamResult r : allResults) {
+            AttemptStatus attStatus = r.getAttempt() != null ? r.getAttempt().getStatus() : null;
+            // Only completed/submitted (including warning-triggered AUTO_SUBMITTED) attempts belong in score analytics
+            if (attStatus != AttemptStatus.SUBMITTED && attStatus != AttemptStatus.AUTO_SUBMITTED) {
+                continue;
+            }
+            // Exclude unevaluated/pending-score results so missing scores are never treated as 0
+            if (r.getEvaluationStatus() != null && !"EVALUATED".equalsIgnoreCase(r.getEvaluationStatus())) {
+                continue;
+            }
+            Student s = r.getStudent();
+            String dept = deptOf.apply(s);
+            String rowBatchRaw = batchOf.apply(s);
+            String rowBatch = rowBatchRaw != null ? rowBatchRaw : "-";
+            int obtained = r.getObtainedMarks() != null ? r.getObtainedMarks() : 0;
+            int total = r.getTotalMarks() != null ? r.getTotalMarks() : 0;
+            double pct = total > 0 ? Math.round((obtained * 10000.0) / total) / 100.0 : 0.0;
+            String range = classifyScoreRange(pct);
+
+            if (deptFilter != null && !dept.equalsIgnoreCase(deptFilter)) continue;
+            if (batchFilter != null && (rowBatchRaw == null || !rowBatchRaw.equalsIgnoreCase(batchFilter))) continue;
+            if (rangeFilter != null && !range.equalsIgnoreCase(rangeFilter)) continue;
+
+            if (r.getPublicationStatus() == PublicationStatus.PUBLISHED) publishedCount++;
+            else unpublishedCount++;
+
+            if (total > 0) distinctMaxMarks.add(total);
+            int passThreshold = r.getExamination().getPassingMarks() != null ? r.getExamination().getPassingMarks() : 0;
+            boolean passed = r.getPassed() != null ? r.getPassed() : (obtained >= passThreshold);
+
+            MasterSheetRecord rec = s != null ? masterByRoll.get(normalizeRollKey(s.getStudentCode())) : null;
+            String officialBranch = rec != null && rec.getBranch() != null && !rec.getBranch().isBlank()
+                    ? rec.getBranch().trim().toUpperCase(Locale.ROOT)
+                    : dept;
+
+            ResultDto.AnalyticsResultRow row = new ResultDto.AnalyticsResultRow(
+                    r.getId(),
+                    s != null ? s.getId() : null,
+                    s != null ? s.getStudentCode() : "-",
+                    s != null ? s.getFullName() : "-",
+                    dept,
+                    officialBranch,
+                    rowBatch,
+                    rec != null ? rec.getYearOfStudy() : (s != null ? s.getYearOfStudy() : null),
+                    r.getExamination().getId(),
+                    r.getExamination().getExamCode(),
+                    r.getExamination().getTitle(),
+                    obtained,
+                    total,
+                    pct,
+                    passed,
+                    range,
+                    r.getPublicationStatus() != null ? r.getPublicationStatus().name() : "PENDING",
+                    attStatus.name(),
+                    r.getEvaluatedAt()
+            );
+            filteredRows.add(row);
+            byDept.computeIfAbsent(dept, k -> new ArrayList<>()).add(row);
+        }
+
+        List<ResultDto.DepartmentScoreBucket> deptBuckets = new ArrayList<>();
+        List<ResultDto.DepartmentSummary> deptSummaries = new ArrayList<>();
+        int o90 = 0, o80 = 0, o70 = 0, o60 = 0, oBelow = 0;
+
+        for (Map.Entry<String, List<ResultDto.AnalyticsResultRow>> entry : byDept.entrySet()) {
+            String dept = entry.getKey();
+            List<ResultDto.AnalyticsResultRow> list = entry.getValue();
+            int b90 = 0, b80 = 0, b70 = 0, b60 = 0, bBelow = 0;
+            int passed = 0;
+            double sumPct = 0.0, hiPct = -1.0, loPct = 101.0;
+            int hiMarks = Integer.MIN_VALUE, loMarks = Integer.MAX_VALUE;
+            for (ResultDto.AnalyticsResultRow rr : list) {
+                switch (rr.scoreRange()) {
+                    case "90-100" -> b90++;
+                    case "80-89.99" -> b80++;
+                    case "70-79.99" -> b70++;
+                    case "60-69.99" -> b60++;
+                    default -> bBelow++;
+                }
+                if (rr.passed()) passed++;
+                sumPct += rr.percentage();
+                if (rr.percentage() > hiPct) hiPct = rr.percentage();
+                if (rr.percentage() < loPct) loPct = rr.percentage();
+                if (rr.obtainedMarks() > hiMarks) hiMarks = rr.obtainedMarks();
+                if (rr.obtainedMarks() < loMarks) loMarks = rr.obtainedMarks();
+            }
+            o90 += b90; o80 += b80; o70 += b70; o60 += b60; oBelow += bBelow;
+            int count = list.size();
+            deptBuckets.add(new ResultDto.DepartmentScoreBucket(dept, b90, b80, b70, b60, bBelow, count));
+            deptSummaries.add(new ResultDto.DepartmentSummary(
+                    dept,
+                    count,
+                    passed,
+                    count - passed,
+                    count > 0 ? Math.round((sumPct / count) * 100.0) / 100.0 : 0.0,
+                    hiMarks == Integer.MIN_VALUE ? 0 : hiMarks,
+                    hiPct < 0 ? 0.0 : hiPct,
+                    loMarks == Integer.MAX_VALUE ? 0 : loMarks,
+                    loPct > 100 ? 0.0 : loPct,
+                    count > 0 ? Math.round((passed * 10000.0) / count) / 100.0 : 0.0
+            ));
+        }
+
+        int evaluatedCount = filteredRows.size();
+        int totalPassed = (int) filteredRows.stream().filter(ResultDto.AnalyticsResultRow::passed).count();
+        int totalFailed = evaluatedCount - totalPassed;
+        double avgPct = evaluatedCount > 0
+                ? Math.round((filteredRows.stream().mapToDouble(ResultDto.AnalyticsResultRow::percentage).sum() / evaluatedCount) * 100.0) / 100.0
+                : 0.0;
+        double hiPctAll = evaluatedCount > 0 ? filteredRows.stream().mapToDouble(ResultDto.AnalyticsResultRow::percentage).max().orElse(0.0) : 0.0;
+        double loPctAll = evaluatedCount > 0 ? filteredRows.stream().mapToDouble(ResultDto.AnalyticsResultRow::percentage).min().orElse(0.0) : 0.0;
+        boolean normalizedAcrossExams = distinctMaxMarks.size() > 1;
+        Integer hiMarksAll = (evaluatedCount > 0 && !normalizedAcrossExams)
+                ? filteredRows.stream().mapToInt(ResultDto.AnalyticsResultRow::obtainedMarks).max().orElse(0)
+                : null;
+        Integer loMarksAll = (evaluatedCount > 0 && !normalizedAcrossExams)
+                ? filteredRows.stream().mapToInt(ResultDto.AnalyticsResultRow::obtainedMarks).min().orElse(0)
+                : null;
+        Double avgMarksAll = (evaluatedCount > 0 && !normalizedAcrossExams)
+                ? Math.round((filteredRows.stream().mapToInt(ResultDto.AnalyticsResultRow::obtainedMarks).sum() * 100.0) / evaluatedCount) / 100.0
+                : null;
+        double passRateAll = evaluatedCount > 0 ? Math.round((totalPassed * 10000.0) / evaluatedCount) / 100.0 : 0.0;
+        double failRateAll = evaluatedCount > 0 ? Math.round((totalFailed * 10000.0) / evaluatedCount) / 100.0 : 0.0;
+
+        return new ResultDto.ExamAnalyticsResponse(
+                exam != null ? exam.getId() : null,
+                exam != null ? exam.getExamCode() : null,
+                exam != null ? exam.getTitle() : "All Examinations",
+                exam != null ? exam.getTotalMarks() : null,
+                exam != null ? exam.getPassingMarks() : null,
+                eligibleKeys.size(),
+                attemptedCount,
+                completedCount,
+                autoSubmittedCount,
+                evaluatedCount,
+                publishedCount,
+                pendingEvaluationCount,
+                unpublishedCount,
+                evaluatedCount,
+                totalPassed,
+                totalFailed,
+                avgPct,
+                hiPctAll,
+                loPctAll,
+                hiMarksAll,
+                loMarksAll,
+                avgMarksAll,
+                passRateAll,
+                failRateAll,
+                normalizedAcrossExams,
+                new ArrayList<>(deptOptionsMap.values()),
+                new ArrayList<>(batchOptionsMap.values()),
+                new ResultDto.DepartmentScoreBucket("OVERALL", o90, o80, o70, o60, oBelow, evaluatedCount),
+                deptBuckets,
+                deptSummaries,
+                filteredRows
+        );
+    }
+
+    private String formatFilterSummary(String department, String batch, String scoreRange) {
+        List<String> parts = new ArrayList<>();
+        parts.add("Dept: " + (department != null && !department.isBlank() && !"ALL".equalsIgnoreCase(department) ? department : "All"));
+        parts.add("Batch: " + (batch != null && !batch.isBlank() && !"ALL".equalsIgnoreCase(batch) ? batch : "All"));
+        parts.add("Range: " + (scoreRange != null && !scoreRange.isBlank() && !"ALL".equalsIgnoreCase(scoreRange) ? scoreRange : "All"));
+        return String.join(" • ", parts);
+    }
+
     @Transactional(readOnly = true)
     public byte[] exportCsv(Long examinationId) {
         String title = resolveReportTitle(examinationId);
@@ -757,9 +1329,20 @@ public class ResultService {
     }
 
     @Transactional(readOnly = true)
+    public byte[] exportExcel(Long examinationId, String department, String batch, String scoreRange) {
+        ResultDto.ExamAnalyticsResponse analytics = getAnalytics(examinationId, department, batch, scoreRange);
+        return ReportExportUtil.analyticsToExcel(analytics, formatFilterSummary(department, batch, scoreRange));
+    }
+
+    @Transactional(readOnly = true)
     public byte[] exportPdf(Long examinationId) {
-        String title = resolveReportTitle(examinationId);
-        return ReportExportUtil.resultsToPdf(getAll(examinationId), title);
+        return exportPdf(examinationId, null, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportPdf(Long examinationId, String department, String batch, String scoreRange) {
+        ResultDto.ExamAnalyticsResponse analytics = getAnalytics(examinationId, department, batch, scoreRange);
+        return ReportExportUtil.analyticsToPdf(analytics, formatFilterSummary(department, batch, scoreRange));
     }
 
     @Transactional(readOnly = true)

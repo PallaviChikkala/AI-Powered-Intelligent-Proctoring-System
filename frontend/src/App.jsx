@@ -28,6 +28,7 @@ import ExaminationManagementPage from './pages/admin/ExaminationManagementPage';
 import AiQuestionGeneratorPage from './pages/admin/AiQuestionGeneratorPage';
 import ViolationReportsPage from './pages/admin/ViolationReportsPage';
 import AdminResultsPage from './pages/admin/AdminResultsPage';
+import AdminPerformanceAnalyticsPage from './pages/admin/AdminPerformanceAnalyticsPage';
 import AdminNotificationsPage from './pages/admin/AdminNotificationsPage';
 
 function ProtectedRoute({ requiredRole, children }) {
@@ -92,6 +93,7 @@ export default function App() {
                       <Route path="/admin/violations" element={<ProtectedRoute requiredRole="OFFICER"><ViolationReportsPage defaultTab="violations" /></ProtectedRoute>} />
                       <Route path="/admin/reports" element={<ProtectedRoute requiredRole="OFFICER"><ViolationReportsPage defaultTab="reports" /></ProtectedRoute>} />
                       <Route path="/admin/results" element={<ProtectedRoute requiredRole="OFFICER"><AdminResultsPage /></ProtectedRoute>} />
+                      <Route path="/admin/analytics" element={<ProtectedRoute requiredRole="OFFICER"><AdminPerformanceAnalyticsPage /></ProtectedRoute>} />
                       <Route path="/admin/notifications" element={<ProtectedRoute requiredRole="OFFICER"><AdminNotificationsPage /></ProtectedRoute>} />
                       <Route path="/admin/settings" element={<ProtectedRoute requiredRole="OFFICER"><ThemeSettingsPanel /></ProtectedRoute>} />
                     </Routes>

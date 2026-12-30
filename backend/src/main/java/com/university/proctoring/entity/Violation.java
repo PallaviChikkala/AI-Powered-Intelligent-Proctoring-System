@@ -10,7 +10,9 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "violations", indexes = {
-    @Index(name = "idx_viol_filter", columnList = "examination_id, student_id, review_status, occurred_at")
+    @Index(name = "idx_viol_filter", columnList = "examination_id, student_id, review_status, occurred_at"),
+    @Index(name = "idx_viol_attempt_type", columnList = "attempt_id, violation_type"),
+    @Index(name = "idx_viol_archived_occurred", columnList = "archived_from_queue, occurred_at")
 })
 public class Violation {
 

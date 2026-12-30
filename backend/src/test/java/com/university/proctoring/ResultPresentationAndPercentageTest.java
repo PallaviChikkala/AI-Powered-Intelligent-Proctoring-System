@@ -46,7 +46,7 @@ class ResultPresentationAndPercentageTest {
         assertFalse(csv.contains(",Status,"), "CSV header must not include Status column");
         assertFalse(csv.contains(",PASS,"), "CSV must not contain PASS label");
         assertFalse(csv.contains(",FAIL,"), "CSV must not contain FAIL label");
-        assertTrue(csv.contains(",4,4,100.00,"), "CSV must contain obtainedMarks, totalMarks, and exact percentage");
+        assertTrue(csv.contains(",4,4,100.00%,"), "CSV must contain obtainedMarks, totalMarks, and exact percentage");
 
         byte[] pdf = ReportExportUtil.resultsToPdf(List.of(row), "Circuits Assessment");
         assertNotNull(pdf);

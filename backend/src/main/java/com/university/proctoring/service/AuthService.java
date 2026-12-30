@@ -68,9 +68,39 @@ public class AuthService {
         );
     }
 
+    private String resolveStudentCollegeEmail(UserAccount acc, String operation) {
+        if (acc == null || acc.getStudentId() == null) {
+            throw new ForbiddenException("Access denied. Linked student record not found.");
+        }
+        Student student = studentRepo.findById(acc.getStudentId())
+                .orElseThrow(() -> new ForbiddenException("Access denied. Linked student record not found."));
+        MasterSheetRecord rec = masterSheetAuthService.findActiveMasterSheetRecordByRollNumber(student)
+                .orElseThrow(() -> new ForbiddenException(
+                        "Access denied. Only students in the currently active Master Sheet may " + operation + "."));
+        String collegeEmail = MasterSheetAuthorizationService.resolveAuthoritativeCollegeEmail(rec);
+        if (collegeEmail.isEmpty()) {
+            throw new ForbiddenException(
+                    "College Email is missing or invalid in the active Master Sheet for roll number "
+                            + student.getStudentCode() + ". Personal Email cannot be substituted.");
+        }
+        return collegeEmail;
+    }
+
+    private void rejectIfPersonalEmail(String rawEmail, String actionLabel) {
+        if (masterSheetAuthService.isPersonalEmailOnly(rawEmail)) {
+            throw new ForbiddenException(
+                    "Personal Email cannot be used for " + actionLabel
+                            + ". Please use your registered College Email.");
+        }
+    }
+
     @Transactional
     public UserAccount authenticate(AuthDto.LoginRequest req, String expectedRole) {
-        UserAccount acc = userRepo.findByEmailIgnoreCase(req.email().trim())
+        String normalizedEmail = req.email().trim().toLowerCase(java.util.Locale.ROOT);
+        if ("STUDENT".equals(expectedRole)) {
+            rejectIfPersonalEmail(normalizedEmail, "student login");
+        }
+        UserAccount acc = userRepo.findByEmailIgnoreCase(normalizedEmail)
             .orElseThrow(() -> new BadRequestException("Invalid email or password."));
 
         if (!expectedRole.equals(acc.getRole())) {
@@ -79,7 +109,7 @@ public class AuthService {
         if ("STUDENT".equals(expectedRole)) {
             if (!masterSheetAuthService.isStudentAccountAuthorized(acc)) {
                 throw new ForbiddenException(
-                    "Access denied. Only students whose email and roll number exist in the currently active Master Sheet may sign in. Please contact the Placement Office."
+                    "Access denied. Only students whose registered College Email and roll number exist in the currently active Master Sheet may sign in. Please contact the Placement Office."
                 );
             }
         }
@@ -87,7 +117,7 @@ public class AuthService {
             throw new BadRequestException("Invalid email or password.");
         }
         if (!Boolean.TRUE.equals(acc.getEmailVerified()) || !Boolean.TRUE.equals(acc.getActive())) {
-            throw new BadRequestException("Please verify your email address before signing in.");
+            throw new BadRequestException("Please verify your College Email address before signing in.");
         }
         if ("STUDENT".equals(expectedRole) && Boolean.TRUE.equals(acc.getPasswordSetupRequired())) {
             throw new BadRequestException("Account provisioned from master sheet. Please complete first-time password setup using Activate Account.");
@@ -102,26 +132,31 @@ public class AuthService {
         if (!"STUDENT".equals(acc.getRole())) {
             throw new ForbiddenException("Only student accounts can use this endpoint.");
         }
+        if (!masterSheetAuthService.isStudentAccountAuthorized(acc)) {
+            throw new ForbiddenException("Access denied. Only students in the currently active Master Sheet may change their password.");
+        }
         if (!passwordEncoder.matches(req.currentPassword(), acc.getPasswordHash())) {
             throw new BadRequestException("Current password is incorrect.");
         }
         if (req.currentPassword().equals(req.newPassword())) {
             throw new BadRequestException("New password must be different from your temporary initial password.");
         }
+        String collegeEmail = resolveStudentCollegeEmail(acc, "change their password");
         acc.setPasswordHash(passwordEncoder.encode(req.newPassword()));
         acc.setMustChangePassword(false);
         acc.setPasswordSetupRequired(false);
         userRepo.save(acc);
-        emailService.sendPasswordChangedEmail(acc.getEmail(), acc.getFullName());
+        emailService.sendPasswordChangedEmail(collegeEmail, acc.getFullName());
     }
 
     @Transactional
     public void activateMasterSheetStudentAccount(AuthDto.ActivateStudentAccountRequest req) {
         String normalizedEmail = req.email().trim().toLowerCase();
         String normalizedCode = req.studentCode().trim();
+        rejectIfPersonalEmail(normalizedEmail, "student account activation");
 
         UserAccount acc = userRepo.findByEmailIgnoreCase(normalizedEmail)
-            .orElseThrow(() -> new BadRequestException("No provisioned student account found for this email address."));
+            .orElseThrow(() -> new BadRequestException("No provisioned student account found for this College Email address."));
         if (!"STUDENT".equals(acc.getRole()) || acc.getStudentId() == null) {
             throw new ForbiddenException("This account is not eligible for student activation.");
         }
@@ -142,26 +177,43 @@ public class AuthService {
         acc.setEmailVerified(true);
         acc.setActive(true);
         userRepo.save(acc);
-        emailService.sendRegistrationConfirmation(acc.getEmail(), acc.getFullName(), student.getStudentCode());
+        String collegeEmail = resolveStudentCollegeEmail(acc, "activate their account");
+        emailService.sendRegistrationConfirmation(collegeEmail, acc.getFullName(), student.getStudentCode());
     }
 
     @Transactional
     public void verifyEmailOtp(String email, String role, String otp) {
+        if ("STUDENT".equals(role)) {
+            rejectIfPersonalEmail(email, "student OTP verification");
+        }
         OtpVerificationToken token = verifyOtpInternal(email, role, "EMAIL_VERIFY", otp);
         token.setUsed(true);
         otpRepo.save(token);
 
         UserAccount acc = userRepo.findByEmailIgnoreCase(email.trim())
             .orElseThrow(() -> new BadRequestException("Account not found."));
+        if ("STUDENT".equals(role)) {
+            boolean authorized = acc.getStudentId() != null
+                    && studentRepo.findById(acc.getStudentId())
+                            .map(masterSheetAuthService::isStudentEntityAuthorized)
+                            .orElse(false);
+            if (!authorized) {
+                throw new ForbiddenException("Access denied. Only students in the currently active Master Sheet may verify and access NEXA.");
+            }
+        }
         acc.setEmailVerified(true);
         acc.setActive(true);
         userRepo.save(acc);
 
         if ("STUDENT".equals(role) && acc.getStudentId() != null) {
             studentRepo.findById(acc.getStudentId()).ifPresent(s -> {
+                if (!masterSheetAuthService.isStudentEntityAuthorized(s)) {
+                    throw new ForbiddenException("Access denied. Only students in the currently active Master Sheet may verify and access NEXA.");
+                }
                 s.setActive(true);
                 studentRepo.save(s);
-                emailService.sendRegistrationConfirmation(acc.getEmail(), acc.getFullName(), s.getStudentCode());
+                String collegeEmail = resolveStudentCollegeEmail(acc, "verify their account");
+                emailService.sendRegistrationConfirmation(collegeEmail, acc.getFullName(), s.getStudentCode());
             });
         }
     }
@@ -169,17 +221,24 @@ public class AuthService {
     @Transactional
     public void forgotPassword(String email, String role) {
         long t0 = System.currentTimeMillis();
+        if ("STUDENT".equals(role)) {
+            rejectIfPersonalEmail(email, "student password reset");
+        }
         if (!emailService.isSmtpConfigured() && emailService.isSmtpRequired()) {
             log.warn("Forgot-password OTP requested for role={} but SMTP is not configured.", role);
             throw new IllegalStateException("Password reset email service is temporarily unavailable. Please contact Placement Administration.");
         }
         userRepo.findByEmailIgnoreCase(email.trim())
             .filter(acc -> role.equals(acc.getRole()))
+            .filter(acc -> !"STUDENT".equals(role) || masterSheetAuthService.isStudentAccountAuthorized(acc))
             .ifPresent(acc -> {
-                String otp = generateAndSaveOtp(acc.getEmail(), role, "PASSWORD_RESET");
+                String recipientEmail = "STUDENT".equals(role)
+                        ? resolveStudentCollegeEmail(acc, "reset their password")
+                        : acc.getEmail();
+                String otp = generateAndSaveOtp(recipientEmail, role, "PASSWORD_RESET");
                 long otpMs = System.currentTimeMillis() - t0;
                 log.info("Password reset OTP generated and persisted for role={} in {} ms; queuing async SMTP delivery.", role, otpMs);
-                dispatchOtpEmailAfterCommit(acc.getEmail(), acc.getFullName(), otp, "Password Reset");
+                dispatchOtpEmailAfterCommit(recipientEmail, acc.getFullName(), otp, "Password Reset");
             });
     }
 
@@ -198,7 +257,16 @@ public class AuthService {
 
     @Transactional
     public AuthDto.VerifyResetOtpResponse verifyPasswordResetOtp(String email, String role, String otp) {
+        if ("STUDENT".equals(role)) {
+            rejectIfPersonalEmail(email, "student OTP verification");
+        }
         OtpVerificationToken token = verifyOtpInternal(email, role, "PASSWORD_RESET", otp);
+        if ("STUDENT".equals(role)) {
+            UserAccount acc = userRepo.findByEmailIgnoreCase(email.trim()).orElse(null);
+            if (acc == null || !masterSheetAuthService.isStudentAccountAuthorized(acc)) {
+                throw new ForbiddenException("Access denied. Only students in the currently active Master Sheet may reset their password.");
+            }
+        }
         byte[] randomBytes = new byte[32];
         RANDOM.nextBytes(randomBytes);
         String rawResetToken = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
@@ -216,6 +284,9 @@ public class AuthService {
 
     @Transactional
     public void resetPassword(String email, String role, String otp, String resetToken, String newPassword) {
+        if ("STUDENT".equals(role)) {
+            rejectIfPersonalEmail(email, "student password reset");
+        }
         OtpVerificationToken token;
         if (resetToken != null && !resetToken.isBlank()) {
             String tokenHash = sha256Hex(resetToken.trim());
@@ -241,13 +312,21 @@ public class AuthService {
 
         UserAccount acc = userRepo.findByEmailIgnoreCase(email.trim())
             .orElseThrow(() -> new BadRequestException("Invalid reset request."));
+        if ("STUDENT".equals(role) && !masterSheetAuthService.isStudentAccountAuthorized(acc)) {
+            throw new ForbiddenException("Access denied. Only students in the currently active Master Sheet may reset their password.");
+        }
         acc.setPasswordHash(passwordEncoder.encode(newPassword));
-        acc.setEmailVerified(true);
-        acc.setActive(true);
+        if (!"STUDENT".equals(role)) {
+            acc.setEmailVerified(true);
+            acc.setActive(true);
+        }
         acc.setMustChangePassword(false);
         acc.setPasswordSetupRequired(false);
         userRepo.save(acc);
-        dispatchPasswordChangedAfterCommit(acc.getEmail(), acc.getFullName());
+        String confirmEmail = "STUDENT".equals(role)
+                ? resolveStudentCollegeEmail(acc, "reset their password")
+                : acc.getEmail();
+        dispatchPasswordChangedAfterCommit(confirmEmail, acc.getFullName());
     }
 
     private void dispatchPasswordChangedAfterCommit(String email, String fullName) {
@@ -286,9 +365,23 @@ public class AuthService {
 
     @Transactional
     public void resendOtp(String email, String role, String purpose) {
+        if ("STUDENT".equals(role)) {
+            rejectIfPersonalEmail(email, "student OTP verification");
+        }
         UserAccount acc = userRepo.findByEmailIgnoreCase(email.trim())
             .orElseThrow(() -> new BadRequestException("Account not found."));
-        sendOtp(acc.getEmail(), role, purpose, acc.getFullName(), "Verification");
+        String targetEmail = acc.getEmail();
+        if ("STUDENT".equals(role)) {
+            boolean authorized = acc.getStudentId() != null
+                    && studentRepo.findById(acc.getStudentId())
+                            .map(masterSheetAuthService::isStudentEntityAuthorized)
+                            .orElse(false);
+            if (!authorized) {
+                throw new ForbiddenException("Access denied. Only students in the currently active Master Sheet may request OTP verification.");
+            }
+            targetEmail = resolveStudentCollegeEmail(acc, "request OTP verification");
+        }
+        sendOtp(targetEmail, role, purpose, acc.getFullName(), "Verification");
     }
 
     @Transactional

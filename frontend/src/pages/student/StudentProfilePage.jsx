@@ -10,17 +10,7 @@ export default function StudentProfilePage() {
     return <div className="enterprise-card p-6 text-sm text-ink-muted">Loading student profile...</div>;
   }
 
-  const profileFields = [
-    activeStudent.studentCode,
-    activeStudent.fullName,
-    activeStudent.email,
-    activeStudent.phone,
-    activeStudent.department,
-    activeStudent.branch,
-    activeStudent.yearOfStudy,
-    activeStudent.cgpa
-  ];
-  const completionPct = Math.round((profileFields.filter(Boolean).length / profileFields.length) * 100);
+  const collegeEmail = activeStudent.collegeEmail || activeStudent.email || '—';
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
@@ -31,28 +21,16 @@ export default function StudentProfilePage() {
       />
 
       {/* Profile Hero Card */}
-      <div className="enterprise-card p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
-        <div className="flex items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-primary text-white flex items-center justify-center text-xl font-bold shadow-lg shrink-0">
-            <GraduationCap className="w-8 h-8" />
-          </div>
-          <div>
-            <span className="font-mono text-xs font-semibold text-secondary">{activeStudent.studentCode}</span>
-            <h3 className="text-xl font-bold text-ink">{activeStudent.fullName}</h3>
-            <p className="text-xs text-ink-muted mt-0.5">
-              {activeStudent.department} &bull; {activeStudent.branch} &bull; Year {activeStudent.yearOfStudy}
-            </p>
-          </div>
+      <div className="enterprise-card p-5 sm:p-6 flex items-center gap-4">
+        <div className="w-16 h-16 rounded-2xl bg-primary text-white flex items-center justify-center text-xl font-bold shadow-lg shrink-0">
+          <GraduationCap className="w-8 h-8" />
         </div>
-
-        <div className="min-w-[220px] space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-ink-muted font-medium">Profile Completion</span>
-            <span className="font-bold text-secondary tabular-nums">{completionPct}%</span>
-          </div>
-          <div className="w-full h-2.5 rounded-full bg-surface-alt border border-border overflow-hidden">
-            <div className="h-full bg-secondary transition-all duration-500" style={{ width: `${completionPct}%` }} />
-          </div>
+        <div className="min-w-0">
+          <span className="font-mono text-xs font-semibold text-secondary">{activeStudent.studentCode}</span>
+          <h3 className="text-xl font-bold text-ink truncate">{activeStudent.fullName}</h3>
+          <p className="text-xs text-ink-muted mt-0.5">
+            {activeStudent.department} &bull; {activeStudent.branch} &bull; Year {activeStudent.yearOfStudy}
+          </p>
         </div>
       </div>
 
@@ -71,9 +49,15 @@ export default function StudentProfilePage() {
             <dd className="font-semibold text-ink mt-0.5">{activeStudent.fullName}</dd>
           </div>
           <div className="p-3.5 rounded-xl bg-surface-alt/60 border border-border sm:col-span-2">
-            <dt className="text-[11px] text-ink-muted">Institutional Email</dt>
-            <dd className="font-medium break-all text-ink text-xs mt-1">{activeStudent.email}</dd>
+            <dt className="text-[11px] text-ink-muted">College Email</dt>
+            <dd className="font-medium break-all text-ink text-xs mt-1">{collegeEmail}</dd>
           </div>
+          {activeStudent.personalEmail && (
+            <div className="p-3.5 rounded-xl bg-surface-alt/60 border border-border sm:col-span-2">
+              <dt className="text-[11px] text-ink-muted">Personal Email (Reference Only)</dt>
+              <dd className="font-medium break-all text-ink text-xs mt-1">{activeStudent.personalEmail}</dd>
+            </div>
+          )}
           <div className="p-3.5 rounded-xl bg-surface-alt/60 border border-border">
             <dt className="text-[11px] text-ink-muted">Phone</dt>
             <dd className="font-medium text-ink mt-0.5">{activeStudent.phone || '—'}</dd>

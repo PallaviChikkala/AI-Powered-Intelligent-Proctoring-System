@@ -38,7 +38,7 @@ export default function StudentHistoryPage() {
   const stats = useMemo(
     () => ({
       total: history.length,
-      submitted: history.filter((h) => h.status === 'SUBMITTED' || h.status === 'AUTO_SUBMITTED').length,
+      submitted: history.filter((h) => ['SUBMITTED', 'AUTO_SUBMITTED', 'TERMINATED'].includes(String(h.status || '').toUpperCase())).length,
       lowRisk: history.filter((h) => h.riskLevel === 'LOW').length,
       alerts: history.reduce((acc, h) => acc + (h.violationCount || 0), 0)
     }),
@@ -64,7 +64,7 @@ export default function StudentHistoryPage() {
       {/* Search & Filter */}
       <div className="enterprise-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1.5">
-          {['ALL', 'SUBMITTED', 'IN_PROGRESS', 'AUTO_SUBMITTED'].map((st) => (
+          {['ALL', 'SUBMITTED', 'IN_PROGRESS', 'AUTO_SUBMITTED', 'TERMINATED'].map((st) => (
             <button
               key={st}
               type="button"
@@ -144,7 +144,7 @@ export default function StudentHistoryPage() {
                 </div>
               </div>
 
-              {(h.status === 'SUBMITTED' || h.status === 'AUTO_SUBMITTED') && (
+              {['SUBMITTED', 'AUTO_SUBMITTED', 'TERMINATED'].includes(String(h.status || '').toUpperCase()) && (
                 <SubmissionSummaryCard
                   status={h.status}
                   submissionReason={h.submissionReason}

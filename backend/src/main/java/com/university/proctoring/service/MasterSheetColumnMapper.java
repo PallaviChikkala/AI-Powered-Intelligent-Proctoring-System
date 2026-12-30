@@ -23,6 +23,8 @@ public final class MasterSheetColumnMapper {
     public static final String FIELD_NAME = "name";
     public static final String FIELD_STUDENT_CODE = "studentCode";
     public static final String FIELD_EMAIL = "email";
+    public static final String FIELD_COLLEGE_EMAIL = "collegeEmail";
+    public static final String FIELD_PERSONAL_EMAIL = "personalEmail";
 
     public static final String FIELD_SERIAL_NUMBER = "serialNumber";
     public static final String FIELD_CGPA = "cgpa";
@@ -38,12 +40,14 @@ public final class MasterSheetColumnMapper {
     public static final String FIELD_PHONE = "phone";
     public static final String FIELD_YEAR_OF_STUDY = "yearOfStudy";
 
-    private static final Set<String> REQUIRED_FIELDS = Set.of(FIELD_NAME, FIELD_STUDENT_CODE, FIELD_EMAIL);
+    private static final Set<String> REQUIRED_FIELDS = Set.of(FIELD_NAME, FIELD_STUDENT_CODE, FIELD_EMAIL, FIELD_COLLEGE_EMAIL);
 
     private static final Map<String, String> FIELD_LABELS = Map.ofEntries(
         Map.entry(FIELD_NAME, "Student Name"),
         Map.entry(FIELD_STUDENT_CODE, "Roll Number"),
         Map.entry(FIELD_EMAIL, "Email"),
+        Map.entry(FIELD_COLLEGE_EMAIL, "College Email"),
+        Map.entry(FIELD_PERSONAL_EMAIL, "Personal Email"),
         Map.entry(FIELD_SERIAL_NUMBER, "Serial Number"),
         Map.entry(FIELD_CGPA, "CGPA"),
         Map.entry(FIELD_BRANCH, "Branch"),
@@ -101,9 +105,21 @@ public final class MasterSheetColumnMapper {
             "rollno", "rollnumber", "rollnum", "roll",
             "studentrollno", "studentrollnumber", "universityrollno", "universityrollnumber"
         );
+        register(map, FIELD_COLLEGE_EMAIL,
+            "collegeemail", "collegeemailid", "collegeemailaddress", "collegemail",
+            "officialemail", "officialemailid", "officialemailaddress",
+            "institutionalemail", "institutionalemailid", "institutionalmail",
+            "instituteemail", "instituteemailid", "institutemail",
+            "universityemail", "universityemailid", "universitymail",
+            "studentcollegeemail", "campusmail", "campusemail", "nitapemail", "schoolmail", "schoolmailid"
+        );
+        register(map, FIELD_PERSONAL_EMAIL,
+            "personalemail", "personalemailid", "personalemailaddress", "personalmail",
+            "alternateemail", "alternateemailid", "secondaryemail", "secondaryemailid",
+            "privateemail", "homeemail", "otheremail", "gmail", "gmailid"
+        );
         register(map, FIELD_EMAIL,
-            "email", "emailid", "emailaddress", "collegeemail", "studentemail",
-            "officialemail", "institutionalemail", "universityemail", "mail", "mailid"
+            "email", "emailid", "emailaddress", "studentemail", "mail", "mailid"
         );
 
         // Actual 11-column optional academic fields & common variations
@@ -276,8 +292,12 @@ public final class MasterSheetColumnMapper {
         if (!fieldToCol.containsKey(FIELD_STUDENT_CODE)) {
             missing.add("Roll Number (accepted: Roll Number, Roll No, Roll No.)");
         }
-        if (!fieldToCol.containsKey(FIELD_EMAIL)) {
-            missing.add("Email (accepted: Email, EMAIL, Email ID, E-mail, Email Address)");
+        if (!fieldToCol.containsKey(FIELD_COLLEGE_EMAIL) && !fieldToCol.containsKey(FIELD_EMAIL)) {
+            if (fieldToCol.containsKey(FIELD_PERSONAL_EMAIL)) {
+                missing.add("College Email (only Personal Email was found; Personal Email cannot be used as the student login email)");
+            } else {
+                missing.add("College Email (accepted: College Email, Official Email, Institutional Email, University Email, or Email ID)");
+            }
         }
         if (!missing.isEmpty()) {
             throw new BadRequestException(

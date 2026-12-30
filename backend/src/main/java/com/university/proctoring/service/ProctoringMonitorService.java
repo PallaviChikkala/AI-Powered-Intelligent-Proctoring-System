@@ -55,6 +55,8 @@ public class ProctoringMonitorService {
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
     private final com.university.proctoring.util.StorageService storageService;
     private final ObjectMapper objectMapper;
+    private final FaceIdentityService faceIdentityService;
+    private final StudentPhotoService studentPhotoService;
     private static final java.security.SecureRandom OTP_RANDOM = new java.security.SecureRandom();
     private static final int MAX_OTP_ATTEMPTS = 5;
     private static final long OTP_TTL_MINUTES = 5;
@@ -78,7 +80,9 @@ public class ProctoringMonitorService {
             EmailService emailService,
             org.springframework.security.crypto.password.PasswordEncoder passwordEncoder,
             com.university.proctoring.util.StorageService storageService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            FaceIdentityService faceIdentityService,
+            StudentPhotoService studentPhotoService
     ) {
         this.screenShareRepo = screenShareRepo;
         this.preExamCheckRepo = preExamCheckRepo;
@@ -98,6 +102,8 @@ public class ProctoringMonitorService {
         this.passwordEncoder = passwordEncoder;
         this.storageService = storageService;
         this.objectMapper = objectMapper;
+        this.faceIdentityService = faceIdentityService;
+        this.studentPhotoService = studentPhotoService;
     }
 
     @Transactional
@@ -116,6 +122,9 @@ public class ProctoringMonitorService {
         LocalDateTime now = LocalDateTime.now();
         if (exam.getStatus() == ExamStatus.DRAFT) {
             throw new BadRequestException("Examination has not been published yet.");
+        }
+        if (attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(exam.getId(), student.getId(), ExamAttemptService.FINALIZED_STATUSES)) {
+            throw new ConflictException("You have already completed and submitted this examination.");
         }
         if (exam.getStatus() == ExamStatus.COMPLETED || exam.getStatus() == ExamStatus.CLOSED || exam.getStatus() == ExamStatus.EXPIRED
                 || (exam.getEndTime() != null && !now.isBefore(exam.getEndTime()))) {
@@ -218,6 +227,20 @@ public class ProctoringMonitorService {
         map.put("cameraVerifiedAt", state.getCameraVerifiedAt());
         map.put("micVerifiedAt", state.getMicVerifiedAt());
         map.put("screenShareVerifiedAt", state.getScreenShareVerifiedAt());
+        map.put("instructionsAgreed", Boolean.TRUE.equals(state.getInstructionsAgreed()));
+        map.put("instructionsAgreedAt", state.getInstructionsAgreedAt());
+        map.put("faceVerificationRequired", faceIdentityService.isFaceVerificationRequired());
+        map.put("faceVerified", Boolean.TRUE.equals(state.getFaceVerified()));
+        map.put("faceVerifiedAt", state.getFaceVerifiedAt());
+        map.put("faceVerificationStatus", state.getFaceVerificationStatus() != null ? state.getFaceVerificationStatus() : "NOT_STARTED");
+        map.put("faceVerificationAttempts", state.getFaceVerificationAttempts() != null ? state.getFaceVerificationAttempts() : 0);
+        map.put("faceVerificationMaxAttempts", faceIdentityService.getMaxAttempts());
+        map.put("faceVerificationMessage", state.getFaceVerificationMessage());
+        map.put("hasOfficialPhoto", studentPhotoService.hasOfficialPhoto(studentId));
+        boolean attemptFinalized = attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(
+                examinationId, studentId, ExamAttemptService.FINALIZED_STATUSES
+        );
+        map.put("attemptFinalized", attemptFinalized);
         return map;
     }
 
@@ -229,6 +252,9 @@ public class ProctoringMonitorService {
         Examination exam = examinationRepo.findById(examinationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
         examinationService.assertStudentEligible(examinationId, studentId);
+        if (attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(examinationId, studentId, ExamAttemptService.FINALIZED_STATUSES)) {
+            throw new ConflictException("You have already completed and submitted this examination.");
+        }
 
         if (!Boolean.TRUE.equals(student.getActive())) {
             throw new BadRequestException("Inactive student cannot request examination OTP.");
@@ -364,6 +390,9 @@ public class ProctoringMonitorService {
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
 
         PreExamCheckState state = getOrCreatePreExamState(student, exam);
+        if (attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(examinationId, studentId, ExamAttemptService.FINALIZED_STATUSES)) {
+            throw new ConflictException("You have already completed and submitted this examination.");
+        }
         if (Boolean.TRUE.equals(exam.getRequireIdVerification()) && !Boolean.TRUE.equals(state.getOtpVerified())) {
             throw new BadRequestException("Complete Email OTP verification before running the camera test.");
         }
@@ -383,6 +412,9 @@ public class ProctoringMonitorService {
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
 
         PreExamCheckState state = getOrCreatePreExamState(student, exam);
+        if (attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(examinationId, studentId, ExamAttemptService.FINALIZED_STATUSES)) {
+            throw new ConflictException("You have already completed and submitted this examination.");
+        }
         if (Boolean.TRUE.equals(exam.getRequireCamera()) && !Boolean.TRUE.equals(state.getCameraVerified())) {
             throw new BadRequestException("Complete the camera test before running the microphone test.");
         }
@@ -393,10 +425,145 @@ public class ProctoringMonitorService {
         return getPreExamStatus(examinationId, studentId);
     }
 
+    @Transactional
+    public Map<String, Object> recordInstructionsAgreement(Long examinationId) {
+        Long studentId = SecurityUtils.resolveAuthorizedStudentId(null);
+        Student student = studentRepo.findById(studentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + studentId));
+        Examination exam = examinationRepo.findById(examinationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + examinationId));
+
+        examinationService.reconcileStatusIfNeeded(exam);
+        examinationService.assertStudentEligible(examinationId, studentId);
+
+        if (attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(examinationId, studentId, ExamAttemptService.FINALIZED_STATUSES)) {
+            throw new ConflictException("You have already completed and submitted this examination.");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (exam.getStatus() == ExamStatus.COMPLETED || exam.getStatus() == ExamStatus.CLOSED || exam.getStatus() == ExamStatus.EXPIRED
+                || (exam.getEndTime() != null && !now.isBefore(exam.getEndTime()))) {
+            throw new BadRequestException("Examination deadline has passed.");
+        }
+
+        PreExamCheckState state = getOrCreatePreExamState(student, exam);
+        if (attemptRepo.existsByExaminationIdAndStudentIdAndStatusIn(examinationId, studentId, ExamAttemptService.FINALIZED_STATUSES)) {
+            throw new ConflictException("You have already completed and submitted this examination.");
+        }
+        // Instructions are intentionally displayed & agreed BEFORE the 4-step readiness checklist.
+        state.setInstructionsAgreed(true);
+        if (state.getInstructionsAgreedAt() == null) {
+            state.setInstructionsAgreedAt(now);
+        }
+        preExamCheckRepo.save(state);
+        return getPreExamStatus(examinationId, studentId);
+    }
+
     /**
      * Intentionally NOT @Transactional across the outbound FastAPI HTTP call so live frame inference
      * never holds a DB transaction/row snapshot or overwrites concurrent violation_count increments.
      */
+    /**
+     * Ultra-fast head-pose + multi-face lane (FaceLandmarker only, ~15-25 ms CPU).
+     * Never blocks behind slower object/phone detectors so left/right head turns warn immediately.
+     */
+    public Map<String, Object> analyzeLivePose(Long attemptId, byte[] imageBytes, String filename) {
+        ExamAttempt attempt = attemptRepo.findByIdWithDetails(attemptId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attempt not found: " + attemptId));
+        Long studentId = attempt.getStudent().getId();
+        Long examinationId = attempt.getExamination().getId();
+        SecurityUtils.resolveAuthorizedStudentId(studentId);
+        if (attempt.getStatus() != AttemptStatus.IN_PROGRESS) {
+            aiEngineClient.closeMonitoringSession(attemptId);
+            return Map.of(
+                    "ok", false,
+                    "monitoringStopped", true,
+                    "status", attempt.getStatus().name(),
+                    "events", List.of(),
+                    "immediateAlerts", List.of()
+            );
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        Map<String, Object> analysis = aiEngineClient.analyzeMonitoringPose(attemptId, imageBytes, filename);
+        if (analysis == null) {
+            return Map.of(
+                    "ok", false,
+                    "aiServiceStatus", "UNAVAILABLE",
+                    "headPoseDirection", "UNKNOWN",
+                    "events", List.of(),
+                    "immediateAlerts", List.of()
+            );
+        }
+        if (Boolean.TRUE.equals(analysis.get("monitoringStopped"))) {
+            return Map.of(
+                    "ok", false,
+                    "monitoringStopped", true,
+                    "status", attempt.getStatus().name(),
+                    "events", List.of(),
+                    "immediateAlerts", List.of()
+            );
+        }
+
+        List<ViolationDto.Response> emitted = new ArrayList<>();
+        if (analysis.get("events") instanceof List<?> rawEvents && !rawEvents.isEmpty()) {
+            for (Object evObj : rawEvents) {
+                if (evObj instanceof Map<?, ?> evMap) {
+                    ViolationType type = parseViolationType(String.valueOf(evMap.get("violationType")));
+                    ViolationSeverity sev = parseSeverity(String.valueOf(evMap.get("severity")));
+                    String desc = evMap.get("description") != null ? String.valueOf(evMap.get("description")) : type.name();
+                    String shot = evMap.get("screenshotUrl") != null ? String.valueOf(evMap.get("screenshotUrl")) : null;
+                    java.math.BigDecimal conf = evMap.get("confidenceScore") instanceof Number cn
+                            ? java.math.BigDecimal.valueOf(cn.doubleValue())
+                            : null;
+
+                    ViolationDto.ReportRequest req = new ViolationDto.ReportRequest();
+                    req.setAttemptId(attemptId);
+                    req.setStudentId(studentId);
+                    req.setExaminationId(examinationId);
+                    req.setViolationType(type);
+                    req.setSeverity(sev);
+                    req.setSource(ViolationSource.AI_ENGINE);
+                    req.setDescription(desc);
+                    req.setScreenshotUrl(shot);
+                    req.setConfidenceScore(conf);
+                    req.setOccurredAt(now);
+                    if (evMap.get("eventId") instanceof String eid && !eid.isBlank()) {
+                        req.setEventId(eid.trim());
+                    }
+                    ViolationDto.Response savedDto = violationService.recordIncident(req);
+                    emitted.add(savedDto);
+                    if (!Boolean.TRUE.equals(savedDto.getDuplicate())
+                            && savedDto.getId() != null
+                            && evMap.get("evidenceBase64") instanceof String b64 && !b64.isBlank()) {
+                        try {
+                            byte[] rawImg = java.util.Base64.getDecoder().decode(b64);
+                            String hint = type.name().toLowerCase() + "_att" + attemptId + ".jpg";
+                            com.university.proctoring.util.StorageService.StoredFile stored =
+                                    storageService.storeImageBytes(rawImg, "evidence", hint);
+                            if (stored != null && stored.url() != null) {
+                                violationService.attachScreenshot(savedDto.getId(), stored.url());
+                                savedDto.setScreenshotUrl(stored.url());
+                                if (shot != null && !shot.isBlank() && !shot.equals(stored.url())) {
+                                    storageService.deleteLocalFileIfPresent(shot);
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>(analysis);
+        out.put("persistedEvents", emitted);
+        if (!emitted.isEmpty()) {
+            long authoritativeWarnings = violationRepo.countByAttemptId(attemptId);
+            out.put("warningCount", (int) authoritativeWarnings);
+            attemptRepo.findById(attemptId).ifPresent(fresh -> out.put("attemptStatus", fresh.getStatus().name()));
+        }
+        return out;
+    }
+
     public Map<String, Object> analyzeLiveFrame(Long attemptId, byte[] imageBytes, String filename) {
         ExamAttempt attempt = attemptRepo.findByIdWithDetails(attemptId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attempt not found: " + attemptId));
@@ -811,6 +978,34 @@ public class ProctoringMonitorService {
         LocalDateTime serverHiddenAt = serverReturnedAt.minusSeconds(duration);
         String source = (req.eventSource() != null && !req.eventSource().isBlank()) ? req.eventSource() : "PAGE_VISIBILITY";
 
+        // Deduplicate burst duplicate browser events (visibilitychange + blur + focus) for the same switch
+        if (attempt != null) {
+            List<Violation> recentSwitches = violationRepo.findByAttemptIdAndViolationTypeInOrderByOccurredAtDesc(
+                    attempt.getId(), TAB_SWITCH_TYPES
+            );
+            if (!recentSwitches.isEmpty()) {
+                Violation last = recentSwitches.get(0);
+                if (last.getOccurredAt() != null && last.getOccurredAt().isAfter(serverReturnedAt.minusSeconds(2))) {
+                    int existingCount = recentSwitches.size();
+                    return new ProctoringSessionDto.TabSwitchIncidentResponse(
+                            last.getId(),
+                            attempt.getId(),
+                            exam.getId(),
+                            student.getId(),
+                            existingCount,
+                            last.getDurationSeconds() != null ? last.getDurationSeconds() : duration,
+                            last.getHiddenAt(),
+                            last.getReturnedAt(),
+                            last.getEventSource(),
+                            "DUPLICATE_IGNORED",
+                            attempt.getStatus() != AttemptStatus.IN_PROGRESS,
+                            existingCount,
+                            last.getDescription()
+                    );
+                }
+            }
+        }
+
         int incidentNum = 1;
         if (attempt != null) {
             incidentNum = (int) violationRepo.countByAttemptIdAndViolationTypeIn(attempt.getId(), TAB_SWITCH_TYPES) + 1;
@@ -852,8 +1047,9 @@ public class ProctoringMonitorService {
             else if (attempt.getRiskLevel() == RiskLevel.LOW) attempt.setRiskLevel(RiskLevel.MEDIUM);
             attemptRepo.save(attempt);
 
-            int maxAllowed = exam.getMaxTabSwitches() != null ? exam.getMaxTabSwitches() : 3;
-            if ("AUTO_SUBMIT".equalsIgnoreCase(policy) && incidentNum >= maxAllowed) {
+            int maxAllowed = exam.getMaxTabSwitches() != null && exam.getMaxTabSwitches() > 0 ? exam.getMaxTabSwitches() : 3;
+            boolean tabAutoSubmitEnabled = !"LOG_ONLY".equalsIgnoreCase(policy) && !"DISABLED".equalsIgnoreCase(policy);
+            if (tabAutoSubmitEnabled && incidentNum >= maxAllowed && attempt.getStatus() == AttemptStatus.IN_PROGRESS) {
                 examAttemptService.submit(attempt.getId(), true, "TAB_SWITCH_LIMIT_EXCEEDED");
                 autoSubmitted = true;
                 policyAction = "AUTO_SUBMITTED";

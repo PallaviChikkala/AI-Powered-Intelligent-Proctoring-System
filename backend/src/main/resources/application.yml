@@ -1,5 +1,12 @@
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      max: ${TOMCAT_MAX_THREADS:400}
+      min-spare: ${TOMCAT_MIN_SPARE_THREADS:40}
+    accept-count: ${TOMCAT_ACCEPT_COUNT:500}
+    max-connections: ${TOMCAT_MAX_CONNECTIONS:8192}
+    connection-timeout: 15000
 
 spring:
   application:
@@ -14,6 +21,13 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:60}
+      minimum-idle: ${DB_POOL_MIN_IDLE:15}
+      connection-timeout: 15000
+      idle-timeout: 300000
+      max-lifetime: 1800000
+      leak-detection-threshold: 10000
 
   jpa:
     hibernate:
@@ -31,8 +45,8 @@ spring:
 
   servlet:
     multipart:
-      max-file-size: 15MB
-      max-request-size: 20MB
+      max-file-size: 25MB
+      max-request-size: 75MB
 
   mail:
     host: ${SMTP_HOST:smtp.gmail.com}
@@ -53,8 +67,11 @@ spring:
 app:
   mail:
     from-email: ${SMTP_FROM_EMAIL}
-    from-name: ${SMTP_FROM_NAME:UniProctor}
+    from-name: ${SMTP_FROM_NAME:NEXA}
     require-smtp: ${SMTP_REQUIRE:true}
+  auth:
+    cookie-secure: ${APP_COOKIE_SECURE:false}
+    cookie-same-site: ${APP_COOKIE_SAMESITE:Lax}
   jwt:
     secret: ${JWT_SECRET}
     expiration-ms: ${JWT_EXPIRATION:3600000}
@@ -74,9 +91,18 @@ app:
     callback-secret: ${AI_CALLBACK_SECRET:}
     connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:5000}
     read-timeout-ms: ${AI_READ_TIMEOUT_MS:45000}
-    generation-read-timeout-ms: ${AI_GENERATION_READ_TIMEOUT_MS:90000}
+    generation-read-timeout-ms: ${AI_GENERATION_READ_TIMEOUT_MS:150000}
+  proctoring:
+    max-warnings: ${PROCTORING_MAX_WARNINGS:5}
+    require-face-verification: ${PROCTORING_REQUIRE_FACE_VERIFICATION:true}
+    face-similarity-threshold: ${PROCTORING_FACE_SIMILARITY_THRESHOLD:0.50}
+    max-face-verification-attempts: ${PROCTORING_MAX_FACE_ATTEMPTS:0}
   seed:
     enabled: ${APP_SEED_ENABLED:true}
+  bootstrap:
+    officer-email: ${APP_BOOTSTRAP_OFFICER_EMAIL:}
+    officer-password: ${APP_BOOTSTRAP_OFFICER_PASSWORD:}
+    officer-name: ${APP_BOOTSTRAP_OFFICER_NAME:Placement Officer}
 
 springdoc:
   api-docs:

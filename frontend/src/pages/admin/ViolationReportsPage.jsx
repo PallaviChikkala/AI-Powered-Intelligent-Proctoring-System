@@ -49,8 +49,6 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   const [evidenceSuccess, setEvidenceSuccess] = useState('');
   const [showClearAllImagesModal, setShowClearAllImagesModal] = useState(false);
   const [clearingAllImages, setClearingAllImages] = useState(false);
-  const [showClearQueueModal, setShowClearQueueModal] = useState(false);
-  const [clearingQueue, setClearingQueue] = useState(false);
   const [archivingSingleId, setArchivingSingleId] = useState(null);
   const [deleteEvidenceTarget, setDeleteEvidenceTarget] = useState(null);
   const [deletingSingleEvidence, setDeletingSingleEvidence] = useState(false);
@@ -213,6 +211,13 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   };
 
   const totalAvailableImages = evidenceSummary?.totalAvailableImages ?? 0;
+  const activeQueueCount = evidenceSummary?.activeQueueCount ?? activeViolations.length;
+  const clearableCount = Math.max(
+    evidenceSummary?.clearableCount ?? 0,
+    totalAvailableImages,
+    evidenceSummary?.referencedCount ?? 0,
+    activeQueueCount
+  );
   const orphanedFilesCount = evidenceSummary?.orphanedFilesCount ?? 0;
   const hasActiveFilters = Boolean(studentId || examinationId || reviewStatus || withEvidenceOnly || search.trim());
 
@@ -230,6 +235,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
       const res = await api.delete('/violations/evidence', { params });
       const d = res.data?.data || {};
       const cleared = d.clearedCount ?? 0;
+      const archivedRows = d.archivedRowsCount ?? 0;
       const deletedFiles = d.deletedFilesCount ?? 0;
       const orphanedDeleted = d.orphanedFilesDeletedCount ?? 0;
       const missingFiles = d.missingFilesCount ?? 0;
@@ -237,19 +243,32 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
       const remainingReferenced = d.remainingReferencedCount ?? 0;
       setScreenshotModal('');
       revokeAllEvidenceThumbs();
+      const expectedCount = clearableCount;
+      const totalProcessed = cleared + archivedRows + deletedFiles + orphanedDeleted;
       const parts = [
-        `${deletedFiles} referenced file(s) deleted`,
+        `${archivedRows} incident row(s) removed from dashboard`,
+        `${deletedFiles} file(s) deleted`,
         ...(orphanedDeleted > 0 ? [`${orphanedDeleted} orphaned file(s) deleted`] : []),
-        ...(missingFiles > 0 ? [`${missingFiles} already missing`] : [])
+        ...(missingFiles > 0 ? [`${missingFiles} already missing on disk`] : [])
       ];
       if (failedFiles > 0 || remainingReferenced > 0) {
         setEvidenceError(
           `Partial cleanup: cleared ${cleared} reference(s) (${parts.join(', ')}). ` +
           `${failedFiles} file(s) failed to delete; ${remainingReferenced} reference(s) still remain.`
         );
+      } else if (expectedCount > 0 && totalProcessed === 0) {
+        setEvidenceError(
+          `Clearing did not remove any items: expected ${expectedCount} item(s), but the backend reported ` +
+          `0 files deleted, 0 references cleared, and 0 incident rows removed. Please restart the backend with the latest build and retry.`
+        );
+      } else if (totalAvailableImages > 0 && deletedFiles === 0 && orphanedDeleted === 0 && missingFiles === 0) {
+        setEvidenceError(
+          `Expected ${totalAvailableImages} stored evidence file(s), but 0 physical files were deleted. ` +
+          `Verify storage permissions and backend logs before retrying.`
+        );
       } else {
         setEvidenceSuccess(
-          `Cleared ${cleared} evidence image reference(s) (${parts.join(', ')}). Active incidents remain in the review queue until reviewed or cleared with "Clear Active Queue".`
+          `Cleared ${cleared} evidence image reference(s) (${parts.join(', ')}). Underlying violation records and audit history remain preserved.`
         );
       }
       setShowClearAllImagesModal(false);
@@ -259,35 +278,6 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
       setShowClearAllImagesModal(false);
     } finally {
       setClearingAllImages(false);
-    }
-  };
-
-  const confirmClearActiveQueue = async () => {
-    setClearingQueue(true);
-    setEvidenceError('');
-    setEvidenceSuccess('');
-    loadSeqRef.current += 1;
-    try {
-      const params = { confirm: 'CLEAR_QUEUE' };
-      if (studentId) params.studentId = studentId;
-      if (examinationId) params.examinationId = examinationId;
-      if (reviewStatus) params.reviewStatus = reviewStatus;
-      if (search.trim()) params.search = search.trim();
-      const res = await api.post('/violations/archive-queue', null, { params });
-      const d = res.data?.data || {};
-      const archived = d.archivedCount ?? 0;
-      setScreenshotModal('');
-      revokeAllEvidenceThumbs();
-      setEvidenceSuccess(
-        `Cleared ${archived} incident(s) from the active review queue and Officer Dashboard. Underlying audit records and original review statuses remain preserved.`
-      );
-      setShowClearQueueModal(false);
-      await loadData();
-    } catch (err) {
-      setEvidenceError(err.message || 'Failed to clear active incident queue.');
-      setShowClearQueueModal(false);
-    } finally {
-      setClearingQueue(false);
     }
   };
 
@@ -447,42 +437,22 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
 
             <button
               type="button"
-              disabled={totalAvailableImages === 0}
+              disabled={clearableCount === 0 || clearingAllImages}
               onClick={() => {
                 setEvidenceError('');
                 setEvidenceSuccess('');
                 setShowClearAllImagesModal(true);
               }}
               title={
-                totalAvailableImages === 0
-                  ? 'No evidence image files found in this scope'
+                clearableCount === 0
+                  ? 'No evidence images or stale evidence rows found in this scope'
                   : hasActiveFilters
-                  ? `Clear ${totalAvailableImages} evidence image file(s) matching current filters`
-                  : `Clear all ${totalAvailableImages} evidence image file(s)` + (orphanedFilesCount > 0 ? ` (${orphanedFilesCount} orphaned)` : '')
+                  ? `Clear ${clearableCount} evidence item(s) and remove their rows from the dashboard`
+                  : `Clear all ${clearableCount} evidence item(s) and remove their rows from the dashboard` + (orphanedFilesCount > 0 ? ` (${orphanedFilesCount} orphaned)` : '')
               }
               className="btn-secondary text-xs text-danger border-red-300 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50 shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Clear Evidence Images ({totalAvailableImages})
-            </button>
-
-            <button
-              type="button"
-              disabled={activeViolations.length === 0}
-              onClick={() => {
-                setEvidenceError('');
-                setEvidenceSuccess('');
-                setShowClearQueueModal(true);
-              }}
-              title={
-                activeViolations.length === 0
-                  ? 'No active incidents in the review queue'
-                  : hasActiveFilters
-                  ? `Clear ${activeViolations.length} active incident(s) matching current filters from queue & Officer Dashboard`
-                  : `Clear all ${activeViolations.length} active incident(s) from queue & Officer Dashboard while preserving audit records`
-              }
-              className="btn-secondary text-xs text-warning border-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-50 shrink-0"
-            >
-              <Archive className="w-3.5 h-3.5" /> Clear Active Queue ({activeViolations.length})
+              <Trash2 className="w-3.5 h-3.5" /> Clear Evidence Images ({clearableCount})
             </button>
           </div>
 
@@ -606,15 +576,6 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" /> Review Incident
                             </button>
-                            <button
-                              type="button"
-                              disabled={archivingSingleId === v.id}
-                              onClick={() => handleArchiveSingle(v)}
-                              title="Clear from active review queue and Officer Dashboard (preserves audit record)"
-                              className="btn-secondary text-xs py-1 px-2.5 min-h-[30px] text-warning border-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-50"
-                            >
-                              <Archive className="w-3.5 h-3.5" /> Clear
-                            </button>
                           </div>
                         </td>
                       </tr>
@@ -736,44 +697,6 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         </div>
       )}
 
-      {showClearQueueModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="enterprise-card max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-2">
-              <h3 className="font-semibold text-base text-warning flex items-center gap-2">
-                <Archive className="w-4 h-4" /> Clear Active Review Queue
-              </h3>
-              <button type="button" onClick={() => setShowClearQueueModal(false)}><X className="w-5 h-5" /></button>
-            </div>
-            <div className="text-xs text-ink-muted space-y-2 leading-relaxed">
-              <p>
-                This will clear <strong>{activeViolations.length}</strong> active incident(s)
-                {hasActiveFilters ? ' matching your currently applied filters' : ''} from the{' '}
-                <strong>Violations &amp; Reports</strong> queue and the Officer Dashboard&apos;s{' '}
-                <strong>Recent Proctoring Activities</strong> widget.
-              </p>
-              <p>
-                Underlying database records, timestamps, and original review statuses remain{' '}
-                <strong>preserved</strong> for institutional audit history. Incidents are not marked as confirmed or dismissed.
-              </p>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowClearQueueModal(false)} className="btn-secondary text-xs" disabled={clearingQueue}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={confirmClearActiveQueue}
-                disabled={clearingQueue}
-                className="btn-primary bg-amber-600 hover:bg-amber-700 border-amber-700 text-xs"
-              >
-                <Archive className="w-3.5 h-3.5" /> {clearingQueue ? 'Clearing...' : `Clear ${activeViolations.length} Incident(s)`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {showClearAllImagesModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="enterprise-card max-w-md w-full p-6 space-y-4">
@@ -785,13 +708,13 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
             </div>
             <div className="text-xs text-ink-muted space-y-2 leading-relaxed">
               <p>
-                This will permanently delete <strong>{totalAvailableImages}</strong> evidence image file(s)
-                {hasActiveFilters ? ' matching your currently applied filters.' : ' across all evidence storage directories.'}
+                This will permanently delete <strong>{totalAvailableImages}</strong> stored evidence image file(s) and remove <strong>{activeQueueCount}</strong> active incident row(s) (including rows with no image) from the Violations &amp; Reports dashboard
+                {hasActiveFilters ? ' matching your currently applied filters.' : '.'}
                 {orphanedFilesCount > 0 && ` (Includes ${orphanedFilesCount} orphaned file(s) with no active database reference.)`}
               </p>
               <p>
-                Examination records, student accounts, and all violation metadata/timestamps will remain <strong>intact</strong>.
-                {hasActiveFilters && ' Evidence images outside your current filter scope will not be affected.'}
+                Examination records, student answers, results, and underlying audit metadata will remain <strong>intact</strong>.
+                {hasActiveFilters && ' Evidence items outside your current filter scope will not be affected.'}
               </p>
             </div>
             <div className="flex justify-end gap-2">
@@ -799,7 +722,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
                 Cancel
               </button>
               <button type="button" onClick={confirmClearAllImages} disabled={clearingAllImages} className="btn-primary bg-red-600 hover:bg-red-700 border-red-700 text-xs">
-                <Trash2 className="w-3.5 h-3.5" /> {clearingAllImages ? 'Clearing...' : `Clear ${totalAvailableImages} Image(s)`}
+                <Trash2 className="w-3.5 h-3.5" /> {clearingAllImages ? 'Clearing...' : `Clear ${clearableCount} Item(s)`}
               </button>
             </div>
           </div>

@@ -7,7 +7,8 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "exam_results", indexes = {
-    @Index(name = "idx_result_student_exam", columnList = "student_id, examination_id")
+    @Index(name = "idx_result_student_exam", columnList = "student_id, examination_id"),
+    @Index(name = "idx_result_exam_pub", columnList = "examination_id, publication_status")
 })
 public class ExamResult {
 

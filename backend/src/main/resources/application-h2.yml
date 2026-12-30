@@ -10,3 +10,12 @@ spring:
     properties:
       hibernate:
         dialect: org.hibernate.dialect.H2Dialect
+  mail:
+    username: ""
+    password: ""
+app:
+  mail:
+    from-email: ""
+    require-smtp: false
+  proctoring:
+    require-face-verification: false

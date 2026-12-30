@@ -175,7 +175,8 @@ class AutomaticExamSchedulingTest {
                                 "cameraActive", true,
                                 "microphoneActive", true,
                                 "screenShareActive", true,
-                                "screenShareSessionToken", ssToken
+                                "screenShareSessionToken", ssToken,
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isBadRequest());
 
@@ -222,7 +223,8 @@ class AutomaticExamSchedulingTest {
                                 "cameraActive", true,
                                 "microphoneActive", true,
                                 "screenShareActive", true,
-                                "screenShareSessionToken", ssToken
+                                "screenShareSessionToken", ssToken,
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -257,15 +259,16 @@ class AutomaticExamSchedulingTest {
         ExamResult result = resultRepository.findByAttemptId(attemptId).orElseThrow();
         assertThat(result.getAnsweredQuestions()).isEqualTo(1);
 
-        // 5. Student cannot enter or submit after deadline
+        // 5. Student cannot re-enter an already AUTO_SUBMITTED exam after deadline (409 Conflict)
         mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", diyaToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "instructionsAgreed", true
                         ))))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isConflict());
 
         // 6. Publishing an exam whose window already started (start < now < end) starts immediately as ACTIVE
         MvcResult livePubRes = mockMvc.perform(post("/api/examinations")

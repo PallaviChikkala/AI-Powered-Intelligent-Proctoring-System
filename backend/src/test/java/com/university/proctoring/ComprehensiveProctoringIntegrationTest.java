@@ -17,6 +17,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -35,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ComprehensiveProctoringIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
@@ -63,7 +65,7 @@ class ComprehensiveProctoringIntegrationTest {
             h.createCell(0).setCellValue("CGPA");
             h.createCell(1).setCellValue("Email Address");
             h.createCell(2).setCellValue("PWD Status");
-            h.createCell(3).setCellValue("Registration Number");
+            h.createCell(3).setCellValue("Roll Number");
             h.createCell(4).setCellValue("Student Name");
             h.createCell(5).setCellValue("Gender");
             h.createCell(6).setCellValue("Branch");
@@ -216,8 +218,11 @@ class ComprehensiveProctoringIntegrationTest {
                 .toList();
 
         try {
-            // Activate batch transactionally
-            mockMvc.perform(post("/api/master-sheets/" + batchId + "/activate").header("Authorization", officerToken))
+            // Activate batch transactionally with required officer password verification
+            mockMvc.perform(post("/api/master-sheets/" + batchId + "/activate")
+                            .header("Authorization", officerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"officerPassword\":\"Officer@123\"}"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.status").value("ACTIVE"))
                     .andExpect(jsonPath("$.data.savedRows").value(1));
@@ -268,7 +273,7 @@ class ComprehensiveProctoringIntegrationTest {
             mockMvc.perform(post("/api/auth/student/login")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"email\":\"aarav.sharma@student.university.edu\",\"password\":\"Student@123\"}"))
-                    .andExpect(status().isBadRequest());
+                    .andExpect(status().isForbidden());
 
             // Protected student API also rejects revoked student token
             String revokedAaravToken = bearerForEmail("aarav.sharma@student.university.edu");
@@ -288,7 +293,10 @@ class ComprehensiveProctoringIntegrationTest {
                     .andExpect(status().isBadRequest());
 
             // Re-activating same batch preserves Meera's changed password (does NOT reset it)
-            mockMvc.perform(post("/api/master-sheets/" + batchId + "/activate").header("Authorization", officerToken))
+            mockMvc.perform(post("/api/master-sheets/" + batchId + "/activate")
+                            .header("Authorization", officerToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"officerPassword\":\"Officer@123\"}"))
                     .andExpect(status().isOk());
 
             mockMvc.perform(post("/api/auth/student/login")
@@ -296,16 +304,18 @@ class ComprehensiveProctoringIntegrationTest {
                             .content("{\"email\":\"meera.k@student.university.edu\",\"password\":\"MeeraStrong@2026\"}"))
                     .andExpect(status().isOk());
 
-            // Duplicate registration for already-provisioned master-sheet student is rejected
+            // Student self-registration is disabled even for already-provisioned master-sheet students (403 Forbidden)
             mockMvc.perform(post("/api/auth/student/register")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"fullName\":\"Meera Krishnan\",\"studentCode\":\"UNI2026CS099\",\"email\":\"meera.k@student.university.edu\",\"department\":\"Computer Science & Engineering\",\"password\":\"Secret123\"}"))
-                    .andExpect(status().isConflict());
+                    .andExpect(status().isForbidden());
         } finally {
             // Restore original seeded active batch and student accounts for sibling tests
             if (previousActiveBatchId != null) {
                 mockMvc.perform(post("/api/master-sheets/" + previousActiveBatchId + "/activate")
-                        .header("Authorization", officerToken));
+                        .header("Authorization", officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"officerPassword\":\"Officer@123\"}"));
             }
             for (Long sid : previouslyActiveStudentIds) {
                 studentRepository.findById(sid).ifPresent(s -> {
@@ -426,7 +436,7 @@ class ComprehensiveProctoringIntegrationTest {
                                 Map.entry("maxTabSwitches", 2),
                                 Map.entry("releaseResultsAutomatically", false),
                                 Map.entry("questionIds", List.of(cbQId, tfQId, saQId)),
-                                Map.entry("eligibleStudentIds", List.of(diya.getId()))
+                                Map.entry("eligibilityFilterJson", "{\"gender\":\"Female\",\"minCgpa\":\"9.0\"}")
                         ))))
                 .andExpect(status().isCreated())
                 .andReturn();
@@ -444,7 +454,7 @@ class ComprehensiveProctoringIntegrationTest {
         mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", aaravToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"examinationId\":" + examId + ",\"studentId\":" + aarav.getId() + ",\"screenShareActive\":true}"))
+                        .content("{\"examinationId\":" + examId + ",\"studentId\":" + aarav.getId() + ",\"screenShareActive\":true,\"instructionsAgreed\":true}"))
                 .andExpect(status().isForbidden());
 
         // Eligible student (Diya) initializes mandatory screen sharing
@@ -484,7 +494,8 @@ class ComprehensiveProctoringIntegrationTest {
                                 "studentId", diya.getId(),
                                 "idVerified", true,
                                 "screenShareActive", true,
-                                "screenShareSessionToken", ssToken
+                                "screenShareSessionToken", ssToken,
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isBadRequest());
 
@@ -516,7 +527,8 @@ class ComprehensiveProctoringIntegrationTest {
                                 "studentId", diya.getId(),
                                 "idVerified", true,
                                 "screenShareActive", true,
-                                "screenShareSessionToken", ssToken
+                                "screenShareSessionToken", ssToken,
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.questions.length()").value(3))
@@ -540,7 +552,7 @@ class ComprehensiveProctoringIntegrationTest {
                         .content("{\"questionId\":" + saQId + ",\"submittedTextAnswer\":\"Separate chaining with linked lists.\"}"))
                 .andExpect(status().isOk());
 
-        // Tab switch #1 (below limit 2 -> warns, stays IN_PROGRESS), #2 -> AUTO_SUBMITTED!
+        // Tab switch #1 (below limit 2 -> warns, stays IN_PROGRESS)
         mockMvc.perform(post("/api/proctoring/tab-switches")
                         .header("Authorization", diyaToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -549,6 +561,10 @@ class ComprehensiveProctoringIntegrationTest {
                 .andExpect(jsonPath("$.data.autoSubmitted").value(false))
                 .andExpect(jsonPath("$.data.incidentNumber").value(1));
 
+        // Advance past the intentional 2-second burst-deduplication window so switch #2 is a distinct incident
+        Thread.sleep(2200L);
+
+        // Tab switch #2 (reaches configured limit 2 -> AUTO_SUBMITTED!)
         mockMvc.perform(post("/api/proctoring/tab-switches")
                         .header("Authorization", diyaToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -645,7 +661,7 @@ class ComprehensiveProctoringIntegrationTest {
         MvcResult attRes = mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", diyaToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"examinationId\":" + examId + ",\"studentId\":" + diya.getId() + "}"))
+                        .content("{\"examinationId\":" + examId + ",\"studentId\":" + diya.getId() + ",\"instructionsAgreed\":true}"))
                 .andExpect(status().isOk())
                 .andReturn();
         long attemptId = objectMapper.readTree(attRes.getResponse().getContentAsString()).path("data").path("attemptId").asLong();

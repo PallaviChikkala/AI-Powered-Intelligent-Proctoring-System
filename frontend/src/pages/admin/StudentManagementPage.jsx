@@ -14,6 +14,7 @@ import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
 import StatCard from '../../components/StatCard';
+import StudentPhotoManagementCard from '../../components/admin/StudentPhotoManagementCard';
 
 export default function StudentManagementPage() {
   const { refreshStudents } = usePortal();
@@ -253,7 +254,7 @@ export default function StudentManagementPage() {
 
   // Centered, balanced responsive Student Eligibility Register view — NO student table or individual details
   return (
-    <div className="w-full max-w-5xl mx-auto space-y-6">
+    <div className="w-full max-w-7xl mx-auto space-y-6">
       <PageHeader
         eyebrow="Access Control"
         title="Master Sheet Management"
@@ -303,6 +304,7 @@ export default function StudentManagementPage() {
         </div>
       )}
 
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
       <div className="enterprise-card p-6 sm:p-8 space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
           <div className="space-y-1 text-xs text-ink-muted">
@@ -354,6 +356,17 @@ export default function StudentManagementPage() {
         <p className="text-xs text-ink-muted leading-relaxed border-t border-border pt-4">
           Excel files must contain <strong>Name</strong>, <strong>Roll Number</strong>, and <strong>Email</strong> columns (in any order). All additional columns (including <strong>Registration Number</strong> and custom columns) are preserved automatically. Historical examination records are never deleted by uploading or resetting the Master Sheet.
         </p>
+      </div>
+
+      {/* Student Photo Management Card — placed directly inside Officer Portal → Master Sheet page */}
+      <StudentPhotoManagementCard
+        unlockToken={unlockToken}
+        masterSheetConfigured={status.configured}
+        onSessionExpired={() => {
+          setUnlockToken('');
+          setUnlockError('Your session expired. Please enter your officer password again.');
+        }}
+      />
       </div>
 
       {/* Reset Student Eligibility Register Confirmation Modal */}

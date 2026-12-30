@@ -102,7 +102,8 @@ class ViolationQueueSyncIntegrationTest {
                 .andExpect(jsonPath("$.data.recentIncidents.length()").value(4))
                 .andExpect(jsonPath("$.data.totalFlaggedIncidents").value(totalBefore + 4));
 
-        // Step 2: Clearing evidence images removes images ONLY; incidents stay active & pending on Officer Dashboard
+        // Step 2: Single Clear Evidence Images action removes images AND archives active queue rows
+        // (preserving all historical audit rows with archived=true).
         mockMvc.perform(delete("/api/violations/evidence")
                         .param("confirm", "CLEAR_ALL")
                         .header("Authorization", officerToken))
@@ -117,31 +118,27 @@ class ViolationQueueSyncIntegrationTest {
 
         mockMvc.perform(get("/api/admin/dashboard").header("Authorization", officerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.pendingViolationReviews").value(4))
-                .andExpect(jsonPath("$.data.recentIncidents.length()").value(4));
+                .andExpect(jsonPath("$.data.pendingViolationReviews").value(0))
+                .andExpect(jsonPath("$.data.recentIncidents").isEmpty())
+                .andExpect(jsonPath("$.data.totalFlaggedIncidents").value(totalBefore + 4));
 
         // Step 3: Archive queue without confirm token is rejected
         mockMvc.perform(post("/api/violations/archive-queue").header("Authorization", officerToken))
                 .andExpect(status().isBadRequest());
 
-        // Step 4: Single-incident archive removes only that 1 incident from dashboard
-        mockMvc.perform(post("/api/violations/" + four.get(0).getId() + "/archive")
+        // Step 4: Verify cleared rows are preserved in archived audit history
+        mockMvc.perform(get("/api/violations")
+                        .param("archived", "true")
                         .header("Authorization", officerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.archivedFromQueue").value(true))
-                .andExpect(jsonPath("$.data.reviewStatus").value("PENDING_REVIEW"));
+                .andExpect(jsonPath("$.data.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(4)));
 
-        mockMvc.perform(get("/api/admin/dashboard").header("Authorization", officerToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.pendingViolationReviews").value(3))
-                .andExpect(jsonPath("$.data.recentIncidents.length()").value(3));
-
-        // Step 5: Archive remaining active queue (3 incidents)
+        // Step 5: Archive queue is idempotent (0 remaining active rows)
         mockMvc.perform(post("/api/violations/archive-queue")
                         .param("confirm", "CLEAR_QUEUE")
                         .header("Authorization", officerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.archivedCount").value(3))
+                .andExpect(jsonPath("$.data.archivedCount").value(0))
                 .andExpect(jsonPath("$.data.remainingActiveCount").value(0))
                 .andExpect(jsonPath("$.data.remainingPendingCount").value(0))
                 .andExpect(jsonPath("$.data.totalHistoricalCount").value(totalBefore + 4));

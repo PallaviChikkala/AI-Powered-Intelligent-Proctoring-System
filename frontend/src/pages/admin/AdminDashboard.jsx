@@ -117,7 +117,7 @@ export default function AdminDashboard() {
             {getTimeGreeting()}, Officer
           </p>
           <h2 className="text-xl sm:text-2xl font-bold text-ink tracking-tight mt-0.5">
-            University Placement &amp; Assessment Control Center
+            NEXA — Examination and AI Monitoring Control Center
           </h2>
           <p className="text-xs sm:text-sm text-ink-muted mt-1">
             {summary.totalExaminations} configured assessments &bull; {summary.totalAttempts} examination attempts &bull;{' '}

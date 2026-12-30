@@ -18,11 +18,7 @@ import {
 import { api } from '../../api/client';
 import { usePortal } from '../../context/PortalContext';
 import StatusBadge from '../../components/StatusBadge';
-
-function isFinalizedAttempt(status) {
-  const s = String(status || '').toUpperCase();
-  return s === 'SUBMITTED' || s === 'AUTO_SUBMITTED' || s === 'EXPIRED' || s === 'COMPLETED' || s === 'FINALIZED';
-}
+import { getFinalizedAttemptLabel, isFinalizedAttemptStatus } from '../../utils/attemptStatus';
 
 function getTimeGreeting() {
   const hr = new Date().getHours();
@@ -247,7 +243,7 @@ export default function StudentDashboard() {
 
           {(() => {
             const visibleExams = [...activeExaminations, ...upcomingExaminations].filter(
-              (exam) => !isFinalizedAttempt(exam.attemptStatus)
+              (exam) => !isFinalizedAttemptStatus(exam.attemptStatus)
             );
             return visibleExams.length === 0 ? (
               <div className="p-5 rounded-lg bg-surface-alt border border-border text-xs text-ink-muted text-center">
@@ -279,9 +275,9 @@ export default function StudentDashboard() {
                       </div>
                     </div>
 
-                    {isFinalizedAttempt(exam.attemptStatus) ? (
+                    {isFinalizedAttemptStatus(exam.attemptStatus) ? (
                       <span className="inline-flex items-center justify-center w-full text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
-                        {exam.attemptStatus === 'AUTO_SUBMITTED' ? 'Auto-submitted' : exam.attemptStatus === 'EXPIRED' ? 'Expired' : 'Submitted'}
+                        {getFinalizedAttemptLabel(exam.attemptStatus)}
                       </span>
                     ) : exam.attemptStatus === 'IN_PROGRESS' && exam.attemptId ? (
                       <Link to={`/student/exam/${exam.attemptId}`} className="btn-primary w-full text-xs py-1.5 min-h-[34px]">

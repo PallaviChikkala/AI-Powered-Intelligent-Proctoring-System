@@ -26,6 +26,12 @@ import {
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
 import SubmissionSummaryCard from '../../components/SubmissionSummaryCard';
+import { getFinalizedAttemptLabel, isFinalizedAttemptStatus } from '../../utils/attemptStatus';
+import {
+  acquireExamLockdown,
+  getLockdownCapabilities,
+  releaseExamLockdown
+} from '../../utils/fullscreenLock';
 
 export default function ExamReadinessPage() {
   const { examId } = useParams();
@@ -51,12 +57,22 @@ export default function ExamReadinessPage() {
   const [exam, setExam] = useState(null);
   const [submittedSummary, setSubmittedSummary] = useState(null);
   const [preExamStatus, setPreExamStatus] = useState(null);
-  const [sebStatus, setSebStatus] = useState(null);
   const [aiReadiness, setAiReadiness] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
+  const [agreeingInstructions, setAgreeingInstructions] = useState(false);
+  const [showFaceVerification, setShowFaceVerification] = useState(false);
+  const [faceVerifying, setFaceVerifying] = useState(false);
+  const [faceMessage, setFaceMessage] = useState('');
+  const [faceStatus, setFaceStatus] = useState('NOT_STARTED');
+  const [faceCameraError, setFaceCameraError] = useState('');
+  const [faceAttemptsUsed, setFaceAttemptsUsed] = useState(0);
+  const [liveGuide, setLiveGuide] = useState({ ready: true, status: 'CHECKING', message: 'Align your face inside the oval guide and look straight ahead.' });
+  const liveGuideInFlightRef = useRef(false);
+  const [lockdownCapabilities] = useState(() => getLockdownCapabilities());
+  const faceVideoRef = useRef(null);
   const aiHealthFailuresRef = useRef(0);
   const battery = useBatteryStatus();
 
@@ -108,20 +124,27 @@ export default function ExamReadinessPage() {
     if (!selectedStudentId) return;
     if (!silent) setLoading(true);
     try {
-      const [examRes, preRes, sebRes, healthRes] = await Promise.all([
+      const [examRes, preRes, healthRes] = await Promise.all([
         api.get(`/examinations/${examId}`),
         api.get('/proctoring/pre-exam/status', {
           params: { examinationId: examId, studentId: selectedStudentId }
         }),
-        api.get(`/seb/status/${examId}`).catch(() => null),
         api.get('/health').catch(() => null)
       ]);
       const ex = examRes.data?.data;
       const pre = preRes.data?.data || null;
       setExam(ex);
       setPreExamStatus(pre);
-      setSebStatus(sebRes?.data?.data || null);
-      if (ex?.attemptStatus === 'SUBMITTED' || ex?.attemptStatus === 'AUTO_SUBMITTED') {
+      if (pre) {
+        if (pre.faceVerificationStatus) setFaceStatus(pre.faceVerificationStatus);
+        if (pre.faceVerificationMessage) setFaceMessage(pre.faceVerificationMessage);
+        if (typeof pre.faceVerificationAttempts === 'number') setFaceAttemptsUsed(pre.faceVerificationAttempts);
+        // Show complete examination instructions FIRST (before readiness checks) if not yet agreed
+        if (!pre.instructionsAgreed && !pre.attemptFinalized && ex?.status !== 'COMPLETED' && ex?.status !== 'CLOSED' && ex?.status !== 'EXPIRED') {
+          setShowInstructions(true);
+        }
+      }
+      if (isFinalizedAttemptStatus(ex?.attemptStatus) || pre?.attemptFinalized) {
         api.get(`/students/${selectedStudentId}/history`)
           .then((hRes) => {
             const match = (hRes.data?.data || []).find(
@@ -251,7 +274,65 @@ export default function ExamReadinessPage() {
     if (screenVideoRef.current && screenStreamRef.current) {
       screenVideoRef.current.srcObject = screenStreamRef.current;
     }
-  }, [cameraActive, screenActive]);
+    if (faceVideoRef.current && cameraStreamRef.current) {
+      faceVideoRef.current.srcObject = cameraStreamRef.current;
+      faceVideoRef.current.play?.().catch(() => {});
+    }
+  }, [cameraActive, screenActive, showFaceVerification]);
+
+  // Ensure webcam stream is active when entering the Live Face Identity Verification step
+  useEffect(() => {
+    if (showFaceVerification) {
+      ensureFaceCameraStream();
+    }
+  }, [showFaceVerification]);
+
+  // Live face positioning, lighting, distance, tilt, and blur feedback loop
+  useEffect(() => {
+    if (!showFaceVerification) return undefined;
+    const verifiedNow = Boolean(preExamStatus?.faceVerified) || faceStatus === 'VERIFIED' || faceStatus === 'OFFICER_APPROVED';
+    if (verifiedNow) return undefined;
+    let cancelled = false;
+    const canvas = document.createElement('canvas');
+
+    const pollQuality = async () => {
+      if (cancelled || liveGuideInFlightRef.current || faceVerifying) return;
+      const video = faceVideoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      liveGuideInFlightRef.current = true;
+      try {
+        const w = Math.min(480, video.videoWidth);
+        const h = Math.round((w / video.videoWidth) * video.videoHeight);
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
+        if (!blob || cancelled) return;
+        const fd = new FormData();
+        fd.append('file', blob, 'guide.jpg');
+        const res = await api.post('/face-verification/check-quality', fd, { timeout: 6000 });
+        const d = res.data?.data;
+        if (!cancelled && d) {
+          setLiveGuide({
+            ready: Boolean(d.ready),
+            status: d.status || 'UNKNOWN',
+            message: d.message || 'Align your face inside the oval guide and look straight ahead.'
+          });
+        }
+      } catch {
+        // Ignore transient guide preview errors without blocking capture
+      } finally {
+        liveGuideInFlightRef.current = false;
+      }
+    };
+
+    const timer = setInterval(pollQuality, 1400);
+    setTimeout(pollQuality, 500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [showFaceVerification, faceStatus, preExamStatus?.faceVerified, faceVerifying]);
 
   // Keep pre-exam screen-share session alive while waiting so backend timeout never fires a phantom 1/5 warning on entry
   useEffect(() => {
@@ -487,16 +568,140 @@ export default function ExamReadinessPage() {
         screenVideoRef.current.srcObject = stream;
       }
       await loadReadinessData(true);
+      // Immediately surface the large Examination Instructions card after screen sharing is activated & verified
+      if (!preExamStatus?.instructionsAgreed) {
+        setShowInstructions(true);
+        setShowFaceVerification(false);
+      } else if (preExamStatus?.faceVerificationRequired && !preExamStatus?.faceVerified) {
+        setShowFaceVerification(true);
+      }
     } catch (err) {
       setScreenStream(null);
       setScreenError(err.message || 'Screen-sharing permission was cancelled or denied.');
     }
   };
 
+  const handleAgreeInstructions = async () => {
+    setAgreeingInstructions(true);
+    setError('');
+    try {
+      const res = await api.post('/proctoring/pre-exam/instructions/agree', null, {
+        params: { examinationId: examId }
+      });
+      const updated = res.data?.data || preExamStatus;
+      setPreExamStatus(updated);
+      setShowInstructions(false);
+      // Advance to the 4-step readiness checklist if checks are not yet complete
+      if (!allReady) {
+        return;
+      }
+      if (updated?.faceVerificationRequired && !updated?.faceVerified) {
+        setFaceCameraError('');
+        setShowFaceVerification(true);
+        return;
+      }
+      await handleStartExamination();
+    } catch (err) {
+      setError(err.message || 'Unable to save instructions agreement.');
+    } finally {
+      setAgreeingInstructions(false);
+    }
+  };
+
+  const ensureFaceCameraStream = async () => {
+    setFaceCameraError('');
+    const existing = cameraStreamRef.current;
+    if (existing && existing.getVideoTracks().some((t) => t.readyState === 'live')) {
+      if (faceVideoRef.current && faceVideoRef.current.srcObject !== existing) {
+        faceVideoRef.current.srcObject = existing;
+        await faceVideoRef.current.play?.().catch(() => {});
+      }
+      return existing;
+    }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Camera access is required for identity verification. Please enable your camera.');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+      setCameraStream(stream);
+      if (faceVideoRef.current) {
+        faceVideoRef.current.srcObject = stream;
+        await faceVideoRef.current.play?.().catch(() => {});
+      }
+      return stream;
+    } catch {
+      setFaceCameraError('Camera access is required for identity verification. Please enable your camera.');
+      return null;
+    }
+  };
+
+  const handleCaptureAndVerifyFace = async () => {
+    setFaceVerifying(true);
+    setError('');
+    setFaceMessage('');
+    try {
+      const stream = await ensureFaceCameraStream();
+      if (!stream) {
+        return;
+      }
+      const video = faceVideoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth) {
+        setFaceCameraError('Camera feed is still initializing. Please wait a moment and try again.');
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!blob) {
+        setFaceMessage('Your face could not be detected clearly. Please adjust your camera and try again.');
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append('examinationId', String(examId));
+      fd.append('file', blob, 'live_capture.jpg');
+
+      const res = await api.post('/face-verification/verify', fd);
+      const result = res.data?.data || {};
+      const verified = Boolean(result.verified) || result.status === 'VERIFIED' || result.status === 'OFFICER_APPROVED';
+      setFaceStatus(verified ? 'VERIFIED' : (result.status || 'FAILED'));
+      setFaceMessage(
+        verified
+          ? 'Identity Verified Successfully'
+          : (result.message || 'Identity verification could not be completed. Please try again.')
+      );
+      if (typeof result.attemptsUsed === 'number') setFaceAttemptsUsed(result.attemptsUsed);
+      if (verified) {
+        // Persist verified state immediately without requiring any extra capture or duplicate check
+        setPreExamStatus((prev) => (prev ? { ...prev, faceVerified: true, faceVerificationStatus: 'VERIFIED', faceVerificationMessage: 'Identity Verified Successfully' } : prev));
+      }
+      await loadReadinessData(true);
+    } catch (err) {
+      setFaceMessage(err.message || 'Identity verification could not be completed. Please try again or contact the examination officer.');
+    } finally {
+      setFaceVerifying(false);
+    }
+  };
+
   const handleStartExamination = async () => {
     setStarting(true);
     setError('');
+    let acquiredLock = false;
     try {
+      // Acquire fullscreen (navigationUI: 'hide') and Keyboard Lock API BEFORE starting the exam timer!
+      const lockRes = await acquireExamLockdown({ requireFullscreen: true });
+      if (!lockRes.ok) {
+        setError(
+          `Fullscreen mode is required before starting the examination. ${lockRes.error || 'Please allow fullscreen and click again.'}`
+        );
+        return;
+      }
+      acquiredLock = true;
+
       const res = await api.post('/exam-attempts/start', {
         examinationId: Number(examId),
         studentId: selectedStudentId,
@@ -514,6 +719,10 @@ export default function ExamReadinessPage() {
       const session = res.data?.data;
       navigate(`/student/exam/${session.attemptId}`);
     } catch (err) {
+      // Never leave student trapped in fullscreen if backend rejects exam start
+      if (acquiredLock) {
+        releaseExamLockdown({ exitFs: true });
+      }
       setError(err.message);
     } finally {
       setStarting(false);
@@ -527,10 +736,9 @@ export default function ExamReadinessPage() {
     return <div className="enterprise-card p-5 text-danger text-sm">{error || 'Examination or student record unavailable.'}</div>;
   }
 
-  // Never show readiness/media verification for already-submitted or expired exams
-  if (exam.attemptStatus === 'SUBMITTED' || exam.attemptStatus === 'AUTO_SUBMITTED' || exam.attemptStatus === 'EXPIRED') {
+  // Never show readiness/media verification for already-submitted, auto-submitted, terminated, or expired exams
+  if (isFinalizedAttemptStatus(exam.attemptStatus) || preExamStatus?.attemptFinalized) {
     stopAllStreams();
-    const isAuto = exam.attemptStatus === 'AUTO_SUBMITTED';
     return (
       <div className="enterprise-card p-8 max-w-lg mx-auto space-y-4">
         <div className="text-center space-y-1.5">
@@ -538,8 +746,10 @@ export default function ExamReadinessPage() {
           <h2 className="text-lg font-semibold text-ink">
             {exam.attemptStatus === 'EXPIRED'
               ? 'Examination Expired'
-              : isAuto
-              ? 'Examination automatically submitted'
+              : exam.attemptStatus === 'TERMINATED'
+              ? 'Examination Terminated'
+              : exam.attemptStatus === 'AUTO_SUBMITTED'
+              ? 'Examination Automatically Submitted'
               : 'Exam Submitted Successfully'}
           </h2>
         </div>
@@ -557,7 +767,7 @@ export default function ExamReadinessPage() {
           />
         )}
         <p className="text-xs text-ink-muted text-center">
-          All proctoring and media monitoring for this examination have stopped.
+          All proctoring and media monitoring for this examination have stopped. This examination is permanently closed.
         </p>
         <div className="flex justify-center gap-3">
           <button type="button" onClick={() => navigate('/student/results')} className="btn-primary text-xs">
@@ -607,14 +817,19 @@ export default function ExamReadinessPage() {
   const canEnterExamNow =
     allReady && aiDetectorsReady && !waitingForStart && !examClosed && effectiveStatus === 'ACTIVE';
 
-  // Step 2 & Step 3: Mandatory Examination Instructions + explicit "OK, I Agree" before starting timer/attempt
-  if (showInstructions && canEnterExamNow) {
+  const instructionsAgreedPersisted = Boolean(preExamStatus?.instructionsAgreed);
+  const faceVerificationRequired = Boolean(preExamStatus?.faceVerificationRequired);
+  const faceVerifiedPersisted = !faceVerificationRequired || Boolean(preExamStatus?.faceVerified);
+
+  // Dedicated Live Face Identity Verification Screen (shown AFTER Instructions "I Agree & Continue" and BEFORE questions/timer start!)
+  if (showFaceVerification && allReady && !waitingForStart && !examClosed && effectiveStatus === 'ACTIVE' && instructionsAgreedPersisted) {
+    const verifiedNow = Boolean(preExamStatus?.faceVerified) || faceStatus === 'VERIFIED' || faceStatus === 'OFFICER_APPROVED';
     return (
       <div className="max-w-3xl mx-auto space-y-5">
         <PageHeader
-          eyebrow={`${exam.examCode} • Examination Instructions`}
-          title={exam.title}
-          description="Read all examination rules carefully before agreeing and starting your timed attempt."
+          eyebrow={`${exam.examCode} • Identity Verification`}
+          title="Verify Your Identity"
+          description="Position your face directly towards the camera. Keep your head straight, look at the camera, and ensure your face is clearly visible in good lighting. Avoid tilting or turning your head during capture."
         />
 
         {error && (
@@ -623,72 +838,281 @@ export default function ExamReadinessPage() {
           </div>
         )}
 
-        <div className="enterprise-card p-5 sm:p-6 space-y-5 text-sm">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="p-3 rounded-lg bg-surface-alt border border-border">
-              <span className="text-ink-muted block">Duration</span>
-              <strong className="text-ink text-sm">{exam.durationMinutes} minutes</strong>
-            </div>
-            <div className="p-3 rounded-lg bg-surface-alt border border-border">
-              <span className="text-ink-muted block">Total Marks</span>
-              <strong className="text-ink text-sm">{exam.totalMarks} marks</strong>
-            </div>
-            <div className="p-3 rounded-lg bg-surface-alt border border-border">
-              <span className="text-ink-muted block">Deadline</span>
-              <strong className="text-ink">{new Date(exam.endTime).toLocaleString()}</strong>
-            </div>
+        <div className="enterprise-card p-6 sm:p-7 space-y-5">
+          <div className="rounded-lg border border-primary/30 bg-primary/5 p-3.5 text-xs text-ink flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
+            <span>
+              Your examination timer has <strong>not</strong> started yet. Questions remain locked until identity verification succeeds.
+            </span>
           </div>
 
-          <div className="space-y-2">
-            <h3 className="text-sm font-semibold text-ink">Mandatory Examination &amp; Proctoring Rules</h3>
-            <ul className="list-disc list-inside space-y-1.5 text-xs sm:text-sm text-ink-muted leading-relaxed">
-              <li>Your timer starts only when you click <strong>OK, I Agree</strong> below.</li>
-              <li>The examination will automatically submit when your duration ends or at the scheduled deadline ({new Date(exam.endTime).toLocaleString()}).</li>
-              {exam.requireCamera !== false && <li>Keep your webcam enabled and stay clearly visible throughout the examination.</li>}
-              {exam.requireMicrophone !== false && <li>Keep your microphone active in a quiet environment during the examination.</li>}
-              {exam.requireScreenShare !== false && <li>Keep entire-screen sharing active until you submit the examination.</li>}
-              <li>Do not switch browser tabs, minimize, or leave the examination window. Violations are recorded automatically.</li>
-              <li>Copying, pasting, cutting, and context menus are restricted during the examination.</li>
-              <li>Reaching the maximum warning limit (<strong>5 warnings</strong>) will automatically submit your examination.</li>
-            </ul>
+          {!verifiedNow && (
+            <div className="bg-slate-950 rounded-xl overflow-hidden aspect-video flex items-center justify-center border border-border relative">
+              <video
+                ref={faceVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+              {/* Clear SVG oval camera-positioning guide */}
+              {!faceCameraError && (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <svg viewBox="0 0 400 225" className="w-full h-full">
+                    <defs>
+                      <mask id="faceGuideCutout">
+                        <rect width="400" height="225" fill="white" />
+                        <ellipse cx="200" cy="112" rx="64" ry="82" fill="black" />
+                      </mask>
+                    </defs>
+                    <rect width="400" height="225" fill="rgba(2, 6, 23, 0.42)" mask="url(#faceGuideCutout)" />
+                    <ellipse
+                      cx="200"
+                      cy="112"
+                      rx="64"
+                      ry="82"
+                      fill="none"
+                      stroke={liveGuide.ready ? 'rgba(52, 211, 153, 0.95)' : 'rgba(251, 191, 36, 0.95)'}
+                      strokeWidth="2.5"
+                      strokeDasharray="8 5"
+                    />
+                    <line x1="200" y1="22" x2="200" y2="38" stroke="rgba(255,255,255,0.65)" strokeWidth="1.5" />
+                    <line x1="200" y1="186" x2="200" y2="202" stroke="rgba(255,255,255,0.65)" strokeWidth="1.5" />
+                    <line x1="124" y1="112" x2="140" y2="112" stroke="rgba(255,255,255,0.65)" strokeWidth="1.5" />
+                    <line x1="260" y1="112" x2="276" y2="112" stroke="rgba(255,255,255,0.65)" strokeWidth="1.5" />
+                  </svg>
+                  <span
+                    className={`absolute bottom-3 px-3 py-1 rounded-full text-[11px] font-medium border ${
+                      liveGuide.ready
+                        ? 'bg-emerald-950/80 text-emerald-100 border-emerald-400/40'
+                        : 'bg-amber-950/85 text-amber-100 border-amber-400/40'
+                    }`}
+                  >
+                    {liveGuide.message}
+                  </span>
+                </div>
+              )}
+              {faceCameraError && (
+                <div className="absolute inset-0 bg-slate-950/90 flex items-center justify-center p-4 text-center">
+                  <p className="text-xs text-red-300 font-medium">{faceCameraError}</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {faceMessage && (
+            <div
+              className={`p-4 rounded-xl border text-sm font-semibold flex items-center gap-2.5 ${
+                verifiedNow
+                  ? 'border-emerald-400 bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                  : 'border-amber-400 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+              }`}
+            >
+              {verifiedNow ? (
+                <CheckCircle2 className="w-5 h-5 shrink-0 text-success" />
+              ) : (
+                <AlertCircle className="w-5 h-5 shrink-0 text-warning" />
+              )}
+              <span>{verifiedNow ? 'Identity Verified Successfully' : faceMessage}</span>
+            </div>
+          )}
+
+          {!verifiedNow && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+              <span>
+                Position your face directly towards the camera. Keep your head straight, look at the camera, and ensure your face is clearly visible in good lighting. Avoid tilting or turning your head during capture.
+              </span>
+              {!preExamStatus?.hasOfficialPhoto && (
+                <span className="text-danger font-medium">Official photo not uploaded yet</span>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-border">
+            <button
+              type="button"
+              disabled={faceVerifying || starting}
+              onClick={() => {
+                setShowFaceVerification(false);
+                setError('');
+              }}
+              className="btn-secondary text-xs sm:text-sm"
+            >
+              Back to Checklist
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!verifiedNow && (
+                <button
+                  type="button"
+                  disabled={faceVerifying || !liveGuide.ready}
+                  onClick={handleCaptureAndVerifyFace}
+                  title={!liveGuide.ready ? liveGuide.message : 'Capture & Verify Identity'}
+                  className="btn-primary text-xs sm:text-sm px-6 py-2.5 disabled:opacity-50"
+                >
+                  <Camera className="w-4 h-4" />
+                  {faceVerifying
+                    ? 'Verifying Identity...'
+                    : faceAttemptsUsed > 0
+                    ? 'Retake & Verify Identity'
+                    : 'Capture & Verify Identity'}
+                </button>
+              )}
+
+              {verifiedNow && (
+                <button
+                  type="button"
+                  disabled={starting || !aiDetectorsReady}
+                  onClick={handleStartExamination}
+                  className="btn-primary text-sm px-7 py-3"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  {starting ? 'Starting Examination...' : 'Start Examination'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Step 1: Prominent Dynamic Examination Instructions Card (ALWAYS shown BEFORE readiness checks & exam start!)
+  if ((showInstructions || !instructionsAgreedPersisted) && !examClosed && !isFinalizedAttemptStatus(exam?.attemptStatus) && !preExamStatus?.attemptFinalized) {
+    const maxTabs = exam.maxTabSwitches && exam.maxTabSwitches > 0 ? exam.maxTabSwitches : 3;
+    const autoSubmitOnTabs = String(exam.tabSwitchPolicy || 'AUTO_SUBMIT').toUpperCase() !== 'LOG_ONLY'
+      && String(exam.tabSwitchPolicy || 'AUTO_SUBMIT').toUpperCase() !== 'DISABLED';
+    return (
+      <div className="max-w-4xl mx-auto space-y-6">
+        <PageHeader
+          eyebrow={`${exam.examCode} • Step 1: Mandatory Instructions`}
+          title="Examination Instructions"
+          description="Review the complete examination rules, schedule, and proctoring policies below before proceeding to the readiness check."
+        />
+
+        {error && (
+          <div className="enterprise-card p-3.5 border-danger bg-red-500/10 text-xs text-danger">
+            {error}
+          </div>
+        )}
+
+        <div className="enterprise-card p-6 sm:p-8 space-y-6 border-2 border-primary/30 shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+            <div>
+              <h2 className="text-xl font-bold text-ink">{exam.title}</h2>
+              <p className="text-xs sm:text-sm text-ink-muted mt-0.5">
+                {exam.subject ? `${exam.subject} • ` : ''}Your examination timer has <strong>not</strong> started yet.
+              </p>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-primary/10 text-primary border border-primary/30 text-xs font-semibold">
+              {waitingForStart ? 'Scheduled' : 'Ready for Review'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-sm">
+            <div className="p-3.5 rounded-xl bg-surface-alt border border-border">
+              <span className="text-xs text-ink-muted block">Duration</span>
+              <strong className="text-ink text-base">{exam.durationMinutes} minutes</strong>
+            </div>
+            <div className="p-3.5 rounded-xl bg-surface-alt border border-border">
+              <span className="text-xs text-ink-muted block">Total / Passing Marks</span>
+              <strong className="text-ink text-base">{exam.totalMarks} / {exam.passingMarks ?? 0}</strong>
+            </div>
+            <div className="p-3.5 rounded-xl bg-surface-alt border border-border">
+              <span className="text-xs text-ink-muted block">Start Time</span>
+              <strong className="text-ink text-xs sm:text-sm">{exam.startTime ? new Date(exam.startTime).toLocaleString() : 'Available now'}</strong>
+            </div>
+            <div className="p-3.5 rounded-xl bg-surface-alt border border-border">
+              <span className="text-xs text-ink-muted block">Submission Deadline</span>
+              <strong className="text-ink text-xs sm:text-sm">{exam.endTime ? new Date(exam.endTime).toLocaleString() : '—'}</strong>
+            </div>
           </div>
 
           {exam.instructions && exam.instructions.trim() && (
-            <div className="p-4 rounded-xl bg-surface-alt border border-border space-y-1.5">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                Additional Instructions
-              </h4>
-              <p className="text-xs sm:text-sm text-ink whitespace-pre-line leading-relaxed">
+            <div className="p-5 rounded-xl bg-primary/5 border border-primary/25 space-y-2">
+              <h3 className="text-sm font-bold text-ink uppercase tracking-wide">
+                Examination-Specific Instructions
+              </h3>
+              <p className="text-sm text-ink whitespace-pre-line leading-relaxed">
                 {exam.instructions}
               </p>
             </div>
           )}
 
-          <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>All four readiness verification checks are complete. Your timer has not started yet.</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-xl border border-emerald-400/35 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+                Permitted Activities &amp; Answer Saving
+              </h3>
+              <ul className="list-disc list-inside space-y-1.5 text-xs sm:text-sm text-ink-muted leading-relaxed">
+                <li>Navigate freely between questions and mark questions for review before submitting.</li>
+                <li>Answers save automatically both on your device (IndexedDB) and to the server.</li>
+                <li>If Wi-Fi disconnects, continue answering normally — no violation is recorded for verified disconnection recovery, and answers sync automatically on reconnection.</li>
+                <li>Brief downward glances for rough work on paper are permitted.</li>
+              </ul>
+            </div>
+
+            <div className="p-4 rounded-xl border border-red-400/35 bg-red-50/40 dark:bg-red-950/20 space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-red-800 dark:text-red-300">
+                Prohibited Activities &amp; Consequences
+              </h3>
+              <ul className="list-disc list-inside space-y-1.5 text-xs sm:text-sm text-ink-muted leading-relaxed">
+                <li><strong>Tab Switching:</strong> Leaving the examination tab triggers a violation warning on switches 1 and 2{autoSubmitOnTabs ? `, and automatically submits your examination on switch #${maxTabs}` : ''}.</li>
+                <li><strong>Fullscreen Lockdown:</strong> Do not exit fullscreen (including holding Esc). Exiting fullscreen records a violation and requires restoring fullscreen to continue.</li>
+                <li><strong>Prohibited Items &amp; Assistance:</strong> Mobile phones, additional persons, talking/loud noise, and looking away continuously are strictly prohibited.</li>
+                <li>Copy, paste, cut, and right-click context menus are disabled during the examination.</li>
+              </ul>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+          <div className="space-y-2.5">
+            <h3 className="text-sm font-bold text-ink">Required Monitoring, Warning Limits &amp; Submission Policy</h3>
+            <ul className="list-disc list-inside space-y-1.5 text-sm text-ink-muted leading-relaxed">
+              {exam.requireCamera !== false && <li><strong>Camera &amp; AI Proctoring:</strong> Keep your webcam active; AI monitors face presence, multiple faces, head turns (left/right), eye gaze, and mobile phones.</li>}
+              {exam.requireMicrophone !== false && <li><strong>Microphone:</strong> Keep your microphone active in a quiet room throughout the examination.</li>}
+              {exam.requireScreenShare !== false && <li><strong>Screen Sharing:</strong> Share your entire screen during the readiness check and keep it active until submission.</li>}
+              {faceVerificationRequired && <li><strong>Identity Verification:</strong> Complete official passport-photo face verification after readiness checks and before questions unlock.</li>}
+              <li><strong>Warning Limit:</strong> Reaching <strong>5 total confirmed warnings</strong> automatically submits your examination.</li>
+              <li><strong>Auto-Submission at Deadline:</strong> The examination submits automatically when your duration ends or at {exam.endTime ? new Date(exam.endTime).toLocaleString() : 'the scheduled deadline'}.</li>
+            </ul>
+          </div>
+
+          <div className="rounded-lg border border-border bg-surface-alt/60 p-3.5 text-xs space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-ink">Browser Fullscreen Protection ({lockdownCapabilities.browser})</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  lockdownCapabilities.keyboardLockSupported
+                    ? 'bg-emerald-500/10 text-success border-emerald-400/40'
+                    : 'bg-amber-500/10 text-warning border-amber-400/40'
+                }`}
+              >
+                {lockdownCapabilities.keyboardLockSupported
+                  ? 'Short-Esc Lock Supported'
+                  : 'Fullscreen Monitoring Mode'}
+              </span>
+            </div>
+            <p className="text-[11px] text-ink-muted leading-relaxed">
+              Short Escape presses are blocked where supported by the browser. Holding Escape (~2 seconds) exits fullscreen per browser security policy, but is immediately detected, recorded as a violation, and blocks exam continuation until fullscreen is restored.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-border">
             <button
               type="button"
-              disabled={starting}
-              onClick={() => {
-                setShowInstructions(false);
-                setError('');
-              }}
-              className="btn-secondary text-xs sm:text-sm"
+              onClick={() => navigate('/student/exams')}
+              className="btn-secondary text-sm px-4 py-2.5"
             >
-              Back to Verification
+              Back to Examinations
             </button>
             <button
               type="button"
-              disabled={starting}
-              onClick={handleStartExamination}
-              className="btn-primary text-xs sm:text-sm px-6 py-2.5"
+              disabled={agreeingInstructions || starting}
+              onClick={handleAgreeInstructions}
+              className="btn-primary text-sm font-semibold px-7 py-3"
             >
               <ShieldCheck className="w-4 h-4" />
-              {starting ? 'Starting Examination...' : 'OK, I Agree'}
+              {agreeingInstructions || starting ? 'Saving Agreement...' : 'I Have Read & Agree — Proceed to Readiness Check'}
             </button>
           </div>
         </div>
@@ -701,7 +1125,9 @@ export default function ExamReadinessPage() {
     { num: 2, title: 'Camera Test', done: camOk, unlocked: camUnlocked },
     { num: 3, title: 'Microphone Test', done: micOk, unlocked: micUnlocked },
     { num: 4, title: 'Screen Sharing', done: screenOk, unlocked: screenUnlocked },
-    { num: 5, title: 'Start Exam', done: allReady, unlocked: allReady }
+    ...(faceVerificationRequired
+      ? [{ num: 5, title: 'Identity Capture', done: faceVerifiedPersisted, unlocked: allReady }]
+      : [])
   ];
 
   const maskedEmail = preExamStatus?.maskedEmail || 'your registered email';
@@ -1172,10 +1598,16 @@ export default function ExamReadinessPage() {
 
               <button
                 type="button"
-                disabled={!canEnterExamNow || starting}
+                disabled={!allReady || waitingForStart || examClosed || effectiveStatus !== 'ACTIVE' || starting || agreeingInstructions || (instructionsAgreedPersisted && faceVerifiedPersisted && !aiDetectorsReady)}
                 onClick={() => {
                   setError('');
-                  setShowInstructions(true);
+                  if (instructionsAgreedPersisted && faceVerificationRequired && !faceVerifiedPersisted) {
+                    setShowFaceVerification(true);
+                  } else if (instructionsAgreedPersisted && faceVerifiedPersisted) {
+                    handleStartExamination();
+                  } else {
+                    setShowInstructions(true);
+                  }
                 }}
                 className="btn-primary w-full py-2.5"
               >
@@ -1184,7 +1616,11 @@ export default function ExamReadinessPage() {
                   ? 'Examination Closed'
                   : waitingForStart
                   ? `Waiting (${formatCountdown(secondsUntilStart)})`
-                  : 'Proceed to Instructions'}
+                  : instructionsAgreedPersisted && faceVerificationRequired && !faceVerifiedPersisted
+                  ? 'Start Exam'
+                  : instructionsAgreedPersisted && faceVerifiedPersisted
+                  ? 'Enter Examination'
+                  : 'View Examination Instructions'}
               </button>
               {!allReady && (
                 <p className="text-[11px] text-ink-muted text-center">

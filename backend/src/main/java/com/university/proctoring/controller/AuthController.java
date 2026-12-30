@@ -28,6 +28,12 @@ public class AuthController {
     private final UserAccountRepository userRepo;
     private final com.university.proctoring.service.MasterSheetAuthorizationService masterSheetAuthService;
 
+    @org.springframework.beans.factory.annotation.Value("${app.auth.cookie-secure:false}")
+    private boolean cookieSecure;
+
+    @org.springframework.beans.factory.annotation.Value("${app.auth.cookie-same-site:Lax}")
+    private String cookieSameSite;
+
     public AuthController(
         AuthService authService,
         JwtService jwtService,
@@ -194,15 +200,15 @@ public class AuthController {
         int maxAge = rememberMe ? 7 * 24 * 3600 : -1;
 
         response.addHeader("Set-Cookie", ResponseCookie.from(ACCESS_COOKIE, access)
-            .httpOnly(true).path("/").sameSite("Lax").maxAge(maxAge).build().toString());
+            .httpOnly(true).secure(cookieSecure).path("/").sameSite(cookieSameSite).maxAge(maxAge).build().toString());
         response.addHeader("Set-Cookie", ResponseCookie.from(REFRESH_COOKIE, refresh)
-            .httpOnly(true).path("/").sameSite("Lax").maxAge(maxAge).build().toString());
+            .httpOnly(true).secure(cookieSecure).path("/").sameSite(cookieSameSite).maxAge(maxAge).build().toString());
         return access;
     }
 
     private void clearCookie(HttpServletResponse response, String name) {
         response.addHeader("Set-Cookie", ResponseCookie.from(name, "")
-            .httpOnly(true).path("/").sameSite("Lax").maxAge(0).build().toString());
+            .httpOnly(true).secure(cookieSecure).path("/").sameSite(cookieSameSite).maxAge(0).build().toString());
     }
 
     private String extractCookie(HttpServletRequest request, String name) {

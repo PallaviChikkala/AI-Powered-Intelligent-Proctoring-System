@@ -64,7 +64,7 @@ public class Examination {
     private String subject;
 
     @Column(name = "tab_switch_policy", nullable = false, length = 24)
-    private String tabSwitchPolicy = "WARN";
+    private String tabSwitchPolicy = "AUTO_SUBMIT";
 
     @Column(name = "max_tab_switches", nullable = false)
     private Integer maxTabSwitches = 3;
@@ -75,7 +75,11 @@ public class Examination {
     @Column(name = "release_results_automatically", nullable = false)
     private Boolean releaseResultsAutomatically = false;
 
-    @Column(name = "require_safe_exam_browser", nullable = false)
+    /**
+     * Passive legacy column mapping kept strictly defaulted to false so MySQL strict mode
+     * never rejects examination inserts after SEB removal. NEXA does not require or run SEB.
+     */
+    @Column(name = "require_safe_exam_browser", nullable = false, columnDefinition = "BOOLEAN NOT NULL DEFAULT FALSE")
     private Boolean requireSafeExamBrowser = false;
 
     @Lob
@@ -95,12 +99,18 @@ public class Examination {
     @PrePersist
     protected void onCreate() {
         LocalDateTime now = LocalDateTime.now();
+        if (this.requireSafeExamBrowser == null) {
+            this.requireSafeExamBrowser = false;
+        }
         this.createdAt = now;
         this.updatedAt = now;
     }
 
     @PreUpdate
     protected void onUpdate() {
+        if (this.requireSafeExamBrowser == null) {
+            this.requireSafeExamBrowser = false;
+        }
         this.updatedAt = LocalDateTime.now();
     }
 
@@ -146,8 +156,8 @@ public class Examination {
     public void setBlockOnScreenShareStop(Boolean blockOnScreenShareStop) { this.blockOnScreenShareStop = blockOnScreenShareStop; }
     public Boolean getReleaseResultsAutomatically() { return releaseResultsAutomatically; }
     public void setReleaseResultsAutomatically(Boolean releaseResultsAutomatically) { this.releaseResultsAutomatically = releaseResultsAutomatically; }
-    public Boolean getRequireSafeExamBrowser() { return requireSafeExamBrowser; }
-    public void setRequireSafeExamBrowser(Boolean requireSafeExamBrowser) { this.requireSafeExamBrowser = requireSafeExamBrowser; }
+    public Boolean getRequireSafeExamBrowser() { return Boolean.TRUE.equals(requireSafeExamBrowser); }
+    public void setRequireSafeExamBrowser(Boolean ignored) { this.requireSafeExamBrowser = false; }
     public String getEligibilityFilterJson() { return eligibilityFilterJson; }
     public void setEligibilityFilterJson(String eligibilityFilterJson) { this.eligibilityFilterJson = eligibilityFilterJson; }
     public Admin getCreatedBy() { return createdBy; }

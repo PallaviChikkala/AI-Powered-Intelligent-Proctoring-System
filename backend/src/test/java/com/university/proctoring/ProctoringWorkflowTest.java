@@ -15,6 +15,7 @@ import com.university.proctoring.service.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
@@ -24,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest
 @ActiveProfiles("h2")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ProctoringWorkflowTest {
 
     @Autowired private StudentRepository studentRepository;
@@ -66,6 +68,7 @@ class ProctoringWorkflowTest {
         startReq.setCameraActive(true);
         startReq.setMicrophoneActive(true);
         startReq.setScreenShareActive(true);
+        startReq.setInstructionsAgreed(true);
 
         var session = examAttemptService.startOrResume(startReq);
         assertThat(session.getQuestions()).isNotEmpty();

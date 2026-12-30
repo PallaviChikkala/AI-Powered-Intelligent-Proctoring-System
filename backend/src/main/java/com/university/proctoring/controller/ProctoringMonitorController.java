@@ -145,6 +145,33 @@ public class ProctoringMonitorController {
         return ApiResponse.ok("Microphone check recorded", proctoringMonitorService.recordMicCheck(examinationId, passed));
     }
 
+    @PostMapping("/pre-exam/instructions/agree")
+    @RequiredRole({"ROLE_STUDENT"})
+    public ApiResponse<Map<String, Object>> agreeToInstructions(@RequestParam Long examinationId) {
+        return ApiResponse.ok("Examination instructions agreed", proctoringMonitorService.recordInstructionsAgreement(examinationId));
+    }
+
+    @PostMapping(value = "/ai/analyze-pose", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @RequiredRole({"ROLE_STUDENT"})
+    public ApiResponse<Map<String, Object>> analyzePose(
+            @RequestParam Long attemptId,
+            @RequestParam("file") MultipartFile file
+    ) {
+        try {
+            return ApiResponse.ok(proctoringMonitorService.analyzeLivePose(
+                    attemptId, file.getBytes(), file.getOriginalFilename()
+            ));
+        } catch (Exception ex) {
+            Map<String, Object> fallback = new LinkedHashMap<>();
+            fallback.put("ok", false);
+            fallback.put("aiServiceStatus", "UNAVAILABLE");
+            fallback.put("headPoseDirection", "UNKNOWN");
+            fallback.put("events", List.of());
+            fallback.put("immediateAlerts", List.of());
+            return ApiResponse.ok(fallback);
+        }
+    }
+
     @PostMapping(value = "/ai/analyze-frame", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @RequiredRole({"ROLE_STUDENT"})
     public ApiResponse<Map<String, Object>> analyzeFrame(

@@ -150,6 +150,10 @@ public class QuestionDto {
         private Double extractionConfidence;
         private String extractionStatus;
         private String extractionNotes;
+        private String sourceDocumentId;
+        private String sourceDocumentName;
+        private String sourceTopic;
+        private String sourceChunkRef;
         private List<OptionItem> options;
         private LocalDateTime createdAt;
 
@@ -191,6 +195,14 @@ public class QuestionDto {
         public void setExtractionStatus(String extractionStatus) { this.extractionStatus = extractionStatus; }
         public String getExtractionNotes() { return extractionNotes; }
         public void setExtractionNotes(String extractionNotes) { this.extractionNotes = extractionNotes; }
+        public String getSourceDocumentId() { return sourceDocumentId; }
+        public void setSourceDocumentId(String sourceDocumentId) { this.sourceDocumentId = sourceDocumentId; }
+        public String getSourceDocumentName() { return sourceDocumentName; }
+        public void setSourceDocumentName(String sourceDocumentName) { this.sourceDocumentName = sourceDocumentName; }
+        public String getSourceTopic() { return sourceTopic; }
+        public void setSourceTopic(String sourceTopic) { this.sourceTopic = sourceTopic; }
+        public String getSourceChunkRef() { return sourceChunkRef; }
+        public void setSourceChunkRef(String sourceChunkRef) { this.sourceChunkRef = sourceChunkRef; }
         public QuestionType getQuestionType() { return questionType; }
         public void setQuestionType(QuestionType questionType) { this.questionType = questionType; }
         public Boolean getCorrectBooleanAnswer() { return correctBooleanAnswer; }

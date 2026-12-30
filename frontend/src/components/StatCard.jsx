@@ -4,6 +4,7 @@ export default function StatCard({
   label,
   value,
   suffix = '',
+  hint = '',
   icon: Icon,
   tone = 'text-primary bg-primary/10',
   className = ''
@@ -18,6 +19,9 @@ export default function StatCard({
           {value}
           {suffix}
         </p>
+        {hint ? (
+          <p className="text-[10px] text-ink-muted mt-0.5 truncate">{hint}</p>
+        ) : null}
       </div>
       {Icon ? (
         <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${tone}`}>

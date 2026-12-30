@@ -27,6 +27,12 @@ public class Student {
     @Column(nullable = false, unique = true, length = 160)
     private String email;
 
+    @Column(name = "college_email", length = 160)
+    private String collegeEmail;
+
+    @Column(name = "personal_email", length = 160)
+    private String personalEmail;
+
     @Column(length = 24)
     private String phone;
 
@@ -107,6 +113,10 @@ public class Student {
     public void setFullName(String fullName) { this.fullName = fullName; }
     public String getEmail() { return email; }
     public void setEmail(String email) { this.email = email; }
+    public String getCollegeEmail() { return collegeEmail; }
+    public void setCollegeEmail(String collegeEmail) { this.collegeEmail = collegeEmail; }
+    public String getPersonalEmail() { return personalEmail; }
+    public void setPersonalEmail(String personalEmail) { this.personalEmail = personalEmail; }
     public String getPhone() { return phone; }
     public void setPhone(String phone) { this.phone = phone; }
     public String getDepartment() { return department; }

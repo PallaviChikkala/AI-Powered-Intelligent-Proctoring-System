@@ -488,6 +488,8 @@ public class StudentService {
         dto.setSerialNumber(s.getSerialNumber());
         dto.setFullName(s.getFullName());
         dto.setEmail(s.getEmail());
+        dto.setCollegeEmail(s.getCollegeEmail() != null && !s.getCollegeEmail().isBlank() ? s.getCollegeEmail() : s.getEmail());
+        dto.setPersonalEmail(s.getPersonalEmail());
         dto.setPhone(s.getPhone());
         dto.setDepartment(s.getDepartment());
         dto.setBranch(s.getBranch());

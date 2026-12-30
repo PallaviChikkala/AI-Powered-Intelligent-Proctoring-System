@@ -36,7 +36,7 @@ export default function AdminReportsPage() {
       <div>
         <h2 className="text-xl font-bold text-ink">Examination Statistics &amp; Export Reports</h2>
         <p className="text-sm text-ink-muted mt-0.5">
-          Generate official university placement transcripts in CSV spreadsheet and PDF report formats.
+          Generate official NEXA — NIT Andhra Pradesh transcripts in CSV spreadsheet and PDF report formats.
         </p>
       </div>
 

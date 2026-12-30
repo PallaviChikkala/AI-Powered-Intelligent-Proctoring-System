@@ -9,8 +9,9 @@ export function createProctoringSocket({
   onNotification,
   onStatusChange
 }) {
+  const wsUrl = (import.meta.env.VITE_WS_URL || '/ws-proctoring').replace(/\/+$/, '');
   const client = new Client({
-    webSocketFactory: () => new SockJS('/ws-proctoring'),
+    webSocketFactory: () => new SockJS(wsUrl),
     reconnectDelay: 2000,
     onConnect: () => {
       onStatusChange?.('CONNECTED');

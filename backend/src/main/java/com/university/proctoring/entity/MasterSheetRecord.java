@@ -8,7 +8,8 @@ import java.math.BigDecimal;
 @Table(name = "master_sheet_records", indexes = {
     @Index(name = "idx_ms_record_batch", columnList = "batch_id"),
     @Index(name = "idx_ms_record_email", columnList = "email"),
-    @Index(name = "idx_ms_record_code", columnList = "student_code")
+    @Index(name = "idx_ms_record_code", columnList = "student_code"),
+    @Index(name = "idx_ms_batch_email_code", columnList = "batch_id, email, student_code")
 })
 public class MasterSheetRecord {
 
@@ -34,6 +35,12 @@ public class MasterSheetRecord {
 
     @Column(name = "email", length = 160)
     private String email;
+
+    @Column(name = "college_email", length = 160)
+    private String collegeEmail;
+
+    @Column(name = "personal_email", length = 160)
+    private String personalEmail;
 
     @Column(name = "phone", length = 32)
     private String phone;
@@ -99,6 +106,10 @@ public class MasterSheetRecord {
     public void setStudentCode(String studentCode) { this.studentCode = studentCode; }
     public String getEmail() { return email; }
     public void setEmail(String email) { this.email = email; }
+    public String getCollegeEmail() { return collegeEmail; }
+    public void setCollegeEmail(String collegeEmail) { this.collegeEmail = collegeEmail; }
+    public String getPersonalEmail() { return personalEmail; }
+    public void setPersonalEmail(String personalEmail) { this.personalEmail = personalEmail; }
     public String getPhone() { return phone; }
     public void setPhone(String phone) { this.phone = phone; }
     public String getDepartment() { return department; }

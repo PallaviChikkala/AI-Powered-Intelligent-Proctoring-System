@@ -201,10 +201,10 @@ export default function ForgotPasswordModal({ open, portal, onClose }) {
         {step === 1 && (
           <form onSubmit={handleSendOtp} className="space-y-4">
             <p className="text-xs text-ink-muted">
-              Enter your registered {isOfficer ? 'official' : 'institutional'} email address to receive a 6-digit password reset code.
+              Enter your registered {isOfficer ? 'official' : 'College'} email address to receive a 6-digit password reset code.
             </p>
             <div>
-              <label className="text-xs font-medium text-ink-muted">Email Address</label>
+              <label className="text-xs font-medium text-ink-muted">{isOfficer ? 'Email Address' : 'College Email Address'}</label>
               <div className="relative mt-1">
                 <Mail className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -213,7 +213,7 @@ export default function ForgotPasswordModal({ open, portal, onClose }) {
                   disabled={submitting}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={isOfficer ? 'officer@university.edu' : 'student@university.edu'}
+                  placeholder={isOfficer ? 'officer@nitandhra.ac.in' : 'student@nitandhra.ac.in'}
                   className="enterprise-input pl-10"
                 />
               </div>

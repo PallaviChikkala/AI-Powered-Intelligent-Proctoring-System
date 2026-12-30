@@ -29,6 +29,13 @@ import java.util.Optional;
 @Service
 public class MasterSheetAuthorizationService {
 
+    private static final long AUTH_CACHE_TTL_MS = 5_000L;
+
+    private record CachedAuth(boolean allowed, long expiresAtMs) {}
+
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedAuth> authCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private final MasterSheetBatchRepository batchRepository;
     private final MasterSheetRecordRepository recordRepository;
     private final StudentRepository studentRepository;
@@ -41,6 +48,14 @@ public class MasterSheetAuthorizationService {
         this.batchRepository = batchRepository;
         this.recordRepository = recordRepository;
         this.studentRepository = studentRepository;
+    }
+
+    /**
+     * Immediately purges cached authorization decisions (invoked whenever an officer
+     * replaces, updates, or resets the active Master Sheet so revocations take effect instantly).
+     */
+    public void invalidateCache() {
+        this.authCache.clear();
     }
 
     @Transactional(readOnly = true)
@@ -86,15 +101,128 @@ public class MasterSheetAuthorizationService {
         if (acc.getStudentId() == null || acc.getEmail() == null || acc.getEmail().isBlank()) {
             return false;
         }
+        Optional<Long> activeBatchIdOpt = getAuthoritativeActiveBatchId();
+        if (activeBatchIdOpt.isEmpty()) {
+            return false;
+        }
+        String key = activeBatchIdOpt.get() + "|" + acc.getStudentId() + "|" + acc.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        long now = System.currentTimeMillis();
+        CachedAuth hit = authCache.get(key);
+        if (hit != null && now < hit.expiresAtMs()) {
+            return hit.allowed();
+        }
         Optional<Student> studentOpt = studentRepository.findById(acc.getStudentId());
         if (studentOpt.isEmpty()) {
+            authCache.put(key, new CachedAuth(false, now + AUTH_CACHE_TTL_MS));
             return false;
         }
         Student student = studentOpt.get();
         if (student.getEmail() == null || !student.getEmail().trim().equalsIgnoreCase(acc.getEmail().trim())) {
+            authCache.put(key, new CachedAuth(false, now + AUTH_CACHE_TTL_MS));
             return false;
         }
-        return isStudentEntityAuthorized(student);
+        boolean allowed = isStudentEntityAuthorized(student);
+        if (authCache.size() > 5_000) {
+            authCache.clear();
+        }
+        authCache.put(key, new CachedAuth(allowed, now + AUTH_CACHE_TTL_MS));
+        return allowed;
+    }
+
+    /**
+     * Authoritative recipient lookup strictly by normalized roll number / studentCode
+     * against VALID records in the currently ACTIVE Master Sheet batch.
+     *
+     * Never matches by name or email alone, and never falls back to archived batches
+     * or stale Student table values.
+     */
+    @Transactional(readOnly = true)
+    public Optional<MasterSheetRecord> findActiveMasterSheetRecordByRollNumber(Student student) {
+        if (student == null || student.getStudentCode() == null || student.getStudentCode().isBlank()) {
+            return Optional.empty();
+        }
+        return findActiveMasterSheetRecordByRollNumber(student.getStudentCode());
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<MasterSheetRecord> findActiveMasterSheetRecordByRollNumber(String studentCode) {
+        String targetCode = normalizeCode(studentCode);
+        if (targetCode.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<MasterSheetBatch> activeBatchOpt = getAuthoritativeActiveBatch();
+        if (activeBatchOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        Long activeBatchId = activeBatchOpt.get().getId();
+        Optional<MasterSheetRecord> direct = recordRepository.findValidRecordInBatchByCode(
+                activeBatchId,
+                studentCode.trim()
+        );
+        if (direct.isPresent()) {
+            return direct;
+        }
+        // Fallback for formatting differences such as embedded spaces in roll numbers
+        return recordRepository.findByBatchIdAndValidationStatusOrderByRowNumberAsc(
+                        activeBatchId,
+                        com.university.proctoring.entity.enums.MasterSheetValidationStatus.VALID
+                ).stream()
+                .filter(rec -> normalizeCode(rec.getStudentCode()).equals(targetCode))
+                .findFirst();
+    }
+
+    /**
+     * Returns the authoritative College Email for a Master Sheet record.
+     * NEVER substitutes Personal Email when College Email is missing or invalid.
+     * For legacy single-column sheets that only have generic `email` and no `personalEmail`
+     * matching it, `email` is treated as the College Email.
+     */
+    public static String resolveAuthoritativeCollegeEmail(MasterSheetRecord rec) {
+        if (rec == null) return "";
+        if (rec.getCollegeEmail() != null && !rec.getCollegeEmail().isBlank()) {
+            return rec.getCollegeEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        }
+        String legacyEmail = rec.getEmail() != null ? rec.getEmail().trim().toLowerCase(java.util.Locale.ROOT) : "";
+        String personal = rec.getPersonalEmail() != null ? rec.getPersonalEmail().trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (legacyEmail.isEmpty()) {
+            return "";
+        }
+        if (!personal.isEmpty() && legacyEmail.equals(personal)) {
+            return "";
+        }
+        return legacyEmail;
+    }
+
+    /**
+     * Returns true if the supplied email matches a student's Personal Email ONLY
+     * (and is NOT the student's registered College Email) in the active Master Sheet
+     * or student table.
+     */
+    @Transactional(readOnly = true)
+    public boolean isPersonalEmailOnly(String rawEmail) {
+        if (rawEmail == null || rawEmail.isBlank()) return false;
+        String candidate = rawEmail.trim().toLowerCase(java.util.Locale.ROOT);
+        Optional<MasterSheetBatch> activeBatchOpt = getAuthoritativeActiveBatch();
+        if (activeBatchOpt.isPresent()) {
+            Long batchId = activeBatchOpt.get().getId();
+            java.util.List<MasterSheetRecord> matchedPersonal =
+                    recordRepository.findValidRecordsInBatchByPersonalEmail(batchId, candidate);
+            for (MasterSheetRecord rec : matchedPersonal) {
+                String college = resolveAuthoritativeCollegeEmail(rec);
+                if (!candidate.equalsIgnoreCase(college)) {
+                    return true;
+                }
+            }
+        }
+        for (Student s : studentRepository.findByPersonalEmailIgnoreCase(candidate)) {
+            String college = (s.getCollegeEmail() != null && !s.getCollegeEmail().isBlank())
+                    ? s.getCollegeEmail().trim().toLowerCase(java.util.Locale.ROOT)
+                    : (s.getEmail() != null ? s.getEmail().trim().toLowerCase(java.util.Locale.ROOT) : "");
+            if (!candidate.equalsIgnoreCase(college)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Transactional(readOnly = true)
@@ -114,11 +242,21 @@ public class MasterSheetAuthorizationService {
         if (!Objects.equals(student.getMasterSheetBatchId(), activeBatch.getId())) {
             return false;
         }
-        Optional<MasterSheetRecord> recordOpt = recordRepository.findValidRecordInBatchByEmailAndCode(
-                activeBatch.getId(),
-                student.getEmail().trim(),
-                student.getStudentCode().trim()
-        );
-        return recordOpt.isPresent();
+        Optional<MasterSheetRecord> recordOpt = findActiveMasterSheetRecordByRollNumber(student);
+        if (recordOpt.isEmpty()) {
+            return false;
+        }
+        MasterSheetRecord rec = recordOpt.get();
+        String authoritativeCollege = resolveAuthoritativeCollegeEmail(rec);
+        if (authoritativeCollege.isEmpty()) {
+            return false;
+        }
+        String studentLoginEmail = student.getEmail().trim().toLowerCase(java.util.Locale.ROOT);
+        String studentPersonal = student.getPersonalEmail() != null
+                ? student.getPersonalEmail().trim().toLowerCase(java.util.Locale.ROOT) : "";
+        if (!studentPersonal.isEmpty() && studentLoginEmail.equals(studentPersonal) && !studentLoginEmail.equals(authoritativeCollege)) {
+            return false;
+        }
+        return studentLoginEmail.equalsIgnoreCase(authoritativeCollege);
     }
 }

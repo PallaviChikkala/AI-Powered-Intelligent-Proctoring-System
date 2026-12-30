@@ -25,6 +25,15 @@ public class DataSeeder implements CommandLineRunner {
     @Value("${app.seed.student-password:Student@123}")
     private String seedStudentPassword;
 
+    @Value("${app.bootstrap.officer-email:}")
+    private String bootstrapOfficerEmail;
+
+    @Value("${app.bootstrap.officer-password:}")
+    private String bootstrapOfficerPassword;
+
+    @Value("${app.bootstrap.officer-name:Placement Officer}")
+    private String bootstrapOfficerName;
+
     private final AdminRepository adminRepository;
     private final StudentRepository studentRepository;
     private final QuestionRepository questionRepository;
@@ -82,6 +91,7 @@ public class DataSeeder implements CommandLineRunner {
     @Transactional
     public void run(String... args) {
         if (!seedEnabled) {
+            bootstrapOfficerIfConfigured();
             return;
         }
         if (studentRepository.count() > 0) {
@@ -405,6 +415,38 @@ public class DataSeeder implements CommandLineRunner {
         syncOfficerUserAccount(officer);
     }
 
+    private void bootstrapOfficerIfConfigured() {
+        if (bootstrapOfficerEmail == null || bootstrapOfficerEmail.isBlank()
+                || bootstrapOfficerPassword == null || bootstrapOfficerPassword.isBlank()) {
+            return;
+        }
+        String normEmail = bootstrapOfficerEmail.trim().toLowerCase();
+        if (adminRepository.count() > 0 || userAccountRepository.existsByEmailIgnoreCase(normEmail)) {
+            return;
+        }
+        Admin officer = new Admin();
+        officer.setEmployeeCode("PO-001");
+        officer.setFullName(bootstrapOfficerName != null && !bootstrapOfficerName.isBlank()
+                ? bootstrapOfficerName.trim() : "Placement Officer");
+        officer.setEmail(normEmail);
+        officer.setDesignation("Placement Officer");
+        officer.setDepartment("Training & Placement Cell");
+        officer.setActive(true);
+        officer = adminRepository.save(officer);
+
+        UserAccount acc = new UserAccount();
+        acc.setEmail(normEmail);
+        acc.setPasswordHash(passwordEncoder.encode(bootstrapOfficerPassword));
+        acc.setRole("OFFICER");
+        acc.setFullName(officer.getFullName());
+        acc.setEmployeeId(officer.getEmployeeCode());
+        acc.setDepartment(officer.getDepartment());
+        acc.setAdminId(officer.getId());
+        acc.setEmailVerified(true);
+        acc.setActive(true);
+        userAccountRepository.save(acc);
+    }
+
     private void syncOfficerUserAccount(Admin officer) {
         final Admin targetOfficer = officer;
         userAccountRepository.findByAdminId(targetOfficer.getId())
@@ -470,6 +512,10 @@ public class DataSeeder implements CommandLineRunner {
         }
 
         for (Student s : existingStudents) {
+            // Never recreate login accounts for deactivated historical students removed from the active Master Sheet.
+            if (!Boolean.TRUE.equals(s.getActive())) {
+                continue;
+            }
             if (!userAccountRepository.existsByStudentId(s.getId())
                     && !userAccountRepository.existsByEmailIgnoreCase(s.getEmail())) {
                 String normEmail = s.getEmail().trim().toLowerCase();

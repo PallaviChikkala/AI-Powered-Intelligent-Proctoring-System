@@ -141,7 +141,7 @@ class StudyMaterialJobIsolationIntegrationTest {
             ));
         }
 
-        when(aiEngineClient.generateQuestionsSync(anyList(), anyString(), eq(6), anyString(), any(), anyInt(), any()))
+        when(aiEngineClient.generateQuestionsSync(anyList(), anyString(), eq(6), anyString(), any(), anyInt(), any(), any()))
                 .thenReturn(Map.of(
                         "jobReference", "AI-SYNC-TEST-KCL",
                         "extractedText", "Kirchhoff's Current Law and Voltage Law...",

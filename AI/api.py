@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
 import threading
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -18,15 +19,19 @@ from pydantic import BaseModel
 
 from AI.diagram_generation import generate_diagram_for_question
 from AI.document_question_extractor import extract_questions_from_document
+from AI.face_identity import check_frame_positioning, face_identity_health, verify_face_identity
 from AI.live_proctoring import live_proctoring_engine
 from AI.pdf_question_extractor import extract_questions_from_pdf, render_pdf_page_png
 from AI.question_generation import (
     DocumentExtractionError,
+    ExtractedDocument,
+    build_coverage_plan,
     extract_document_bytes,
+    generate_questions_from_documents,
     generate_questions_from_text,
 )
 
-app = FastAPI(title="UniProctor AI Microservice", version="1.0.0")
+app = FastAPI(title="NEXA AI Microservice", version="1.0.0")
 
 BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://127.0.0.1:8080")
 STORAGE_LOCAL_DIR = os.getenv("STORAGE_LOCAL_DIR", os.path.join("backend", "uploads"))
@@ -101,18 +106,22 @@ def _normalize_name(name: str) -> str:
 
 _rapid_ocr_engine: Any = None
 _rapid_ocr_checked = False
+_rapid_ocr_lock = threading.Lock()
 
 
 def _get_rapid_ocr() -> Any:
     global _rapid_ocr_engine, _rapid_ocr_checked
     if _rapid_ocr_checked:
         return _rapid_ocr_engine
-    _rapid_ocr_checked = True
-    try:
-        from rapidocr_onnxruntime import RapidOCR  # type: ignore
-        _rapid_ocr_engine = RapidOCR()
-    except Exception:
-        _rapid_ocr_engine = None
+    with _rapid_ocr_lock:
+        if _rapid_ocr_checked:
+            return _rapid_ocr_engine
+        _rapid_ocr_checked = True
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore
+            _rapid_ocr_engine = RapidOCR()
+        except Exception:
+            _rapid_ocr_engine = None
     return _rapid_ocr_engine
 
 
@@ -450,7 +459,7 @@ def analyze_id_card_image(
 
 
 @app.get("/health")
-def health() -> Dict[str, Any]:
+async def health() -> Dict[str, Any]:
     rapid_ok = _get_rapid_ocr() is not None
     tess_ok = bool(_resolve_tesseract())
     return {
@@ -460,7 +469,169 @@ def health() -> Dict[str, Any]:
         "rapidOcrAvailable": rapid_ok,
         "tesseractAvailable": tess_ok,
         "liveProctoring": live_proctoring_engine.health_status(),
+        "faceIdentity": face_identity_health(),
     }
+
+
+def _extract_docs_and_build_coverage_sync(
+    raw_items: List[Tuple[str, str, bytes]],
+    quantity: int,
+    difficulty: str,
+) -> Dict[str, Any]:
+    extracted_docs: List[ExtractedDocument] = []
+    docs_meta: List[Dict[str, Any]] = []
+    failed_docs: List[Dict[str, str]] = []
+
+    for doc_id, fname, data in raw_items:
+        try:
+            doc = extract_document_bytes(fname, data)
+            doc.doc_id = doc_id
+            extracted_docs.append(doc)
+            docs_meta.append({
+                "docId": doc_id,
+                "filename": doc.filename,
+                "sourceType": doc.source_type,
+                "pages": doc.pages,
+                "ocrUsed": doc.ocr_used,
+                "charCount": doc.raw_char_count,
+                "status": "EXTRACTED",
+                "error": None,
+                "topics": doc.topics,
+            })
+        except DocumentExtractionError as exc:
+            err_msg = str(exc)
+            failed_docs.append({"docId": doc_id, "filename": fname, "error": err_msg})
+            docs_meta.append({
+                "docId": doc_id,
+                "filename": fname,
+                "sourceType": os.path.splitext(fname.lower())[1].lstrip(".").upper() or "FILE",
+                "pages": 0,
+                "ocrUsed": False,
+                "charCount": 0,
+                "status": "FAILED",
+                "error": err_msg,
+                "topics": [],
+            })
+
+    safe_qty = max(1, min(int(quantity or 9), 50))
+    plan_entries, warnings = build_coverage_plan(docs_meta, extracted_docs, safe_qty)
+    return {
+        "requestedQuantity": safe_qty,
+        "difficulty": (difficulty or "MIXED").upper(),
+        "totalDocuments": len(raw_items),
+        "eligibleCount": len(extracted_docs),
+        "failedCount": len(failed_docs),
+        "documents": plan_entries,
+        "failedDocuments": failed_docs,
+        "warnings": warnings,
+    }
+
+
+def _generate_questions_sync_worker(
+    raw_items: List[Tuple[str, str, bytes]],
+    subject: str,
+    quantity: int,
+    difficulty: str,
+    question_types: Optional[str],
+    marks_per_question: int,
+    topics: Optional[str],
+    req_id: str,
+) -> Dict[str, Any]:
+    extracted_docs: List[ExtractedDocument] = []
+    combined_texts: List[str] = []
+    docs_meta: List[Dict[str, Any]] = []
+    failed_docs: List[Dict[str, str]] = []
+
+    for doc_id, fname, data in raw_items:
+        try:
+            doc = extract_document_bytes(fname, data)
+            doc.doc_id = doc_id
+            extracted_docs.append(doc)
+            combined_texts.append(f"=== SOURCE: {doc.filename} ({doc_id}) ===\n{doc.cleaned_text}")
+            docs_meta.append({
+                "docId": doc_id,
+                "filename": doc.filename,
+                "sourceType": doc.source_type,
+                "pages": doc.pages,
+                "ocrUsed": doc.ocr_used,
+                "charCount": doc.raw_char_count,
+                "status": "EXTRACTED",
+                "error": None,
+                "topics": doc.topics,
+            })
+        except DocumentExtractionError as exc:
+            err_msg = str(exc)
+            failed_docs.append({"docId": doc_id, "filename": fname, "error": err_msg})
+            docs_meta.append({
+                "docId": doc_id,
+                "filename": fname,
+                "sourceType": os.path.splitext(fname.lower())[1].lstrip(".").upper() or "FILE",
+                "pages": 0,
+                "ocrUsed": False,
+                "charCount": 0,
+                "status": "FAILED",
+                "error": err_msg,
+                "topics": [],
+                "plannedQuestions": 0,
+                "generatedQuestions": 0,
+                "chunkCount": 0,
+                "wordCount": 0,
+                "shortfall": 0,
+                "note": err_msg,
+            })
+
+    if not extracted_docs:
+        reasons = "; ".join(f"{d['filename']}: {d['error']}" for d in failed_docs)
+        raise DocumentExtractionError(f"None of the uploaded documents could be extracted. {reasons}")
+
+    q_types = [t.strip() for t in question_types.split(",") if t.strip()] if question_types else None
+    topic_list = [t.strip() for t in topics.split(",") if t.strip()] if topics else None
+    result = generate_questions_from_documents(
+        extracted_docs,
+        subject=subject,
+        quantity=quantity,
+        difficulty=difficulty,
+        question_types=q_types,
+        marks_per_question=marks_per_question,
+        topics_filter=topic_list,
+        request_id=req_id,
+    )
+
+    warnings = list(result.get("warnings") or [])
+    if failed_docs:
+        failed_summary = ", ".join(f"{d['filename']} ({d['error']})" for d in failed_docs)
+        warnings.append(f"Some documents could not be extracted and were skipped: {failed_summary}")
+    result["warnings"] = warnings
+
+    plan_by_id = {str(p.get("docId") or p.get("filename")): p for p in (result.get("coveragePlan") or [])}
+    merged_docs: List[Dict[str, Any]] = []
+    for meta in docs_meta:
+        key = str(meta.get("docId") or meta.get("filename"))
+        merged_docs.append(plan_by_id[key] if key in plan_by_id else meta)
+
+    return {
+        "jobReference": req_id,
+        "requestId": req_id,
+        "documents": merged_docs,
+        "failedDocuments": failed_docs,
+        "extractedText": "\n\n".join(combined_texts),
+        **result,
+    }
+
+
+@app.post("/v1/questions/coverage-plan")
+async def preview_coverage_plan(
+    files: List[UploadFile] = File(...),
+    quantity: int = Form(9),
+    difficulty: str = Form("MIXED"),
+) -> Dict[str, Any]:
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one study document file is required.")
+    raw_items: List[Tuple[str, str, bytes]] = []
+    for idx, f in enumerate(files, start=1):
+        raw_items.append((f"doc-{idx}", f.filename or f"document-{idx}.txt", await f.read()))
+    # Offload CPU-bound extraction/OCR to worker threadpool so /health stays instantly responsive!
+    return await run_in_threadpool(_extract_docs_and_build_coverage_sync, raw_items, quantity, difficulty)
 
 
 @app.post("/v1/questions/generate-sync")
@@ -472,48 +643,30 @@ async def generate_questions_sync(
     questionTypes: Optional[str] = Form(None),
     marksPerQuestion: int = Form(2),
     topics: Optional[str] = Form(None),
+    requestId: Optional[str] = Form(None),
 ) -> Dict[str, Any]:
     if not files:
         raise HTTPException(status_code=400, detail="At least one study document file is required.")
 
-    combined_texts: List[str] = []
-    docs_meta: List[Dict[str, Any]] = []
-    for f in files:
-        data = await f.read()
-        try:
-            doc = extract_document_bytes(f.filename or "document.txt", data)
-        except DocumentExtractionError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        combined_texts.append(doc.cleaned_text)
-        docs_meta.append({
-            "filename": doc.filename,
-            "sourceType": doc.source_type,
-            "pages": doc.pages,
-            "ocrUsed": doc.ocr_used,
-            "topics": doc.topics,
-        })
-
-    q_types = [t.strip() for t in questionTypes.split(",") if t.strip()] if questionTypes else None
-    topic_list = [t.strip() for t in topics.split(",") if t.strip()] if topics else None
+    req_id = (requestId or "").strip() or f"AI-SYNC-{uuid.uuid4().hex[:8].upper()}"
+    raw_items: List[Tuple[str, str, bytes]] = []
+    for idx, f in enumerate(files, start=1):
+        raw_items.append((f"doc-{idx}", f.filename or f"document-{idx}.txt", await f.read()))
     try:
-        result = generate_questions_from_text(
-            "\n".join(combined_texts),
-            subject=subject,
-            quantity=quantity,
-            difficulty=difficulty,
-            question_types=q_types,
-            marks_per_question=marksPerQuestion,
-            topics_filter=topic_list,
+        # Offload CPU-bound extraction/OCR/synthesis to worker threadpool so /health never blocks!
+        return await run_in_threadpool(
+            _generate_questions_sync_worker,
+            raw_items,
+            subject,
+            quantity,
+            difficulty,
+            questionTypes,
+            marksPerQuestion,
+            topics,
+            req_id,
         )
     except DocumentExtractionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    return {
-        "jobReference": f"AI-SYNC-{uuid.uuid4().hex[:8].upper()}",
-        "documents": docs_meta,
-        "extractedText": "\n\n".join(combined_texts),
-        **result,
-    }
 
 
 @app.post("/v1/questions/generate")
@@ -619,7 +772,8 @@ async def extract_pdf_questions(
         raise HTTPException(status_code=400, detail="Only PDF files are supported on /extract-pdf. Use /extract-document for Word/Excel.")
     data = await file.read()
     try:
-        result = extract_questions_from_document(
+        result = await run_in_threadpool(
+            extract_questions_from_document,
             filename,
             data,
             _ocr_page_with_boxes,
@@ -651,7 +805,8 @@ async def extract_document_questions(
         )
     data = await file.read()
     try:
-        result = extract_questions_from_document(
+        result = await run_in_threadpool(
+            extract_questions_from_document,
             filename,
             data,
             _ocr_page_with_boxes,
@@ -675,7 +830,7 @@ async def render_pdf_page(
 ) -> Response:
     data = await file.read()
     try:
-        png_bytes, total_pages = render_pdf_page_png(data, page_number=pageNumber, dpi=dpi)
+        png_bytes, total_pages = await run_in_threadpool(render_pdf_page_png, data, page_number=pageNumber, dpi=dpi)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return Response(
@@ -692,7 +847,7 @@ async def analyze_id_upload(
     studentName: Optional[str] = Form(None),
 ) -> Dict[str, Any]:
     data = await file.read()
-    return analyze_id_card_image(data, expected_code=studentCode, expected_name=studentName)
+    return await run_in_threadpool(analyze_id_card_image, data, expected_code=studentCode, expected_name=studentName)
 
 
 @app.post("/v1/id-verification/analyze")
@@ -706,21 +861,72 @@ def analyze_id_async(req: IdAnalyzeRequest) -> Dict[str, Any]:
     return {"verificationId": req.verificationId, **analysis}
 
 
+_PROCTOR_MAX_CONCURRENT = max(2, int(os.getenv("PROCTOR_MAX_CONCURRENT_FRAMES", "16")))
+_PROCTOR_SEMAPHORE = asyncio.Semaphore(_PROCTOR_MAX_CONCURRENT)
+
+
+@app.post("/v1/monitoring/analyze-pose")
+async def analyze_monitoring_pose(
+    file: UploadFile = File(...),
+    attemptId: str = Form(...),
+) -> Dict[str, Any]:
+    data = await file.read()
+    # Fast unblocked head-pose + multi-face lane (never queued behind YOLO/EfficientDet semaphore)
+    return await run_in_threadpool(
+        live_proctoring_engine.analyze_pose_fast,
+        attempt_id=str(attemptId),
+        image_bytes=data,
+    )
+
+
 @app.post("/v1/monitoring/analyze-frame")
 async def analyze_monitoring_frame(
     file: UploadFile = File(...),
     attemptId: str = Form(...),
 ) -> Dict[str, Any]:
     data = await file.read()
-    # Run synchronous CPU-bound model inference in worker threadpool so the asyncio event loop stays responsive
-    return await run_in_threadpool(
-        live_proctoring_engine.analyze_frame,
-        attempt_id=str(attemptId),
-        image_bytes=data,
-    )
+    # Bounded concurrency prevents CPU/RAM exhaustion during 500-student bursts while keeping /health instant
+    try:
+        await asyncio.wait_for(_PROCTOR_SEMAPHORE.acquire(), timeout=2.5)
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=503,
+            detail="AI proctoring queue busy; retry shortly.",
+            headers={"Retry-After": "1"},
+        )
+    try:
+        return await run_in_threadpool(
+            live_proctoring_engine.analyze_frame,
+            attempt_id=str(attemptId),
+            image_bytes=data,
+        )
+    finally:
+        _PROCTOR_SEMAPHORE.release()
 
 
 @app.post("/v1/monitoring/close-session")
 def close_monitoring_session(attemptId: str = Form(...)) -> Dict[str, Any]:
     live_proctoring_engine.close_session(str(attemptId))
     return {"ok": True, "attemptId": str(attemptId)}
+
+
+@app.post("/v1/identity/check-frame-quality")
+async def check_face_frame_quality_endpoint(
+    livePhoto: UploadFile = File(...),
+) -> Dict[str, Any]:
+    live_bytes = await livePhoto.read()
+    if not live_bytes:
+        raise HTTPException(status_code=400, detail="Camera frame is required.")
+    return await run_in_threadpool(check_frame_positioning, live_bytes)
+
+
+@app.post("/v1/identity/verify-face")
+async def verify_face_endpoint(
+    referencePhoto: UploadFile = File(...),
+    livePhoto: UploadFile = File(...),
+) -> Dict[str, Any]:
+    ref_bytes = await referencePhoto.read()
+    live_bytes = await livePhoto.read()
+    if not ref_bytes or not live_bytes:
+        raise HTTPException(status_code=400, detail="Both reference photo and live capture are required.")
+    return await run_in_threadpool(verify_face_identity, ref_bytes, live_bytes)

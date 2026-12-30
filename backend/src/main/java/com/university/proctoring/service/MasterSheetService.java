@@ -59,6 +59,7 @@ public class MasterSheetService {
     private final TransactionTemplate transactionTemplate;
     private final com.university.proctoring.security.JwtService jwtService;
     private final StudentService studentService;
+    private final MasterSheetAuthorizationService masterSheetAuthService;
     private final ExecutorService jobExecutor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "master-sheet-job");
         t.setDaemon(true);
@@ -74,7 +75,8 @@ public class MasterSheetService {
             ObjectMapper objectMapper,
             TransactionTemplate transactionTemplate,
             com.university.proctoring.security.JwtService jwtService,
-            StudentService studentService
+            StudentService studentService,
+            MasterSheetAuthorizationService masterSheetAuthService
     ) {
         this.batchRepository = batchRepository;
         this.recordRepository = recordRepository;
@@ -85,6 +87,7 @@ public class MasterSheetService {
         this.transactionTemplate = transactionTemplate;
         this.jwtService = jwtService;
         this.studentService = studentService;
+        this.masterSheetAuthService = masterSheetAuthService;
     }
 
     @PreDestroy
@@ -262,6 +265,7 @@ public class MasterSheetService {
                 counts[2] = activeStudentAccounts.size();
             }
         });
+        masterSheetAuthService.invalidateCache();
 
         Map<String, Object> result = getActiveMasterSheetStatus();
         result.put("deactivatedBatches", counts[0]);
@@ -329,17 +333,24 @@ public class MasterSheetService {
             rowIdx++;
             String name = strVal(row.get("fullName"));
             String roll = strVal(row.get("studentCode"));
-            String email = strVal(row.get("email"));
+            String collegeEmailInput = strVal(row.get("collegeEmail"));
+            String email = notBlank(collegeEmailInput) ? collegeEmailInput : strVal(row.get("email"));
+            String personalEmail = strVal(row.get("personalEmail"));
 
             if (!notBlank(name)) errors.add("Row " + rowIdx + ": Name is required.");
             if (!notBlank(roll)) errors.add("Row " + rowIdx + ": Roll Number is required.");
             if (!notBlank(email) || !EMAIL_PATTERN.matcher(email.trim()).matches()) {
-                errors.add("Row " + rowIdx + ": Valid email is required.");
+                errors.add("Row " + rowIdx + ": Valid College Email is required (Personal Email cannot be substituted).");
+            }
+            if (notBlank(personalEmail) && notBlank(email)
+                    && personalEmail.trim().equalsIgnoreCase(email.trim())
+                    && !notBlank(collegeEmailInput)) {
+                errors.add("Row " + rowIdx + ": College Email must not be substituted with Personal Email.");
             }
             String normEmail = email != null ? email.trim().toLowerCase(Locale.ROOT) : "";
             String normRoll = roll != null ? roll.trim().toUpperCase(Locale.ROOT) : "";
             if (!normEmail.isEmpty() && !seenEmails.add(normEmail)) {
-                errors.add("Row " + rowIdx + ": Duplicate email (" + normEmail + ").");
+                errors.add("Row " + rowIdx + ": Duplicate College Email (" + normEmail + ").");
             }
             if (!normRoll.isEmpty() && !seenRolls.add(normRoll)) {
                 errors.add("Row " + rowIdx + ": Duplicate Roll Number (" + normRoll + ").");
@@ -426,7 +437,10 @@ public class MasterSheetService {
             for (Map<String, Object> row : keptRows) {
                 seq++;
                 Long rowId = row.get("id") instanceof Number n ? n.longValue() : null;
-                String normEmail = strVal(row.get("email")).trim().toLowerCase(Locale.ROOT);
+                String collegeEmailRaw = strVal(row.get("collegeEmail"));
+                String normEmail = (notBlank(collegeEmailRaw) ? collegeEmailRaw : strVal(row.get("email"))).trim().toLowerCase(Locale.ROOT);
+                String personalRaw = strVal(row.get("personalEmail"));
+                String normPersonal = notBlank(personalRaw) ? personalRaw.trim().toLowerCase(Locale.ROOT) : null;
                 String cleanCode = strVal(row.get("studentCode")).trim();
                 String codeKey = cleanCode.toUpperCase(Locale.ROOT);
 
@@ -440,6 +454,10 @@ public class MasterSheetService {
                 student.setStudentCode(truncate(cleanCode, 64));
                 student.setFullName(truncate(strVal(row.get("fullName")), 120));
                 student.setEmail(truncate(normEmail, 160));
+                student.setCollegeEmail(truncate(normEmail, 160));
+                if (normPersonal != null || row.containsKey("personalEmail")) {
+                    student.setPersonalEmail(truncate(normPersonal, 160));
+                }
                 student.setPhone(truncate(strVal(row.get("phone")), 24));
                 student.setBranch(truncate(strVal(row.get("branch")), 100));
                 String dept = strVal(row.get("department"));
@@ -489,6 +507,8 @@ public class MasterSheetService {
                 rec.setFullName(s.getFullName());
                 rec.setStudentCode(s.getStudentCode());
                 rec.setEmail(s.getEmail());
+                rec.setCollegeEmail(s.getCollegeEmail() != null ? s.getCollegeEmail() : s.getEmail());
+                rec.setPersonalEmail(s.getPersonalEmail());
                 rec.setPhone(s.getPhone());
                 rec.setDepartment(s.getDepartment());
                 rec.setBranch(s.getBranch());
@@ -562,6 +582,7 @@ public class MasterSheetService {
             if (!accountsToSave.isEmpty()) userAccountRepository.saveAll(accountsToSave);
             if (!recordsToSave.isEmpty()) recordRepository.saveAll(recordsToSave);
         });
+        masterSheetAuthService.invalidateCache();
 
         return getActiveRosterSummary();
     }
@@ -809,7 +830,13 @@ public class MasterSheetService {
 
                 String fullName = MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_NAME, formatter, evaluator);
                 String regNo = MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_STUDENT_CODE, formatter, evaluator);
-                String email = MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_EMAIL, formatter, evaluator);
+                boolean hasDedicatedCollegeCol = mapping.getIndex(MasterSheetColumnMapper.FIELD_COLLEGE_EMAIL) != null;
+                String collegeEmailRaw = hasDedicatedCollegeCol
+                        ? MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_COLLEGE_EMAIL, formatter, evaluator)
+                        : MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_EMAIL, formatter, evaluator);
+                String personalEmailRaw = MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_PERSONAL_EMAIL, formatter, evaluator);
+                // NEVER substitute Personal Email when College Email is missing or invalid!
+                String email = collegeEmailRaw;
 
                 String rawSerialNo = MasterSheetColumnMapper.readCell(row, mapping, MasterSheetColumnMapper.FIELD_SERIAL_NUMBER, formatter, evaluator);
                 // Always store a clean numeric serial number — never a raw formula like _xlfn.SEQUENCE(400)
@@ -846,9 +873,12 @@ public class MasterSheetService {
                     errors.add("Invalid Roll Number format: " + regNo);
                 }
                 if (!notBlank(email)) {
-                    errors.add("Missing email address");
+                    errors.add(notBlank(personalEmailRaw)
+                            ? "Missing College Email (Personal Email cannot be substituted)"
+                            : "Missing College Email address");
                 } else if (!EMAIL_PATTERN.matcher(email.trim()).matches()) {
-                    errors.add("Invalid email address: " + email);
+                    errors.add("Invalid College Email address: " + email
+                            + (notBlank(personalEmailRaw) ? " (Personal Email cannot be substituted)" : ""));
                 }
 
                 // Optional academic fields are parsed gracefully & preserved verbatim (never wrongly reject valid students)
@@ -861,10 +891,11 @@ public class MasterSheetService {
                 Integer parsedYear = parseFlexibleYear(yearRaw, warnings);
 
                 String normEmail = email != null ? email.trim().toLowerCase(Locale.ROOT) : "";
+                String normPersonalEmail = personalEmailRaw != null ? personalEmailRaw.trim().toLowerCase(Locale.ROOT) : null;
                 String normCode = regNo != null ? regNo.trim().toUpperCase(Locale.ROOT) : "";
                 if (!normEmail.isEmpty() && !seenEmails.add(normEmail)) {
                     isDuplicate = true;
-                    errors.add("Duplicate email in workbook: " + normEmail);
+                    errors.add("Duplicate College Email in workbook: " + normEmail);
                 }
                 if (!normCode.isEmpty() && !seenCodes.add(normCode)) {
                     isDuplicate = true;
@@ -877,6 +908,8 @@ public class MasterSheetService {
                 record.setFullName(truncate(fullName, 120));
                 record.setStudentCode(truncate(regNo, 64));
                 record.setEmail(notBlank(normEmail) ? truncate(normEmail, 160) : null);
+                record.setCollegeEmail(notBlank(normEmail) ? truncate(normEmail, 160) : null);
+                record.setPersonalEmail(notBlank(normPersonalEmail) ? truncate(normPersonalEmail, 160) : null);
                 record.setPhone(truncate(phoneRaw, 32));
                 record.setDepartment(truncate(department, 100));
                 record.setBranch(truncate(branch, 100));
@@ -1119,7 +1152,8 @@ public class MasterSheetService {
 
         // Determine emails needing brand-new BCrypt password hashes (parallel CPU work outside DB transaction)
         List<String> newEmailsToHash = validRecords.stream()
-                .map(r -> r.getEmail().trim().toLowerCase(Locale.ROOT))
+                .map(MasterSheetAuthorizationService::resolveAuthoritativeCollegeEmail)
+                .filter(email -> !email.isEmpty())
                 .distinct()
                 .filter(email -> !existingAccountEmails.contains(email))
                 .toList();
@@ -1175,7 +1209,13 @@ public class MasterSheetService {
                 if (rec.getValidationStatus() != MasterSheetValidationStatus.VALID) {
                     continue;
                 }
-                String normEmail = rec.getEmail().trim().toLowerCase(Locale.ROOT);
+                String normEmail = MasterSheetAuthorizationService.resolveAuthoritativeCollegeEmail(rec);
+                if (normEmail.isEmpty()) {
+                    rec.setValidationStatus(MasterSheetValidationStatus.INVALID);
+                    rec.setValidationMessage("Missing College Email (Personal Email cannot be substituted).");
+                    recordsToSave.add(rec);
+                    continue;
+                }
                 String cleanCode = rec.getStudentCode().trim();
                 String codeKey = cleanCode.toUpperCase(Locale.ROOT);
 
@@ -1183,7 +1223,7 @@ public class MasterSheetService {
                 Student byEmail = studentByEmail.get(normEmail);
                 if (byCode != null && byEmail != null && !Objects.equals(byCode.getId(), byEmail.getId())) {
                     rec.setValidationStatus(MasterSheetValidationStatus.DUPLICATE);
-                    rec.setValidationMessage("Roll Number and email belong to two different existing students.");
+                    rec.setValidationMessage("Roll Number and College Email belong to two different existing students.");
                     recordsToSave.add(rec);
                     continue;
                 }
@@ -1201,6 +1241,8 @@ public class MasterSheetService {
                 student.setSerialNumber(rec.getSerialNumber());
                 student.setFullName(rec.getFullName());
                 student.setEmail(normEmail);
+                student.setCollegeEmail(normEmail);
+                student.setPersonalEmail(rec.getPersonalEmail());
                 student.setPhone(truncate(rec.getPhone(), 24));
                 student.setDepartment(rec.getDepartment());
                 student.setBranch(rec.getBranch());
@@ -1333,6 +1375,7 @@ public class MasterSheetService {
             batch.setValidationReportJson(buildCompactSummaryJson(txRecords.size(), finalValid, finalDuplicate, finalInvalid));
             batchRepository.save(batch);
         });
+        masterSheetAuthService.invalidateCache();
 
         return getBatchReport(batchId);
     }

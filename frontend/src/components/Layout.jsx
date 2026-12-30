@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Award,
+  BarChart3,
   Bell,
   Check,
   CheckCheck,
@@ -46,6 +47,7 @@ const ADMIN_NAV = [
   { to: '/admin/ai-generator', label: 'Assessment Question Generator', icon: Sparkles },
   { to: '/admin/violations', label: 'Violations & Reports', icon: FileWarning },
   { to: '/admin/results', label: 'Results', icon: Award },
+  { to: '/admin/analytics', label: 'Performance Analytics', icon: BarChart3 },
   { to: '/admin/settings', label: 'Settings', icon: Settings }
 ];
 
@@ -498,8 +500,17 @@ export default function Layout({ children }) {
         )}
 
         {/* Main Workspace */}
-        <main className={`flex-1 min-w-0 p-4 sm:p-6 ${isHome ? 'pb-8' : 'pb-20 md:pb-8'} overflow-y-auto`}>
-          <div className="max-w-7xl mx-auto">{children}</div>
+        <main className={`flex-1 min-w-0 flex flex-col overflow-y-auto ${isHome ? '' : 'pb-16 md:pb-0'}`}>
+          <div className="flex-1 p-4 sm:p-6">
+            <div className="max-w-7xl mx-auto">{children}</div>
+          </div>
+          <footer className="border-t border-border/70 px-4 sm:px-6 py-3 text-center text-[11px] text-ink-muted bg-surface/50">
+            <span className="font-semibold text-ink">NEXA</span>
+            {' · '}
+            <span>NIT Andhra Pradesh</span>
+            {' · '}
+            <span>Examination and AI Monitoring Platform</span>
+          </footer>
         </main>
       </div>
 

@@ -30,13 +30,16 @@ public class ExamLifecycleScheduler {
 
     private final ExaminationRepository examinationRepository;
     private final ExamAttemptService examAttemptService;
+    private final ResultService resultService;
 
     public ExamLifecycleScheduler(
             ExaminationRepository examinationRepository,
-            ExamAttemptService examAttemptService
+            ExamAttemptService examAttemptService,
+            ResultService resultService
     ) {
         this.examinationRepository = examinationRepository;
         this.examAttemptService = examAttemptService;
+        this.resultService = resultService;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -77,12 +80,19 @@ public class ExamLifecycleScheduler {
                     exam.getId(), exam.getExamCode(), now, submitted);
         }
 
-        // 3. Safety net: finalize any lingering IN_PROGRESS attempts whose exam is already COMPLETED/CLOSED/EXPIRED.
+        // 3. Safety net: finalize any lingering IN_PROGRESS attempts whose exam is already COMPLETED/CLOSED/EXPIRED,
+        //    and idempotently evaluate & publish eligible results once the deadline has passed.
         List<Examination> finishedExams = examinationRepository.findByStatusIn(
                 List.of(ExamStatus.COMPLETED, ExamStatus.CLOSED, ExamStatus.EXPIRED)
         );
         for (Examination exam : finishedExams) {
             examAttemptService.autoSubmitInProgressForExam(exam.getId(), "DEADLINE_REACHED");
+            try {
+                resultService.autoEvaluateAndPublishAfterDeadline(exam.getId());
+            } catch (Exception ex) {
+                log.warn("Post-deadline automatic result publication skipped for exam {} ({}): {}",
+                        exam.getId(), exam.getExamCode(), ex.getMessage());
+            }
         }
     }
 }

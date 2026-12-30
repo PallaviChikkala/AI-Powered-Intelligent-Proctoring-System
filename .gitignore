@@ -11,6 +11,7 @@ build/
 # Java / Gradle
 .gradle/
 **/build/
+**/build_old/
 *.class
 
 # IDE files
@@ -22,6 +23,7 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
 
 # Jupyter
 .ipynb_checkpoints/
@@ -31,17 +33,27 @@ datasets/
 *.mp4
 *.wav
 
-# Generated examination evidence
+# Generated examination evidence, runtime uploads & student PII
 anomaly_evidence/
+backend/uploads/
+uploads/
+/backend/uploads/study-materials/
 
-# Model weights (large training checkpoints)
+# Logs & launcher PID state
+logs/
+/logs/
+*.log
+.nexa-pids.json
+
+# Large training checkpoints (runtime inference models are managed via AI/models_manifest.json)
 *.h5
 *.keras
 *.pt
 *.pth
 
-# Logs
-*.log
+# Local backups
+*.backup
+*_backup_*.sql
 
 # OS files
 .DS_Store

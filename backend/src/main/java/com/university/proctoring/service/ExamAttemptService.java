@@ -28,14 +28,32 @@ import java.util.stream.Collectors;
 @Service
 public class ExamAttemptService {
 
+    public static final List<AttemptStatus> FINALIZED_STATUSES = List.of(
+            AttemptStatus.SUBMITTED,
+            AttemptStatus.AUTO_SUBMITTED,
+            AttemptStatus.TERMINATED
+    );
+
+    public static boolean isFinalizedStatus(AttemptStatus status) {
+        return status == AttemptStatus.SUBMITTED
+                || status == AttemptStatus.AUTO_SUBMITTED
+                || status == AttemptStatus.TERMINATED;
+    }
+
+    private static final java.security.SecureRandom SHUFFLE_RANDOM = new java.security.SecureRandom();
+
     @Value("${app.proctoring.max-warnings:5}")
     private int maxWarnings = 5;
+
+    @Value("${app.proctoring.require-face-verification:true}")
+    private boolean requireFaceVerification = true;
 
     private final ExamAttemptRepository attemptRepository;
     private final ExaminationRepository examinationRepository;
     private final StudentRepository studentRepository;
     private final IdVerificationRepository idVerificationRepository;
     private final PreExamCheckStateRepository preExamCheckStateRepository;
+    private final StudentPhotoRepository studentPhotoRepository;
     private final ExamQuestionRepository examQuestionRepository;
     private final QuestionRepository questionRepository;
     private final QuestionOptionRepository questionOptionRepository;
@@ -56,6 +74,7 @@ public class ExamAttemptService {
             StudentRepository studentRepository,
             IdVerificationRepository idVerificationRepository,
             PreExamCheckStateRepository preExamCheckStateRepository,
+            StudentPhotoRepository studentPhotoRepository,
             ExamQuestionRepository examQuestionRepository,
             QuestionRepository questionRepository,
             QuestionOptionRepository questionOptionRepository,
@@ -75,6 +94,7 @@ public class ExamAttemptService {
         this.studentRepository = studentRepository;
         this.idVerificationRepository = idVerificationRepository;
         this.preExamCheckStateRepository = preExamCheckStateRepository;
+        this.studentPhotoRepository = studentPhotoRepository;
         this.examQuestionRepository = examQuestionRepository;
         this.questionRepository = questionRepository;
         this.questionOptionRepository = questionOptionRepository;
@@ -92,28 +112,25 @@ public class ExamAttemptService {
 
     @Transactional(noRollbackFor = ConflictException.class)
     public ExamAttemptDto.AttemptSessionResponse startOrResume(ExamAttemptDto.StartRequest req) {
-        return startOrResume(req, false);
-    }
-
-    @Transactional(noRollbackFor = ConflictException.class)
-    public ExamAttemptDto.AttemptSessionResponse startOrResume(ExamAttemptDto.StartRequest req, boolean sebVerified) {
         Long authorizedStudentId = SecurityUtils.resolveAuthorizedStudentId(req.getStudentId());
         Examination exam = examinationRepository.findById(req.getExaminationId())
                 .orElseThrow(() -> new ResourceNotFoundException("Examination not found: " + req.getExaminationId()));
         Student student = studentRepository.findById(authorizedStudentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Student not found: " + authorizedStudentId));
 
-        if (Boolean.TRUE.equals(exam.getRequireSafeExamBrowser()) && !sebVerified) {
-            throw new ForbiddenException(
-                    "Safe Exam Browser (SEB) verification failed. Download and launch this examination using the official .seb configuration file."
-            );
-        }
-
         examinationService.reconcileStatusIfNeeded(exam);
         if (!Boolean.TRUE.equals(student.getActive())) {
             throw new ForbiddenException("Student account is inactive and cannot enter an examination.");
         }
         examinationService.assertStudentEligible(exam.getId(), student.getId());
+
+        // CRITICAL: Never reopen or create a replacement attempt if ANY finalized attempt exists for this student & exam.
+        boolean hasFinalized = attemptRepository.existsByExaminationIdAndStudentIdAndStatusIn(
+                exam.getId(), student.getId(), FINALIZED_STATUSES
+        );
+        if (hasFinalized) {
+            throw new ConflictException("You have already completed and submitted this examination. Reopening or starting a new attempt is not allowed.");
+        }
 
         LocalDateTime nowCheck = LocalDateTime.now();
         if (exam.getStatus() == ExamStatus.DRAFT) {
@@ -136,21 +153,19 @@ public class ExamAttemptService {
 
         if (existingOpt.isPresent()) {
             ExamAttempt existing = existingOpt.get();
-            if (existing.getStatus() == AttemptStatus.SUBMITTED || existing.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+            if (isFinalizedStatus(existing.getStatus())) {
                 throw new ConflictException("You have already completed and submitted this examination.");
             }
             if (existing.getStatus() == AttemptStatus.IN_PROGRESS) {
-                if (LocalDateTime.now().isAfter(existing.getExpiresAt())) {
-                    finalizeAttempt(existing, AttemptStatus.AUTO_SUBMITTED, "TIME_EXPIRED");
+                boolean pastDeadline = exam.getEndTime() != null && !nowCheck.isBefore(exam.getEndTime());
+                boolean pastExpiry = existing.getExpiresAt() != null && !nowCheck.isBefore(existing.getExpiresAt());
+                if (pastDeadline || pastExpiry) {
+                    finalizeAttempt(existing, AttemptStatus.AUTO_SUBMITTED, pastDeadline ? "DEADLINE_REACHED" : "TIME_EXPIRED");
                     throw new ConflictException("Your examination timer has expired and the attempt was auto-submitted.");
                 }
                 existing.setCameraActive(Boolean.TRUE.equals(req.getCameraActive()));
                 existing.setMicrophoneActive(Boolean.TRUE.equals(req.getMicrophoneActive()));
                 existing.setScreenShareActive(Boolean.TRUE.equals(req.getScreenShareActive()));
-                existing.setSebVerified(Boolean.TRUE.equals(existing.getSebVerified()) || sebVerified);
-                if (sebVerified) {
-                    existing.setSebMode("SEB_VERIFIED");
-                }
                 if (req.getBatteryPercent() != null) {
                     int pct = Math.max(0, Math.min(100, req.getBatteryPercent()));
                     if (existing.getBatteryStartPercent() == null) existing.setBatteryStartPercent(pct);
@@ -166,11 +181,12 @@ public class ExamAttemptService {
             }
         }
 
+        Optional<PreExamCheckState> preStateOpt = preExamCheckStateRepository
+                .findByStudentIdAndExaminationId(student.getId(), exam.getId());
+        PreExamCheckState preState = preStateOpt.orElse(null);
+
         if (Boolean.TRUE.equals(exam.getRequireIdVerification())) {
-            boolean otpOk = preExamCheckStateRepository
-                    .findByStudentIdAndExaminationId(student.getId(), exam.getId())
-                    .map(s -> Boolean.TRUE.equals(s.getOtpVerified()))
-                    .orElse(false);
+            boolean otpOk = preState != null && Boolean.TRUE.equals(preState.getOtpVerified());
             if (!otpOk) {
                 throw new BadRequestException("Email OTP verification must be completed before starting this examination.");
             }
@@ -186,8 +202,35 @@ public class ExamAttemptService {
         if (Boolean.TRUE.equals(exam.getRequireScreenShare()) && !screenShareReady) {
             throw new BadRequestException("Active screen sharing is mandatory before starting.");
         }
-        if (!Boolean.TRUE.equals(req.getInstructionsAgreed())) {
+        boolean agreed = Boolean.TRUE.equals(req.getInstructionsAgreed())
+                || (preState != null && Boolean.TRUE.equals(preState.getInstructionsAgreed()));
+        if (!agreed) {
             throw new BadRequestException("Please read the examination instructions and click 'OK, I Agree' before starting.");
+        }
+        if (preState != null && !Boolean.TRUE.equals(preState.getInstructionsAgreed())) {
+            preState.setInstructionsAgreed(true);
+            preState.setInstructionsAgreedAt(nowCheck);
+            preExamCheckStateRepository.save(preState);
+        }
+        // Backend enforcement: live face identity verification must pass (or be officer-approved)
+        // for THIS authenticated student, THIS examination, and the CURRENT enrolled reference photo.
+        if (requireFaceVerification) {
+            boolean faceOk = preState != null
+                    && Boolean.TRUE.equals(preState.getFaceVerified())
+                    && Objects.equals(preState.getStudent().getId(), student.getId())
+                    && Objects.equals(preState.getExamination().getId(), exam.getId());
+            if (faceOk && !"OFFICER_APPROVED".equalsIgnoreCase(preState.getFaceVerificationStatus())) {
+                // Re-validate that the verified reference photo hash still matches the student's current official photo
+                Optional<String> currentHashOpt = studentPhotoRepository.findByStudentId(student.getId())
+                        .map(StudentPhoto::getSha256Hash);
+                String verifiedHash = preState.getFaceVerifiedPhotoHash();
+                if (currentHashOpt.isEmpty() || (verifiedHash != null && !verifiedHash.equals(currentHashOpt.get()))) {
+                    faceOk = false;
+                }
+            }
+            if (!faceOk) {
+                throw new ForbiddenException("Identity verification must be completed against your current official photograph before starting the examination.");
+            }
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -210,13 +253,19 @@ public class ExamAttemptService {
         attempt.setMicrophoneActive(Boolean.TRUE.equals(req.getMicrophoneActive()));
         attempt.setScreenShareActive(screenShareReady);
         attempt.setInstructionsAgreed(true);
-        attempt.setInstructionsAgreedAt(now);
+        attempt.setInstructionsAgreedAt(preState != null && preState.getInstructionsAgreedAt() != null
+                ? preState.getInstructionsAgreedAt() : now);
+        attempt.setFaceVerified(preState != null && Boolean.TRUE.equals(preState.getFaceVerified()));
+        attempt.setFaceVerifiedAt(preState != null ? preState.getFaceVerifiedAt() : null);
+        attempt.setFaceVerificationStatus(preState != null && preState.getFaceVerificationStatus() != null
+                ? preState.getFaceVerificationStatus()
+                : (requireFaceVerification ? "PENDING" : "SKIPPED_NOT_REQUIRED"));
+        // Generate and persist an independent randomized question order for this student attempt
+        attempt.setQuestionOrderJson(generateShuffledQuestionOrderJson(exam.getId()));
         attempt.setStartedAt(now);
         attempt.setExpiresAt(expiresAt);
         attempt.setLastHeartbeatAt(now);
         attempt.setClientBrowserInfo(req.getClientBrowserInfo());
-        attempt.setSebVerified(sebVerified);
-        attempt.setSebMode(sebVerified ? "SEB_VERIFIED" : "BROWSER_MONITORED");
         if (req.getBatteryPercent() != null) {
             int pct = Math.max(0, Math.min(100, req.getBatteryPercent()));
             attempt.setBatteryStartPercent(pct);
@@ -300,11 +349,54 @@ public class ExamAttemptService {
                     sa.setQuestion(question);
                     return sa;
                 });
+
+        Long reqClientTs = req.getClientUpdatedAtMs();
+        Long existingClientTs = answer.getClientUpdatedAtMs();
+        boolean isExistingPersisted = answer.getId() != null;
+
+        // Authoritative out-of-order & duplicate protection:
+        // Never let an older locally queued answer overwrite a newer server answer.
+        if (isExistingPersisted && reqClientTs != null && existingClientTs != null) {
+            if (reqClientTs < existingClientTs) {
+                Map<String, Object> staleResp = new LinkedHashMap<>();
+                staleResp.put("attemptId", attemptId);
+                staleResp.put("questionId", req.getQuestionId());
+                staleResp.put("selectedOptionId", answer.getSelectedOption() != null ? answer.getSelectedOption().getId() : null);
+                staleResp.put("selectedOptionIds", parseOptionIdsCsv(answer.getSelectedOptionIdsCsv()));
+                staleResp.put("submittedTextAnswer", answer.getSubmittedTextAnswer());
+                staleResp.put("submittedBooleanAnswer", answer.getSubmittedBooleanAnswer());
+                staleResp.put("markedForReview", Boolean.TRUE.equals(answer.getMarkedForReview()));
+                staleResp.put("clientUpdatedAtMs", existingClientTs);
+                staleResp.put("ignoredStale", true);
+                staleResp.put("duplicate", false);
+                staleResp.put("savedAt", answer.getAnsweredAt() != null ? answer.getAnsweredAt().toString() : LocalDateTime.now().toString());
+                staleResp.put("remainingSeconds", computeRemainingSeconds(attempt));
+                return staleResp;
+            }
+            if (reqClientTs.equals(existingClientTs)) {
+                Map<String, Object> dupResp = new LinkedHashMap<>();
+                dupResp.put("attemptId", attemptId);
+                dupResp.put("questionId", req.getQuestionId());
+                dupResp.put("selectedOptionId", answer.getSelectedOption() != null ? answer.getSelectedOption().getId() : null);
+                dupResp.put("selectedOptionIds", parseOptionIdsCsv(answer.getSelectedOptionIdsCsv()));
+                dupResp.put("submittedTextAnswer", answer.getSubmittedTextAnswer());
+                dupResp.put("submittedBooleanAnswer", answer.getSubmittedBooleanAnswer());
+                dupResp.put("markedForReview", Boolean.TRUE.equals(answer.getMarkedForReview()));
+                dupResp.put("clientUpdatedAtMs", existingClientTs);
+                dupResp.put("ignoredStale", false);
+                dupResp.put("duplicate", true);
+                dupResp.put("savedAt", answer.getAnsweredAt() != null ? answer.getAnsweredAt().toString() : LocalDateTime.now().toString());
+                dupResp.put("remainingSeconds", computeRemainingSeconds(attempt));
+                return dupResp;
+            }
+        }
+
         answer.setSelectedOption(selectedOption);
         answer.setSelectedOptionIdsCsv(optionIdsCsv);
         answer.setSubmittedTextAnswer(req.getSubmittedTextAnswer() != null ? req.getSubmittedTextAnswer().trim() : null);
         answer.setSubmittedBooleanAnswer(req.getSubmittedBooleanAnswer());
         answer.setMarkedForReview(Boolean.TRUE.equals(req.getMarkedForReview()));
+        answer.setClientUpdatedAtMs(reqClientTs != null ? reqClientTs : System.currentTimeMillis());
         studentAnswerRepository.save(answer);
 
         attempt.setLastHeartbeatAt(LocalDateTime.now());
@@ -318,9 +410,25 @@ public class ExamAttemptService {
         resp.put("submittedTextAnswer", answer.getSubmittedTextAnswer());
         resp.put("submittedBooleanAnswer", answer.getSubmittedBooleanAnswer());
         resp.put("markedForReview", answer.getMarkedForReview());
+        resp.put("clientUpdatedAtMs", answer.getClientUpdatedAtMs());
+        resp.put("ignoredStale", false);
+        resp.put("duplicate", false);
         resp.put("savedAt", LocalDateTime.now().toString());
         resp.put("remainingSeconds", computeRemainingSeconds(attempt));
         return resp;
+    }
+
+    private List<Long> parseOptionIdsCsv(String csv) {
+        if (csv == null || csv.isBlank()) return List.of();
+        List<Long> ids = new ArrayList<>();
+        for (String part : csv.split(",")) {
+            try {
+                String trimmed = part.trim();
+                if (!trimmed.isEmpty()) ids.add(Long.parseLong(trimmed));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return ids;
     }
 
     @Transactional
@@ -400,10 +508,12 @@ public class ExamAttemptService {
     public ResultDto.Response submit(Long attemptId, boolean autoSubmit, String submissionReason) {
         ExamAttempt attempt = findEntity(attemptId);
         SecurityUtils.resolveAuthorizedStudentId(attempt.getStudent().getId());
-        if (attempt.getStatus() == AttemptStatus.SUBMITTED || attempt.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
-            ExamResult existingResult = examResultRepository.findByAttemptId(attemptId)
-                    .orElseThrow(() -> new ConflictException("Attempt already submitted."));
-            return toResultDto(existingResult);
+        if (isFinalizedStatus(attempt.getStatus())) {
+            ExamResult existingResult = examResultRepository.findByAttemptId(attemptId).orElse(null);
+            if (existingResult != null) {
+                return toResultDto(existingResult);
+            }
+            throw new ConflictException("This examination attempt is already finalized (" + attempt.getStatus() + ").");
         }
         Examination exam = examinationService.reconcileStatusIfNeeded(attempt.getExamination());
         LocalDateTime now = LocalDateTime.now();
@@ -474,7 +584,7 @@ public class ExamAttemptService {
     }
 
     public ExamResult finalizeAttempt(ExamAttempt attempt, AttemptStatus finalStatus, String submissionReason) {
-        if (attempt.getStatus() == AttemptStatus.SUBMITTED || attempt.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+        if (isFinalizedStatus(attempt.getStatus())) {
             return examResultRepository.findByAttemptId(attempt.getId()).orElse(null);
         }
         LocalDateTime now = LocalDateTime.now();
@@ -507,6 +617,51 @@ public class ExamAttemptService {
         }
         aiEngineClient.closeMonitoringSession(attempt.getId());
 
+        ExamResult savedResult = evaluateAndSaveResult(attempt, now);
+        int obtainedMarks = savedResult.getObtainedMarks() != null ? savedResult.getObtainedMarks() : 0;
+        int totalMarks = savedResult.getTotalMarks() != null ? savedResult.getTotalMarks() : 0;
+        BigDecimal percentage = savedResult.getPercentage() != null ? savedResult.getPercentage() : BigDecimal.ZERO;
+        boolean autoRelease = savedResult.getPublicationStatus() == PublicationStatus.PUBLISHED;
+        messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
+        Map<String, Object> finalizedAlert = new LinkedHashMap<>();
+        finalizedAlert.put("type", finalStatus == AttemptStatus.AUTO_SUBMITTED ? "AUTO_SUBMITTED" : "SUBMITTED");
+        finalizedAlert.put("autoSubmitted", finalStatus == AttemptStatus.AUTO_SUBMITTED);
+        finalizedAlert.put("attemptId", attempt.getId());
+        finalizedAlert.put("attemptStatus", finalStatus.name());
+        finalizedAlert.put("submissionReason", effectiveReason);
+        finalizedAlert.put("submissionSummaryMessage", summary.reasonMessage());
+        finalizedAlert.put("totalWarningCount", summary.totalConfirmedViolations());
+        finalizedAlert.put("maxWarnings", summary.maxWarnings());
+        finalizedAlert.put("submittedAt", now.toString());
+        finalizedAlert.put("violationBreakdown", summary.violationBreakdown());
+        finalizedAlert.put("violationTimeline", summary.violationTimeline());
+        finalizedAlert.put("deliveredAtMs", System.currentTimeMillis());
+        messagingTemplate.convertAndSend("/topic/attempts/" + attempt.getId() + "/alerts", finalizedAlert);
+
+        String notifBody;
+        if (finalStatus == AttemptStatus.AUTO_SUBMITTED) {
+            notifBody = "Your attempt has been automatically submitted. Reason: " + summary.reasonMessage();
+        } else {
+            notifBody = "Your attempt has been submitted successfully.";
+        }
+        notificationService.send(
+                RecipientType.STUDENT,
+                attempt.getStudent(),
+                "Examination Submitted: " + attempt.getExamination().getTitle(),
+                notifBody + (autoRelease ? " Score: " + obtainedMarks + "/" + totalMarks + " (" + percentage + "%)." : " Results will be visible once published by your placement officer."),
+                NotificationCategory.RESULT
+        );
+        return savedResult;
+    }
+
+    /**
+     * Evaluates objective answers (MCQ, CHECKBOXES, TRUE_FALSE) and keeps subjective answers PENDING
+     * (unless already manually graded), persisting an idempotent ExamResult for ANY submitted or
+     * auto-submitted attempt (including warning-limit and tab-switch-limit auto-submissions).
+     */
+    @Transactional
+    public ExamResult evaluateAndSaveResult(ExamAttempt attempt, LocalDateTime evalTime) {
+        LocalDateTime now = evalTime != null ? evalTime : LocalDateTime.now();
         List<ExamQuestion> examQuestions = examQuestionRepository.findByExaminationIdWithQuestions(attempt.getExamination().getId());
         List<StudentAnswer> answers = studentAnswerRepository.findByAttemptId(attempt.getId());
         Map<Long, StudentAnswer> answerByQuestionId = new HashMap<>();
@@ -609,9 +764,10 @@ public class ExamAttemptService {
         boolean passed = obtainedMarks >= attempt.getExamination().getPassingMarks();
 
         boolean autoRelease = Boolean.TRUE.equals(attempt.getExamination().getReleaseResultsAutomatically());
-        PublicationStatus pubStatus = autoRelease ? PublicationStatus.PUBLISHED : PublicationStatus.PENDING;
-
         ExamResult result = examResultRepository.findByAttemptId(attempt.getId()).orElseGet(ExamResult::new);
+        boolean alreadyPublished = result.getId() != null && result.getPublicationStatus() == PublicationStatus.PUBLISHED;
+        PublicationStatus pubStatus = (alreadyPublished || autoRelease) ? PublicationStatus.PUBLISHED : PublicationStatus.PENDING;
+
         result.setAttempt(attempt);
         result.setExamination(attempt.getExamination());
         result.setStudent(attempt.getStudent());
@@ -622,41 +778,12 @@ public class ExamAttemptService {
         result.setTotalMarks(totalMarks);
         result.setPercentage(percentage);
         result.setPassed(passed);
+        result.setEvaluationStatus("EVALUATED");
         result.setPublicationStatus(pubStatus);
-        result.setPublishedAt(autoRelease ? now : null);
+        result.setPublishedAt(alreadyPublished ? result.getPublishedAt() : (autoRelease ? now : null));
         result.setEvaluatedAt(now);
 
-        ExamResult savedResult = examResultRepository.save(result);
-        messagingTemplate.convertAndSend("/topic/monitoring", violationService.toLiveSessionView(attempt));
-        Map<String, Object> finalizedAlert = new LinkedHashMap<>();
-        finalizedAlert.put("type", finalStatus == AttemptStatus.AUTO_SUBMITTED ? "AUTO_SUBMITTED" : "SUBMITTED");
-        finalizedAlert.put("autoSubmitted", finalStatus == AttemptStatus.AUTO_SUBMITTED);
-        finalizedAlert.put("attemptId", attempt.getId());
-        finalizedAlert.put("attemptStatus", finalStatus.name());
-        finalizedAlert.put("submissionReason", effectiveReason);
-        finalizedAlert.put("submissionSummaryMessage", summary.reasonMessage());
-        finalizedAlert.put("totalWarningCount", summary.totalConfirmedViolations());
-        finalizedAlert.put("maxWarnings", summary.maxWarnings());
-        finalizedAlert.put("submittedAt", now.toString());
-        finalizedAlert.put("violationBreakdown", summary.violationBreakdown());
-        finalizedAlert.put("violationTimeline", summary.violationTimeline());
-        finalizedAlert.put("deliveredAtMs", System.currentTimeMillis());
-        messagingTemplate.convertAndSend("/topic/attempts/" + attempt.getId() + "/alerts", finalizedAlert);
-
-        String notifBody;
-        if (finalStatus == AttemptStatus.AUTO_SUBMITTED) {
-            notifBody = "Your attempt has been automatically submitted. Reason: " + summary.reasonMessage();
-        } else {
-            notifBody = "Your attempt has been submitted successfully.";
-        }
-        notificationService.send(
-                RecipientType.STUDENT,
-                attempt.getStudent(),
-                "Examination Submitted: " + attempt.getExamination().getTitle(),
-                notifBody + (autoRelease ? " Score: " + obtainedMarks + "/" + totalMarks + " (" + percentage + "%)." : " Results will be visible once published by your placement officer."),
-                NotificationCategory.RESULT
-        );
-        return savedResult;
+        return examResultRepository.save(result);
     }
 
     private void linkScreenShareSessionIfProvided(ExamAttempt attempt, String sessionToken) {
@@ -708,46 +835,128 @@ public class ExamAttemptService {
         return Math.max(0L, secs);
     }
 
+    private String generateShuffledQuestionOrderJson(Long examinationId) {
+        List<ExamQuestion> eqs = examQuestionRepository.findByExaminationIdWithQuestions(examinationId);
+        List<Long> qIds = new ArrayList<>();
+        for (ExamQuestion eq : eqs) {
+            if (eq.getQuestion() != null && eq.getQuestion().getId() != null) {
+                qIds.add(eq.getQuestion().getId());
+            }
+        }
+        Collections.shuffle(qIds, SHUFFLE_RANDOM);
+        try {
+            return objectMapper.writeValueAsString(qIds);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private List<ExamQuestion> resolveOrderedExamQuestions(ExamAttempt attempt, List<ExamQuestion> eqs) {
+        if (eqs == null || eqs.size() <= 1) {
+            return eqs != null ? eqs : List.of();
+        }
+        String json = attempt.getQuestionOrderJson();
+        if (json == null || json.isBlank()) {
+            // For active legacy attempts without stored order, shuffle once and persist
+            if (attempt.getStatus() == AttemptStatus.IN_PROGRESS) {
+                List<Long> qIds = new ArrayList<>();
+                for (ExamQuestion eq : eqs) {
+                    if (eq.getQuestion() != null && eq.getQuestion().getId() != null) {
+                        qIds.add(eq.getQuestion().getId());
+                    }
+                }
+                Collections.shuffle(qIds, SHUFFLE_RANDOM);
+                try {
+                    json = objectMapper.writeValueAsString(qIds);
+                    attempt.setQuestionOrderJson(json);
+                    attemptRepository.save(attempt);
+                } catch (Exception ignored) {
+                    return eqs;
+                }
+            } else {
+                return eqs;
+            }
+        }
+        try {
+            List<Long> orderedIds = objectMapper.readValue(
+                    json,
+                    new com.fasterxml.jackson.core.type.TypeReference<List<Long>>() {}
+            );
+            Map<Long, ExamQuestion> byQuestionId = new LinkedHashMap<>();
+            for (ExamQuestion eq : eqs) {
+                if (eq.getQuestion() != null && eq.getQuestion().getId() != null) {
+                    byQuestionId.putIfAbsent(eq.getQuestion().getId(), eq);
+                }
+            }
+            List<ExamQuestion> ordered = new ArrayList<>(eqs.size());
+            Set<Long> added = new HashSet<>();
+            for (Long qId : orderedIds) {
+                ExamQuestion match = byQuestionId.get(qId);
+                if (match != null && added.add(qId)) {
+                    ordered.add(match);
+                }
+            }
+            // Append any questions not listed in the stored order (safety net)
+            for (ExamQuestion eq : eqs) {
+                Long qId = eq.getQuestion() != null ? eq.getQuestion().getId() : null;
+                if (qId != null && added.add(qId)) {
+                    ordered.add(eq);
+                }
+            }
+            return ordered;
+        } catch (Exception ex) {
+            return eqs;
+        }
+    }
+
     private ExamAttemptDto.AttemptSessionResponse buildSessionResponse(ExamAttempt attempt) {
         Examination exam = attempt.getExamination();
-        List<ExamQuestion> eqs = examQuestionRepository.findByExaminationIdWithQuestions(exam.getId());
-        List<StudentAnswer> savedAnswers = studentAnswerRepository.findByAttemptId(attempt.getId());
-        Map<Long, StudentAnswer> answerMap = new HashMap<>();
-        for (StudentAnswer sa : savedAnswers) {
-            answerMap.put(sa.getQuestion().getId(), sa);
-        }
-
+        boolean finalized = isFinalizedStatus(attempt.getStatus());
         List<ExamAttemptDto.ExamQuestionItem> qItems = new ArrayList<>();
-        for (ExamQuestion eq : eqs) {
-            Question q = eq.getQuestion();
-            StudentAnswer sa = answerMap.get(q.getId());
-            ExamAttemptDto.ExamQuestionItem item = new ExamAttemptDto.ExamQuestionItem();
-            item.setQuestionId(q.getId());
-            item.setQuestionOrder(eq.getQuestionOrder());
-            item.setSubject(q.getSubject());
-            item.setTopic(q.getTopic());
-            item.setQuestionType(q.getQuestionType() != null ? q.getQuestionType().name() : QuestionType.MCQ.name());
-            item.setQuestionText(q.getQuestionText());
-            item.setImageUrl(QuestionService.buildPublicImageUrl(q));
-            item.setImageOriginalName(q.getImageOriginalName());
-            item.setAdditionalImageUrls(QuestionService.buildAdditionalImageUrls(q));
-            item.setMarks(eq.getMarksOverride() != null ? eq.getMarksOverride() : q.getMarks());
-            item.setSelectedOptionId(sa != null && sa.getSelectedOption() != null ? sa.getSelectedOption().getId() : null);
-            item.setSelectedOptionIds(sa != null ? parseIdCsv(sa.getSelectedOptionIdsCsv()) : List.of());
-            item.setSubmittedTextAnswer(sa != null ? sa.getSubmittedTextAnswer() : null);
-            item.setSubmittedBooleanAnswer(sa != null ? sa.getSubmittedBooleanAnswer() : null);
-            item.setMarkedForReview(sa != null && Boolean.TRUE.equals(sa.getMarkedForReview()));
-            // Intentionally never populate OptionView with isCorrect!
-            item.setOptions(q.getOptions().stream().map(o -> {
-                ExamAttemptDto.OptionView ov = new ExamAttemptDto.OptionView();
-                ov.setId(o.getId());
-                ov.setOptionLabel(o.getOptionLabel());
-                ov.setOptionText(o.getOptionText());
-                ov.setContentBlocks(QuestionService.buildPublicOptionBlocks(q.getId(), o));
-                ov.setImageUrl(QuestionService.buildPublicOptionImageUrl(q.getId(), o.getImageUrl()));
-                return ov;
-            }).toList());
-            qItems.add(item);
+
+        // CRITICAL: Never expose active examination questions when an attempt is finalized/closed!
+        if (!finalized) {
+            List<ExamQuestion> rawEqs = examQuestionRepository.findByExaminationIdWithQuestions(exam.getId());
+            List<ExamQuestion> eqs = resolveOrderedExamQuestions(attempt, rawEqs);
+            List<StudentAnswer> savedAnswers = studentAnswerRepository.findByAttemptId(attempt.getId());
+            Map<Long, StudentAnswer> answerMap = new HashMap<>();
+            for (StudentAnswer sa : savedAnswers) {
+                answerMap.put(sa.getQuestion().getId(), sa);
+            }
+
+            int displayOrder = 1;
+            for (ExamQuestion eq : eqs) {
+                Question q = eq.getQuestion();
+                StudentAnswer sa = answerMap.get(q.getId());
+                ExamAttemptDto.ExamQuestionItem item = new ExamAttemptDto.ExamQuestionItem();
+                item.setQuestionId(q.getId());
+                item.setQuestionOrder(displayOrder++);
+                item.setSubject(q.getSubject());
+                item.setTopic(q.getTopic());
+                item.setQuestionType(q.getQuestionType() != null ? q.getQuestionType().name() : QuestionType.MCQ.name());
+                item.setQuestionText(q.getQuestionText());
+                item.setImageUrl(QuestionService.buildPublicImageUrl(q));
+                item.setImageOriginalName(q.getImageOriginalName());
+                item.setAdditionalImageUrls(QuestionService.buildAdditionalImageUrls(q));
+                item.setMarks(eq.getMarksOverride() != null ? eq.getMarksOverride() : q.getMarks());
+                item.setSelectedOptionId(sa != null && sa.getSelectedOption() != null ? sa.getSelectedOption().getId() : null);
+                item.setSelectedOptionIds(sa != null ? parseIdCsv(sa.getSelectedOptionIdsCsv()) : List.of());
+                item.setSubmittedTextAnswer(sa != null ? sa.getSubmittedTextAnswer() : null);
+                item.setSubmittedBooleanAnswer(sa != null ? sa.getSubmittedBooleanAnswer() : null);
+                item.setMarkedForReview(sa != null && Boolean.TRUE.equals(sa.getMarkedForReview()));
+        item.setClientUpdatedAtMs(sa != null ? sa.getClientUpdatedAtMs() : null);
+                // Intentionally never populate OptionView with isCorrect or internal sourceDocumentName!
+                item.setOptions(q.getOptions().stream().map(o -> {
+                    ExamAttemptDto.OptionView ov = new ExamAttemptDto.OptionView();
+                    ov.setId(o.getId());
+                    ov.setOptionLabel(o.getOptionLabel());
+                    ov.setOptionText(o.getOptionText());
+                    ov.setContentBlocks(QuestionService.buildPublicOptionBlocks(q.getId(), o));
+                    ov.setImageUrl(QuestionService.buildPublicOptionImageUrl(q.getId(), o.getImageUrl()));
+                    return ov;
+                }).toList());
+                qItems.add(item);
+            }
         }
 
         ScreenShareSession latestSs = screenShareSessionRepository
@@ -767,7 +976,7 @@ public class ExamAttemptService {
         resp.setSubmissionReason(attempt.getSubmissionReason());
         resp.setSubmittedAt(attempt.getSubmittedAt());
         resp.setMaxWarnings(maxWarnings);
-        if (attempt.getStatus() == AttemptStatus.SUBMITTED || attempt.getStatus() == AttemptStatus.AUTO_SUBMITTED) {
+        if (isFinalizedStatus(attempt.getStatus())) {
             ExamAttemptDto.SubmissionSummary summary = getOrDeriveSubmissionSummary(attempt);
             resp.setSubmissionSummaryMessage(summary.reasonMessage());
             resp.setViolationBreakdown(summary.violationBreakdown());
@@ -795,9 +1004,6 @@ public class ExamAttemptService {
         resp.setScreenShareStatus(latestSs != null ? latestSs.getStatus().name()
                 : (Boolean.TRUE.equals(attempt.getScreenShareActive()) ? ScreenShareStatus.ACTIVE.name() : ScreenShareStatus.NOT_STARTED.name()));
         resp.setScreenShareSessionToken(latestSs != null ? latestSs.getSessionToken() : null);
-        resp.setRequireSafeExamBrowser(Boolean.TRUE.equals(exam.getRequireSafeExamBrowser()));
-        resp.setSebVerified(Boolean.TRUE.equals(attempt.getSebVerified()));
-        resp.setSebMode(attempt.getSebMode() != null ? attempt.getSebMode() : "BROWSER_MONITORED");
         resp.setBatteryStartPercent(attempt.getBatteryStartPercent());
         resp.setBatteryEndPercent(attempt.getBatteryEndPercent());
         resp.setBatteryLastPercent(attempt.getBatteryLastPercent());
@@ -825,6 +1031,35 @@ public class ExamAttemptService {
         dto.setTotalQuestions(r.getTotalQuestions());
         dto.setAnsweredQuestions(r.getAnsweredQuestions());
         dto.setCorrectAnswers(r.getCorrectAnswers());
+        int totalQ = r.getTotalQuestions() != null ? r.getTotalQuestions() : 0;
+        int answeredQ = r.getAnsweredQuestions() != null ? r.getAnsweredQuestions() : 0;
+        int correctQ = r.getCorrectAnswers() != null ? r.getCorrectAnswers() : 0;
+        int pendingSubj = 0;
+        int incorrectAuto = 0;
+        if (r.getAttempt() != null && r.getAttempt().getId() != null) {
+            List<StudentAnswer> attemptAnswers = studentAnswerRepository.findByAttemptId(r.getAttempt().getId());
+            for (StudentAnswer sa : attemptAnswers) {
+                QuestionType qt = (sa.getQuestion() != null && sa.getQuestion().getQuestionType() != null)
+                        ? sa.getQuestion().getQuestionType() : QuestionType.MCQ;
+                boolean isSubj = qt == QuestionType.SHORT_ANSWER || qt == QuestionType.PARAGRAPH || qt == QuestionType.THEORY;
+                if (isSubj
+                        && sa.getSubmittedTextAnswer() != null && !sa.getSubmittedTextAnswer().isBlank()
+                        && sa.getEvaluationStatus() != AnswerEvaluationStatus.MANUALLY_EVALUATED) {
+                    pendingSubj++;
+                } else if (sa.getEvaluationStatus() == AnswerEvaluationStatus.AUTO_EVALUATED
+                        && (sa.getMarksAwarded() == null || sa.getMarksAwarded() <= 0)) {
+                    incorrectAuto++;
+                }
+            }
+        }
+        int computedIncorrect = incorrectAuto > 0
+                ? incorrectAuto
+                : Math.max(0, answeredQ - correctQ - pendingSubj);
+        dto.setIncorrectAnswers(computedIncorrect);
+        dto.setUnansweredQuestions(Math.max(0, totalQ - answeredQ));
+        dto.setPendingSubjectiveCount(pendingSubj);
+        dto.setPassed(r.getPassed());
+        dto.setEvaluationStatus(pendingSubj > 0 ? "PENDING_EVALUATION" : (r.getEvaluationStatus() != null ? r.getEvaluationStatus() : "EVALUATED"));
         int obtained = r.getObtainedMarks() != null ? r.getObtainedMarks() : 0;
         int total = r.getTotalMarks() != null ? r.getTotalMarks() : 0;
         dto.setObtainedMarks(obtained);
@@ -941,7 +1176,6 @@ public class ExamAttemptService {
             case EXCESSIVE_NOISE_DETECTED -> "Excessive background noise";
             case CONNECTION_INTERRUPTED -> "Connection interrupted";
             case CONNECTION_RESTORED -> "Connection restored";
-            case SEB_VALIDATION_FAILED -> "Safe Exam Browser validation failed";
             case AI_SERVICE_UNAVAILABLE -> "AI monitoring unavailable";
             case OTHER_AI_ALERT -> "Proctoring alert";
         };

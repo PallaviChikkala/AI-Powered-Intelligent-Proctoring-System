@@ -17,6 +17,8 @@ public interface ExamAttemptRepository extends JpaRepository<ExamAttempt, Long> 
     List<ExamAttempt> findByStatusOrderByStartedAtDesc(AttemptStatus status);
     Optional<ExamAttempt> findTopByExaminationIdAndStudentIdOrderByAttemptNumberDesc(Long examinationId, Long studentId);
     Optional<ExamAttempt> findByExaminationIdAndStudentIdAndStatus(Long examinationId, Long studentId, AttemptStatus status);
+    boolean existsByExaminationIdAndStudentIdAndStatusIn(Long examinationId, Long studentId, java.util.Collection<AttemptStatus> statuses);
+    Optional<ExamAttempt> findFirstByExaminationIdAndStudentIdAndStatusInOrderByAttemptNumberDesc(Long examinationId, Long studentId, java.util.Collection<AttemptStatus> statuses);
 
     @Query("SELECT a FROM ExamAttempt a JOIN FETCH a.student JOIN FETCH a.examination WHERE a.id = :id")
     Optional<ExamAttempt> findByIdWithDetails(@Param("id") Long id);

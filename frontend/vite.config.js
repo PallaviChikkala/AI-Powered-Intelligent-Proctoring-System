@@ -9,9 +9,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icons/icon-192.svg', 'icons/icon-512.svg'],
       manifest: {
-        name: 'University Placement Examination & Proctoring Portal',
-        short_name: 'UniProctor',
-        description: 'Official University Placement Assessment and Intelligent Proctoring Platform',
+        name: 'NEXA — NIT Andhra Pradesh',
+        short_name: 'NEXA',
+        description: 'Examination and AI Monitoring Platform',
         theme_color: '#142D4E',
         background_color: '#F5F7FA',
         display: 'standalone',

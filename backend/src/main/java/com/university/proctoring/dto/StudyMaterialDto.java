@@ -46,6 +46,8 @@ public class StudyMaterialDto {
         private Boolean answerKeyDetected;
         private Integer unassignedImageCount;
         private List<String> warnings;
+        private List<java.util.Map<String, Object>> documents;
+        private java.util.Map<String, Integer> distributionSummary;
         private List<QuestionDto.Response> draftQuestions;
 
         public Long getId() { return id; }
@@ -86,6 +88,10 @@ public class StudyMaterialDto {
         public void setUnassignedImageCount(Integer unassignedImageCount) { this.unassignedImageCount = unassignedImageCount; }
         public List<String> getWarnings() { return warnings; }
         public void setWarnings(List<String> warnings) { this.warnings = warnings; }
+        public List<java.util.Map<String, Object>> getDocuments() { return documents; }
+        public void setDocuments(List<java.util.Map<String, Object>> documents) { this.documents = documents; }
+        public java.util.Map<String, Integer> getDistributionSummary() { return distributionSummary; }
+        public void setDistributionSummary(java.util.Map<String, Integer> distributionSummary) { this.distributionSummary = distributionSummary; }
         public List<QuestionDto.Response> getDraftQuestions() { return draftQuestions; }
         public void setDraftQuestions(List<QuestionDto.Response> draftQuestions) { this.draftQuestions = draftQuestions; }
     }

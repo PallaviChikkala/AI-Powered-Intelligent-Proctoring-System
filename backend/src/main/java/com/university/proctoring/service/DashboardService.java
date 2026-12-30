@@ -121,7 +121,7 @@ public class DashboardService {
         summary.setLatestIdVerification(idVerificationService.getLatestForStudent(studentId));
 
         List<ExaminationDto.Response> studentExams = examinationService.listForStudent(studentId);
-        java.util.Set<String> finalizedAttemptStatuses = java.util.Set.of("SUBMITTED", "AUTO_SUBMITTED", "EXPIRED");
+        java.util.Set<String> finalizedAttemptStatuses = java.util.Set.of("SUBMITTED", "AUTO_SUBMITTED", "TERMINATED", "EXPIRED");
         summary.setActiveExaminations(studentExams.stream()
                 .filter(e -> e.getStatus() == ExamStatus.ACTIVE
                         && (e.getAttemptStatus() == null || !finalizedAttemptStatuses.contains(e.getAttemptStatus().toUpperCase())))

@@ -28,7 +28,7 @@ public class StudyMaterial {
     @Column(name = "file_url", nullable = false, length = 512)
     private String fileUrl;
 
-    @Column(name = "original_filename", length = 255)
+    @Column(name = "original_filename", length = 512)
     private String originalFilename;
 
     @Column(name = "requested_quantity", nullable = false)
@@ -48,8 +48,12 @@ public class StudyMaterial {
     private String failureReason;
 
     @Lob
-    @Column(name = "extracted_text", columnDefinition = "TEXT")
+    @Column(name = "extracted_text", columnDefinition = "LONGTEXT")
     private String extractedText;
+
+    @Lob
+    @Column(name = "documents_metadata_json", columnDefinition = "LONGTEXT")
+    private String documentsMetadataJson;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "uploaded_by_admin_id")
@@ -89,6 +93,8 @@ public class StudyMaterial {
     public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
     public String getExtractedText() { return extractedText; }
     public void setExtractedText(String extractedText) { this.extractedText = extractedText; }
+    public String getDocumentsMetadataJson() { return documentsMetadataJson; }
+    public void setDocumentsMetadataJson(String documentsMetadataJson) { this.documentsMetadataJson = documentsMetadataJson; }
     public Admin getUploadedBy() { return uploadedBy; }
     public void setUploadedBy(Admin uploadedBy) { this.uploadedBy = uploadedBy; }
     public LocalDateTime getCreatedAt() { return createdAt; }

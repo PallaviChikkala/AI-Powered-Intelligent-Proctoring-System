@@ -48,6 +48,9 @@ public class StudentAnswer {
     @Column(name = "marked_for_review", nullable = false)
     private Boolean markedForReview = false;
 
+    @Column(name = "client_updated_at_ms")
+    private Long clientUpdatedAtMs;
+
     @Column(name = "answered_at", nullable = false)
     private LocalDateTime answeredAt;
 
@@ -69,6 +72,8 @@ public class StudentAnswer {
     public void setMarkedForReview(Boolean markedForReview) { this.markedForReview = markedForReview; }
     public LocalDateTime getAnsweredAt() { return answeredAt; }
     public void setAnsweredAt(LocalDateTime answeredAt) { this.answeredAt = answeredAt; }
+    public Long getClientUpdatedAtMs() { return clientUpdatedAtMs; }
+    public void setClientUpdatedAtMs(Long clientUpdatedAtMs) { this.clientUpdatedAtMs = clientUpdatedAtMs; }
     public String getSubmittedTextAnswer() { return submittedTextAnswer; }
     public void setSubmittedTextAnswer(String submittedTextAnswer) { this.submittedTextAnswer = submittedTextAnswer; }
     public Boolean getSubmittedBooleanAnswer() { return submittedBooleanAnswer; }

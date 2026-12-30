@@ -18,7 +18,7 @@ function readConnectionInfo() {
 }
 
 /**
- * Monitors real connectivity to the UniProctor examination server.
+ * Monitors real connectivity to the NEXA examination server.
  * Combines `navigator.onLine` / online/offline events + Network Information API
  * with an actual lightweight authenticated ping (`GET /api/health/ping`) so
  * a connected local Wi-Fi without backend reachability is accurately detected.
@@ -108,7 +108,7 @@ export function useNetworkMonitor({ active = true, pingIntervalMs = 15000, onSta
           retryTimer = setTimeout(() => {
             retryTimer = null;
             runPing(true);
-          }, 3000);
+          }, prevStatusRef.current === 'DISCONNECTED' ? 5000 : 3000);
         }
       } finally {
         inFlightRef.current = false;

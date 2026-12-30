@@ -15,6 +15,8 @@ import com.university.proctoring.repository.StudyMaterialRepository;
 import com.university.proctoring.security.AuthenticatedUser;
 import com.university.proctoring.security.SecurityUtils;
 import com.university.proctoring.util.StorageService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -24,12 +26,15 @@ import java.util.*;
 @Service
 public class StudyMaterialService {
 
+    private static final Logger log = LoggerFactory.getLogger(StudyMaterialService.class);
+
     private final StudyMaterialRepository studyMaterialRepository;
     private final QuestionRepository questionRepository;
     private final QuestionService questionService;
     private final StorageService storageService;
     private final AiEngineClient aiEngineClient;
     private final AdminRepository adminRepository;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
     public StudyMaterialService(
             StudyMaterialRepository studyMaterialRepository,
@@ -37,7 +42,8 @@ public class StudyMaterialService {
             QuestionService questionService,
             StorageService storageService,
             AiEngineClient aiEngineClient,
-            AdminRepository adminRepository
+            AdminRepository adminRepository,
+            com.fasterxml.jackson.databind.ObjectMapper objectMapper
     ) {
         this.studyMaterialRepository = studyMaterialRepository;
         this.questionRepository = questionRepository;
@@ -45,6 +51,7 @@ public class StudyMaterialService {
         this.storageService = storageService;
         this.aiEngineClient = aiEngineClient;
         this.adminRepository = adminRepository;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional(readOnly = true)
@@ -301,6 +308,15 @@ public class StudyMaterialService {
         return submitBatchMaterial(title, subject, List.of(file), quantity, difficulty, null, 2, null);
     }
 
+    @Transactional(readOnly = true)
+    public Map<String, Object> previewCoveragePlan(List<MultipartFile> files, Integer quantity, String difficulty) {
+        if (files == null || files.isEmpty()) {
+            throw new BadRequestException("Select at least one study document (.pdf, .pptx, .docx, .txt, .xlsx) to preview coverage.");
+        }
+        int safeQty = quantity != null ? Math.max(1, Math.min(quantity, 50)) : 9;
+        return aiEngineClient.previewCoveragePlan(files, safeQty, difficulty != null ? difficulty.toUpperCase() : "MIXED");
+    }
+
     @Transactional(noRollbackFor = BadRequestException.class)
     public StudyMaterialDto.Response submitBatchMaterial(
             String title,
@@ -313,12 +329,53 @@ public class StudyMaterialService {
             String topics
     ) {
         if (files == null || files.isEmpty()) {
-            throw new BadRequestException("At least one study document (.pdf, .docx, .txt) is required.");
+            throw new BadRequestException("At least one study document (.pdf, .pptx, .docx, .txt, .xlsx) is required.");
         }
 
+        // Validate and store each file independently so ONE invalid file never aborts valid siblings!
+        List<MultipartFile> validFiles = new ArrayList<>();
         List<StorageService.StoredFile> storedFiles = new ArrayList<>();
+        List<Map<String, Object>> failedPreUpload = new ArrayList<>();
+        int fileIndex = 1;
         for (MultipartFile f : files) {
-            storedFiles.add(storageService.storeDocument(f, "study-materials"));
+            String fname = f != null && f.getOriginalFilename() != null && !f.getOriginalFilename().isBlank()
+                    ? f.getOriginalFilename().trim()
+                    : "document-" + fileIndex;
+            String docId = "doc-" + fileIndex;
+            fileIndex++;
+            try {
+                StorageService.StoredFile stored = storageService.storeDocument(f, "study-materials");
+                validFiles.add(f);
+                storedFiles.add(stored);
+            } catch (Exception ex) {
+                String err = ex.getMessage() != null ? ex.getMessage() : "File validation or storage failed.";
+                log.warn("Study material pre-upload failed [stage=STORE, docId={}, file={}]: {}", docId, fname, err);
+                Map<String, Object> failMeta = new LinkedHashMap<>();
+                failMeta.put("docId", docId);
+                failMeta.put("filename", fname);
+                failMeta.put("sourceType", fname.contains(".") ? fname.substring(fname.lastIndexOf('.') + 1).toUpperCase() : "FILE");
+                failMeta.put("pages", 0);
+                failMeta.put("ocrUsed", false);
+                failMeta.put("charCount", 0);
+                failMeta.put("wordCount", 0);
+                failMeta.put("chunkCount", 0);
+                failMeta.put("status", "FAILED");
+                failMeta.put("error", err);
+                failMeta.put("topics", List.of());
+                failMeta.put("plannedQuestions", 0);
+                failMeta.put("generatedQuestions", 0);
+                failMeta.put("shortfall", 0);
+                failMeta.put("note", err);
+                failedPreUpload.add(failMeta);
+            }
+        }
+
+        if (storedFiles.isEmpty()) {
+            String reasons = failedPreUpload.stream()
+                    .map(m -> m.get("filename") + ": " + m.get("error"))
+                    .reduce((a, b) -> a + "; " + b)
+                    .orElse("No valid study documents were uploaded.");
+            throw new BadRequestException("None of the uploaded study materials could be processed. " + reasons);
         }
 
         StorageService.StoredFile primary = storedFiles.get(0);
@@ -328,21 +385,26 @@ public class StudyMaterialService {
             sourceType = StudyMaterialSourceType.MULTI_DOCUMENT;
         } else if (orig.endsWith(".pdf")) {
             sourceType = StudyMaterialSourceType.PDF;
+        } else if (orig.endsWith(".pptx")) {
+            sourceType = StudyMaterialSourceType.PPTX;
         } else if (orig.endsWith(".txt")) {
             sourceType = StudyMaterialSourceType.TXT;
         } else {
             sourceType = StudyMaterialSourceType.DOCX;
         }
 
-        StudyMaterial sm = new StudyMaterial();
-        sm.setTitle(title != null && !title.isBlank()
+        String joinedNames = storedFiles.stream().map(StorageService.StoredFile::originalFilename)
+                .reduce((a, b) -> a + ", " + b).orElse(primary.originalFilename());
+        String rawTitle = title != null && !title.isBlank()
                 ? title.trim()
-                : storedFiles.size() > 1 ? storedFiles.size() + " Study Documents" : primary.originalFilename());
-        sm.setSubject(subject != null && !subject.isBlank() ? subject.trim() : "General Placement");
+                : storedFiles.size() > 1 ? storedFiles.size() + " Study Documents" : primary.originalFilename();
+
+        StudyMaterial sm = new StudyMaterial();
+        sm.setTitle(truncate(rawTitle, 200));
+        sm.setSubject(truncate(subject != null && !subject.isBlank() ? subject.trim() : "General Placement", 100));
         sm.setSourceType(sourceType);
-        sm.setFileUrl(primary.url());
-        sm.setOriginalFilename(storedFiles.stream().map(StorageService.StoredFile::originalFilename)
-                .reduce((a, b) -> a + ", " + b).orElse(primary.originalFilename()));
+        sm.setFileUrl(truncate(primary.url(), 512));
+        sm.setOriginalFilename(truncate(joinedNames, 512));
         sm.setRequestedQuantity(quantity != null ? quantity : 10);
         sm.setTargetDifficulty(difficulty != null ? difficulty.toUpperCase() : "MIXED");
         sm.setExternalJobReference("AI-JOB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
@@ -355,28 +417,76 @@ public class StudyMaterialService {
         StudyMaterial saved = studyMaterialRepository.save(sm);
 
         try {
+            String reqId = saved.getExternalJobReference();
+            log.info("Dispatching multi-document generation [reqId={}, jobId={}, fileCount={}, qty={}, difficulty={}]: {}",
+                    reqId, saved.getId(), validFiles.size(), saved.getRequestedQuantity(), saved.getTargetDifficulty(),
+                    validFiles.stream().map(MultipartFile::getOriginalFilename).toList());
             Map<String, Object> aiResp = aiEngineClient.generateQuestionsSync(
-                    files,
+                    validFiles,
                     saved.getSubject(),
                     saved.getRequestedQuantity(),
                     saved.getTargetDifficulty(),
                     questionTypes,
                     marksPerQuestion != null ? marksPerQuestion : 2,
-                    topics
+                    topics,
+                    reqId
             );
+            log.info("Received multi-document response [reqId={}, jobId={}, distribution={}, returnedQuestions={}]",
+                    reqId, saved.getId(),
+                    aiResp != null ? aiResp.get("distributionSummary") : null,
+                    aiResp != null && aiResp.get("questions") instanceof List<?> rl ? rl.size() : 0);
             if (aiResp == null || !(aiResp.get("questions") instanceof List<?> rawQuestions) || rawQuestions.isEmpty()) {
                 throw new BadRequestException("AI microservice returned no valid questions.");
             }
             if (aiResp.get("jobReference") instanceof String ref && !ref.isBlank()) {
-                saved.setExternalJobReference(ref);
+                saved.setExternalJobReference(truncate(ref, 120));
             }
             if (aiResp.get("extractedText") instanceof String extText) {
                 saved.setExtractedText(extText);
             }
+            List<Map<String, Object>> combinedDocMeta = new ArrayList<>();
+            if (aiResp.get("documents") instanceof List<?> docList && !docList.isEmpty()) {
+                for (Object dObj : docList) {
+                    if (dObj instanceof Map<?, ?> dm) {
+                        Map<String, Object> copy = new LinkedHashMap<>();
+                        dm.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                        combinedDocMeta.add(copy);
+                    }
+                }
+            }
+            combinedDocMeta.addAll(failedPreUpload);
+            if (!combinedDocMeta.isEmpty()) {
+                try {
+                    saved.setDocumentsMetadataJson(objectMapper.writeValueAsString(combinedDocMeta));
+                } catch (Exception ignored) {
+                }
+            }
+            int orderIdx = 1;
             for (Object item : rawQuestions) {
                 if (item instanceof Map<?, ?> map) {
                     QuestionDto.CreateOrUpdateRequest qReq = mapToQuestionRequest(map, saved.getSubject());
                     QuestionDto.Response created = questionService.create(qReq, saved.getId());
+                    String srcDocId = asString(map.get("sourceDocumentId"), null);
+                    String srcDoc = asString(map.get("sourceDocument"), null);
+                    String srcTopic = asString(map.get("sourceTopic"), asString(map.get("topic"), null));
+                    String srcChunk = asString(map.get("sourceChunkRef"), null);
+                    final int assignedOrder = orderIdx++;
+                    questionRepository.findById(created.getId()).ifPresent(q -> {
+                        q.setQuestionOrder(assignedOrder);
+                        if (srcDocId != null && !srcDocId.isBlank()) {
+                            q.setSourceDocumentId(truncate(srcDocId, 64));
+                        }
+                        if (srcDoc != null && !srcDoc.isBlank()) {
+                            q.setSourceDocumentName(truncate(srcDoc, 255));
+                        }
+                        if (srcTopic != null && !srcTopic.isBlank()) {
+                            q.setSourceTopic(truncate(srcTopic, 160));
+                        }
+                        if (srcChunk != null && !srcChunk.isBlank()) {
+                            q.setSourceChunkRef(truncate(srcChunk, 120));
+                        }
+                        questionRepository.save(q);
+                    });
                     attachDiagramIfPresent(created.getId(), map);
                 }
             }
@@ -385,19 +495,33 @@ public class StudyMaterialService {
             saved.setFailureReason(null);
             saved = studyMaterialRepository.saveAndFlush(saved);
             StudyMaterialDto.Response dto = toDto(saved);
+            List<String> allWarnings = new ArrayList<>();
             if (aiResp.get("warnings") instanceof List<?> wl) {
-                dto.setWarnings(wl.stream().map(String::valueOf).toList());
+                wl.forEach(w -> allWarnings.add(String.valueOf(w)));
             }
+            if (!failedPreUpload.isEmpty()) {
+                String summary = failedPreUpload.stream()
+                        .map(m -> m.get("filename") + " (" + m.get("error") + ")")
+                        .reduce((a, b) -> a + ", " + b).orElse("");
+                allWarnings.add("Some files failed validation/upload and were skipped: " + summary);
+            }
+            dto.setWarnings(allWarnings);
             return dto;
         } catch (Exception ex) {
+            log.error("Study material generation failed [jobId={}, stage=GENERATE]: {}", saved.getId(), ex.getMessage());
             saved.setAiJobStatus(AiJobStatus.FAILED);
-            saved.setFailureReason(ex.getMessage());
+            saved.setFailureReason(truncate(ex.getMessage(), 1000));
             studyMaterialRepository.save(saved);
             if (ex instanceof BadRequestException bre) {
                 throw bre;
             }
-            throw new BadRequestException("AI question generation failed (uploaded document preserved): " + ex.getMessage());
+            throw new BadRequestException("AI question generation failed (uploaded documents preserved): " + ex.getMessage());
         }
+    }
+
+    private static String truncate(String val, int maxLen) {
+        if (val == null) return null;
+        return val.length() <= maxLen ? val : val.substring(0, maxLen);
     }
 
     @Transactional
@@ -411,7 +535,8 @@ public class StudyMaterialService {
         Long jobId = existing.getAiJobId();
         String sourceText = null;
         if (jobId != null) {
-            sourceText = studyMaterialRepository.findById(jobId).map(StudyMaterial::getExtractedText).orElse(null);
+            String fullExtracted = studyMaterialRepository.findById(jobId).map(StudyMaterial::getExtractedText).orElse(null);
+            sourceText = extractSourceSectionForQuestion(fullExtracted, existing.getSourceDocumentName(), existing.getSourceDocumentId());
         }
         if (sourceText == null || sourceText.isBlank()) {
             sourceText = existing.getQuestionText() + "\n" + (existing.getExplanation() != null ? existing.getExplanation() : "")
@@ -435,9 +560,38 @@ public class StudyMaterialService {
         }
         QuestionDto.CreateOrUpdateRequest req = mapToQuestionRequest(qMap, existing.getSubject());
         req.setApprovalStatus(existing.getApprovalStatus());
+        String origDocId = existing.getSourceDocumentId();
+        String origDocName = existing.getSourceDocumentName();
+        String origDocTopic = existing.getSourceTopic();
+        String origChunkRef = existing.getSourceChunkRef();
         QuestionDto.Response updated = questionService.update(questionId, req);
+        questionRepository.findById(updated.getId()).ifPresent(q -> {
+            q.setSourceDocumentId(origDocId);
+            q.setSourceDocumentName(origDocName);
+            q.setSourceTopic(origDocTopic);
+            q.setSourceChunkRef(origChunkRef);
+            questionRepository.save(q);
+        });
         attachDiagramIfPresent(updated.getId(), qMap);
         return questionService.getById(updated.getId());
+    }
+
+    private static String extractSourceSectionForQuestion(String fullText, String docName, String docId) {
+        if (fullText == null || fullText.isBlank()) return null;
+        if (docName == null || docName.isBlank()) return fullText;
+        String markerPrefix = "=== SOURCE: ";
+        if (!fullText.contains(markerPrefix)) return fullText;
+        String[] parts = fullText.split("(?==== SOURCE: )");
+        for (String part : parts) {
+            String headerEnd = part.contains("\n") ? part.substring(0, part.indexOf('\n')) : part;
+            boolean idMatch = docId != null && !docId.isBlank() && headerEnd.contains("(" + docId + ")");
+            boolean nameMatch = headerEnd.contains(docName);
+            if (idMatch || nameMatch) {
+                int nl = part.indexOf('\n');
+                return nl >= 0 ? part.substring(nl + 1).trim() : part;
+            }
+        }
+        return fullText;
     }
 
     @Transactional
@@ -585,10 +739,41 @@ public class StudyMaterialService {
         dto.setExternalJobReference(sm.getExternalJobReference());
         dto.setFailureReason(sm.getFailureReason());
         dto.setCreatedAt(sm.getCreatedAt());
+        if (sm.getDocumentsMetadataJson() != null && !sm.getDocumentsMetadataJson().isBlank()) {
+            try {
+                List<Map<String, Object>> docs = objectMapper.readValue(
+                        sm.getDocumentsMetadataJson(),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {}
+                );
+                dto.setDocuments(docs);
+            } catch (Exception ignored) {
+            }
+        }
         List<Question> jobQuestions = new ArrayList<>(questionRepository.findByAiJobIdOrderByIdAsc(sm.getId()));
         jobQuestions.sort(Comparator
                 .comparing((Question q) -> q.getQuestionOrder() != null ? q.getQuestionOrder() : Integer.MAX_VALUE)
                 .thenComparing(Question::getId));
+        Map<String, Integer> distSummary = new LinkedHashMap<>();
+        for (Question q : jobQuestions) {
+            if (q.getApprovalStatus() == ApprovalStatus.REJECTED) continue;
+            if (q.getSourceDocumentName() != null && !q.getSourceDocumentName().isBlank()) {
+                distSummary.merge(q.getSourceDocumentName(), 1, Integer::sum);
+            }
+        }
+        dto.setDistributionSummary(distSummary);
+        // Sync actual persisted question counts back into the documents metadata list so refresh/reopen is always exact
+        if (dto.getDocuments() != null && !dto.getDocuments().isEmpty()) {
+            List<Map<String, Object>> refreshedDocs = new ArrayList<>();
+            for (Map<String, Object> dm : dto.getDocuments()) {
+                Map<String, Object> copy = new LinkedHashMap<>(dm);
+                Object fnameObj = copy.get("filename");
+                if (fnameObj != null && !"FAILED".equalsIgnoreCase(String.valueOf(copy.get("status")))) {
+                    copy.put("generatedQuestions", distSummary.getOrDefault(String.valueOf(fnameObj), 0));
+                }
+                refreshedDocs.add(copy);
+            }
+            dto.setDocuments(refreshedDocs);
+        }
         dto.setDraftQuestions(jobQuestions.stream().map(questionService::toDto).toList());
         return dto;
     }

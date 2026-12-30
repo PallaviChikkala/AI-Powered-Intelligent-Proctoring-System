@@ -46,6 +46,7 @@ public class ExaminationService {
     private final ScreenShareSessionRepository screenShareSessionRepository;
     private final IdVerificationRepository idVerificationRepository;
     private final PreExamCheckStateRepository preExamCheckStateRepository;
+    private final FaceVerificationLogRepository faceVerificationLogRepository;
     private final StorageService storageService;
     private final NotificationService notificationService;
     private final StudentService studentService;
@@ -69,6 +70,7 @@ public class ExaminationService {
             ScreenShareSessionRepository screenShareSessionRepository,
             IdVerificationRepository idVerificationRepository,
             PreExamCheckStateRepository preExamCheckStateRepository,
+            FaceVerificationLogRepository faceVerificationLogRepository,
             StorageService storageService,
             NotificationService notificationService,
             StudentService studentService,
@@ -91,6 +93,7 @@ public class ExaminationService {
         this.screenShareSessionRepository = screenShareSessionRepository;
         this.idVerificationRepository = idVerificationRepository;
         this.preExamCheckStateRepository = preExamCheckStateRepository;
+        this.faceVerificationLogRepository = faceVerificationLogRepository;
         this.storageService = storageService;
         this.notificationService = notificationService;
         this.studentService = studentService;
@@ -223,8 +226,15 @@ public class ExaminationService {
 
     private void populateStudentAttemptStatus(ExaminationDto.Response dto, Examination exam, Long studentId) {
         var finalizedOpt = examAttemptRepository
-                .findByExaminationIdAndStudentIdAndStatus(exam.getId(), studentId, com.university.proctoring.entity.enums.AttemptStatus.SUBMITTED)
-                .or(() -> examAttemptRepository.findByExaminationIdAndStudentIdAndStatus(exam.getId(), studentId, com.university.proctoring.entity.enums.AttemptStatus.AUTO_SUBMITTED));
+                .findFirstByExaminationIdAndStudentIdAndStatusInOrderByAttemptNumberDesc(
+                        exam.getId(),
+                        studentId,
+                        java.util.List.of(
+                                com.university.proctoring.entity.enums.AttemptStatus.SUBMITTED,
+                                com.university.proctoring.entity.enums.AttemptStatus.AUTO_SUBMITTED,
+                                com.university.proctoring.entity.enums.AttemptStatus.TERMINATED
+                        )
+                );
         var attemptOpt = finalizedOpt.isPresent()
                 ? finalizedOpt
                 : examAttemptRepository.findTopByExaminationIdAndStudentIdOrderByAttemptNumberDesc(exam.getId(), studentId);
@@ -232,7 +242,8 @@ public class ExaminationService {
             ExamAttempt a = attemptOpt.get();
             dto.setAttemptId(a.getId());
             if (a.getStatus() == com.university.proctoring.entity.enums.AttemptStatus.IN_PROGRESS
-                    && a.getExpiresAt() != null && LocalDateTime.now().isAfter(a.getExpiresAt())) {
+                    && ((a.getExpiresAt() != null && LocalDateTime.now().isAfter(a.getExpiresAt()))
+                    || (exam.getEndTime() != null && !LocalDateTime.now().isBefore(exam.getEndTime())))) {
                 dto.setAttemptStatus("EXPIRED");
             } else {
                 dto.setAttemptStatus(a.getStatus().name());
@@ -709,6 +720,7 @@ public class ExaminationService {
         screenShareSessionRepository.deleteByExaminationId(examId);
         examAttemptRepository.deleteByExaminationId(examId);
         idVerificationRepository.deleteByExaminationId(examId);
+        faceVerificationLogRepository.deleteByExaminationId(examId);
         preExamCheckStateRepository.deleteByExaminationId(examId);
         examQuestionRepository.deleteByExaminationId(examId);
         examAssignmentRepository.deleteByExaminationId(examId);
@@ -727,6 +739,16 @@ public class ExaminationService {
     private void validateConfiguration(ExaminationDto.CreateOrUpdateRequest req) {
         if (req.getEndTime().isBefore(req.getStartTime()) || req.getEndTime().isEqual(req.getStartTime())) {
             throw new BadRequestException("Examination end time must be after start time.");
+        }
+        long windowMinutes = Duration.between(req.getStartTime(), req.getEndTime()).toMinutes();
+        if (req.getDurationMinutes() != null && windowMinutes < req.getDurationMinutes()
+                && !Boolean.TRUE.equals(req.getConfirmShortenEndTime())) {
+            throw new BadRequestException(
+                    "Submission deadline window (" + windowMinutes + " min) is shorter than the configured exam duration ("
+                            + req.getDurationMinutes() + " min). Set End Time to at least "
+                            + req.getStartTime().plusMinutes(req.getDurationMinutes())
+                            + " or explicitly confirm a shortened deadline."
+            );
         }
         if (req.getPassingMarks() != null && req.getTotalMarks() != null && req.getPassingMarks() > req.getTotalMarks()) {
             throw new BadRequestException("Passing marks cannot exceed total marks.");
@@ -752,11 +774,10 @@ public class ExaminationService {
         e.setRequireMicrophone(Boolean.TRUE.equals(req.getRequireMicrophone()));
         e.setRequireScreenShare(Boolean.TRUE.equals(req.getRequireScreenShare()));
         e.setTabSwitchPolicy(req.getTabSwitchPolicy() != null && !req.getTabSwitchPolicy().isBlank()
-                ? req.getTabSwitchPolicy().trim().toUpperCase() : "WARN");
+                ? req.getTabSwitchPolicy().trim().toUpperCase() : "AUTO_SUBMIT");
         e.setMaxTabSwitches(req.getMaxTabSwitches() != null ? req.getMaxTabSwitches() : 3);
         e.setBlockOnScreenShareStop(req.getBlockOnScreenShareStop() != null ? req.getBlockOnScreenShareStop() : true);
         e.setReleaseResultsAutomatically(Boolean.TRUE.equals(req.getReleaseResultsAutomatically()));
-        e.setRequireSafeExamBrowser(Boolean.TRUE.equals(req.getRequireSafeExamBrowser()));
         e.setEligibilityFilterJson(req.getEligibilityFilterJson());
     }
 
@@ -869,7 +890,6 @@ public class ExaminationService {
         dto.setMaxTabSwitches(e.getMaxTabSwitches());
         dto.setBlockOnScreenShareStop(e.getBlockOnScreenShareStop());
         dto.setReleaseResultsAutomatically(e.getReleaseResultsAutomatically());
-        dto.setRequireSafeExamBrowser(e.getRequireSafeExamBrowser());
         dto.setEligibilityFilterJson(e.getEligibilityFilterJson());
 
         List<ExamQuestion> eqs = examQuestionRepository.findByExaminationIdWithQuestions(e.getId());

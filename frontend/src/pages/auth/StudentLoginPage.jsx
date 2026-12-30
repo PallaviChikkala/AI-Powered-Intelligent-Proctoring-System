@@ -144,7 +144,7 @@ export default function StudentLoginPage() {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="student@university.edu"
+                    placeholder="student@nitandhra.ac.in"
                     className="enterprise-input pl-10"
                   />
                 </div>
@@ -188,6 +188,9 @@ export default function StudentLoginPage() {
               </button>
             </form>
           </div>
+          <p className="text-center text-[11px] text-ink-muted">
+            <span className="font-semibold text-ink">NEXA</span> · NIT Andhra Pradesh · Examination and AI Monitoring Platform
+          </p>
         </div>
 
       {forceChangeOpen && (

@@ -11,8 +11,8 @@ export default function HomePage() {
         <header className="text-center space-y-5 max-w-3xl mx-auto">
           <BrandLogo variant="hero" />
           <p className="text-sm sm:text-base text-ink-muted leading-relaxed max-w-2xl mx-auto">
-            An intelligent university assessment platform for secure examinations, AI-assisted
-            proctoring, examination management and academic evaluation.
+            Secure online examinations, intelligent AI monitoring, automated evaluation and
+            academic integrity management for NIT Andhra Pradesh.
           </p>
         </header>
 

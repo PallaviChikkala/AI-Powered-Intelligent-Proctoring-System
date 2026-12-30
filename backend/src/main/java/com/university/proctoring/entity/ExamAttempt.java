@@ -9,7 +9,8 @@ import java.time.LocalDateTime;
 @Table(name = "exam_attempts", uniqueConstraints = {
     @UniqueConstraint(name = "uq_attempt_exam_student_num", columnNames = {"examination_id", "student_id", "attempt_number"})
 }, indexes = {
-    @Index(name = "idx_attempt_status", columnList = "status, expires_at")
+    @Index(name = "idx_attempt_status", columnList = "status, expires_at"),
+    @Index(name = "idx_attempt_exam_status", columnList = "examination_id, status")
 })
 public class ExamAttempt {
 
@@ -102,12 +103,6 @@ public class ExamAttempt {
     @Column(name = "ai_last_analyzed_at")
     private LocalDateTime aiLastAnalyzedAt;
 
-    @Column(name = "seb_verified", nullable = false)
-    private Boolean sebVerified = false;
-
-    @Column(name = "seb_mode", length = 32)
-    private String sebMode = "BROWSER_MONITORED";
-
     @Column(name = "battery_start_percent")
     private Integer batteryStartPercent;
 
@@ -125,6 +120,18 @@ public class ExamAttempt {
 
     @Column(name = "instructions_agreed_at")
     private LocalDateTime instructionsAgreedAt;
+
+    @Column(name = "question_order_json", columnDefinition = "TEXT")
+    private String questionOrderJson;
+
+    @Column(name = "face_verified", nullable = false)
+    private Boolean faceVerified = false;
+
+    @Column(name = "face_verified_at")
+    private LocalDateTime faceVerifiedAt;
+
+    @Column(name = "face_verification_status", length = 32)
+    private String faceVerificationStatus;
 
     @Column(name = "battery_api_available")
     private Boolean batteryApiAvailable;
@@ -197,10 +204,6 @@ public class ExamAttempt {
     public void setAiServiceStatus(String aiServiceStatus) { this.aiServiceStatus = aiServiceStatus; }
     public LocalDateTime getAiLastAnalyzedAt() { return aiLastAnalyzedAt; }
     public void setAiLastAnalyzedAt(LocalDateTime aiLastAnalyzedAt) { this.aiLastAnalyzedAt = aiLastAnalyzedAt; }
-    public Boolean getSebVerified() { return sebVerified; }
-    public void setSebVerified(Boolean sebVerified) { this.sebVerified = sebVerified; }
-    public String getSebMode() { return sebMode; }
-    public void setSebMode(String sebMode) { this.sebMode = sebMode; }
     public Integer getBatteryStartPercent() { return batteryStartPercent; }
     public void setBatteryStartPercent(Integer batteryStartPercent) { this.batteryStartPercent = batteryStartPercent; }
     public Integer getBatteryEndPercent() { return batteryEndPercent; }
@@ -223,4 +226,12 @@ public class ExamAttempt {
     public void setInstructionsAgreed(Boolean instructionsAgreed) { this.instructionsAgreed = instructionsAgreed; }
     public LocalDateTime getInstructionsAgreedAt() { return instructionsAgreedAt; }
     public void setInstructionsAgreedAt(LocalDateTime instructionsAgreedAt) { this.instructionsAgreedAt = instructionsAgreedAt; }
+    public String getQuestionOrderJson() { return questionOrderJson; }
+    public void setQuestionOrderJson(String questionOrderJson) { this.questionOrderJson = questionOrderJson; }
+    public Boolean getFaceVerified() { return faceVerified; }
+    public void setFaceVerified(Boolean faceVerified) { this.faceVerified = faceVerified; }
+    public LocalDateTime getFaceVerifiedAt() { return faceVerifiedAt; }
+    public void setFaceVerifiedAt(LocalDateTime faceVerifiedAt) { this.faceVerifiedAt = faceVerifiedAt; }
+    public String getFaceVerificationStatus() { return faceVerificationStatus; }
+    public void setFaceVerificationStatus(String faceVerificationStatus) { this.faceVerificationStatus = faceVerificationStatus; }
 }

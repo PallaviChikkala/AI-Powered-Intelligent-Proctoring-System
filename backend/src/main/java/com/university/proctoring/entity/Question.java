@@ -102,6 +102,18 @@ public class Question {
     @Column(name = "extraction_notes", length = 1000)
     private String extractionNotes;
 
+    @Column(name = "source_document_id", length = 64)
+    private String sourceDocumentId;
+
+    @Column(name = "source_document_name", length = 255)
+    private String sourceDocumentName;
+
+    @Column(name = "source_topic", length = 160)
+    private String sourceTopic;
+
+    @Column(name = "source_chunk_ref", length = 120)
+    private String sourceChunkRef;
+
     @Column(name = "additional_images_json", columnDefinition = "TEXT")
     private String additionalImagesJson;
 
@@ -189,6 +201,14 @@ public class Question {
     public void setExtractionStatus(String extractionStatus) { this.extractionStatus = extractionStatus; }
     public String getExtractionNotes() { return extractionNotes; }
     public void setExtractionNotes(String extractionNotes) { this.extractionNotes = extractionNotes; }
+    public String getSourceDocumentId() { return sourceDocumentId; }
+    public void setSourceDocumentId(String sourceDocumentId) { this.sourceDocumentId = sourceDocumentId; }
+    public String getSourceDocumentName() { return sourceDocumentName; }
+    public void setSourceDocumentName(String sourceDocumentName) { this.sourceDocumentName = sourceDocumentName; }
+    public String getSourceTopic() { return sourceTopic; }
+    public void setSourceTopic(String sourceTopic) { this.sourceTopic = sourceTopic; }
+    public String getSourceChunkRef() { return sourceChunkRef; }
+    public void setSourceChunkRef(String sourceChunkRef) { this.sourceChunkRef = sourceChunkRef; }
     public String getAdditionalImagesJson() { return additionalImagesJson; }
     public void setAdditionalImagesJson(String additionalImagesJson) { this.additionalImagesJson = additionalImagesJson; }
     public LocalDateTime getCreatedAt() { return createdAt; }

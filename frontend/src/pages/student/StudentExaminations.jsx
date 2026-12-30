@@ -6,6 +6,7 @@ import { usePortal } from '../../context/PortalContext';
 import PageHeader from '../../components/PageHeader';
 import StatusBadge from '../../components/StatusBadge';
 import StatCard from '../../components/StatCard';
+import { getFinalizedAttemptLabel, isFinalizedAttemptStatus } from '../../utils/attemptStatus';
 
 export default function StudentExaminations() {
   const { selectedStudentId } = usePortal();
@@ -187,14 +188,18 @@ export default function StudentExaminations() {
                   >
                     <Eye className="w-3.5 h-3.5" /> Details
                   </button>
-                  {e.attemptStatus === 'SUBMITTED' || e.attemptStatus === 'AUTO_SUBMITTED' ? (
-                    <span className="inline-flex items-center justify-center flex-1 text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
-                      {e.attemptStatus === 'AUTO_SUBMITTED' ? 'Auto-submitted' : 'Submitted'}
-                    </span>
-                  ) : e.attemptStatus === 'EXPIRED' ? (
-                    <span className="inline-flex items-center justify-center flex-1 text-xs font-semibold px-3 py-2 rounded-lg bg-amber-500/10 text-warning border border-amber-400/40">
-                      Expired
-                    </span>
+                  {isFinalizedAttemptStatus(e.attemptStatus) ? (
+                    <div className="flex flex-1 items-center gap-1.5">
+                      <span className="inline-flex items-center justify-center flex-1 text-xs font-semibold px-2.5 py-2 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40 whitespace-nowrap">
+                        {getFinalizedAttemptLabel(e.attemptStatus)}
+                      </span>
+                      <Link
+                        to="/student/results"
+                        className="btn-secondary text-xs px-2.5 py-2 whitespace-nowrap"
+                      >
+                        Results
+                      </Link>
+                    </div>
                   ) : e.attemptStatus === 'IN_PROGRESS' && e.attemptId ? (
                     <Link
                       to={`/student/exam/${e.attemptId}`}
@@ -272,15 +277,20 @@ export default function StudentExaminations() {
               <button type="button" onClick={() => setSelectedExam(null)} className="btn-secondary text-xs">
                 Close
               </button>
-              {selectedExam.attemptStatus === 'SUBMITTED' || selectedExam.attemptStatus === 'AUTO_SUBMITTED' ? (
-                <span className="inline-flex items-center text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
-                  {selectedExam.attemptStatus === 'AUTO_SUBMITTED' ? 'Auto-submitted' : 'Submitted'}
-                </span>
+              {isFinalizedAttemptStatus(selectedExam.attemptStatus) ? (
+                <>
+                  <span className="inline-flex items-center text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-500/10 text-success border border-emerald-400/40">
+                    {getFinalizedAttemptLabel(selectedExam.attemptStatus)}
+                  </span>
+                  <Link to="/student/results" className="btn-primary text-xs">
+                    View Results
+                  </Link>
+                </>
               ) : selectedExam.attemptStatus === 'IN_PROGRESS' && selectedExam.attemptId ? (
                 <Link to={`/student/exam/${selectedExam.attemptId}`} className="btn-primary text-xs">
                   Resume Exam
                 </Link>
-              ) : (selectedExam.status === 'ACTIVE' || selectedExam.status === 'SCHEDULED' || selectedExam.status === 'PUBLISHED') && selectedExam.attemptStatus !== 'EXPIRED' ? (
+              ) : (selectedExam.status === 'ACTIVE' || selectedExam.status === 'SCHEDULED' || selectedExam.status === 'PUBLISHED') ? (
                 <Link to={`/student/readiness/${selectedExam.id}`} className="btn-primary text-xs">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   {selectedExam.status === 'ACTIVE' ? 'Start Readiness Check' : 'Complete Verification Early'}

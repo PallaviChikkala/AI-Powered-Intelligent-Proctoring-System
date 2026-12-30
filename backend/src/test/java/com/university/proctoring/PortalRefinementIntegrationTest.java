@@ -74,10 +74,10 @@ class PortalRefinementIntegrationTest {
         long elapsedMs = System.currentTimeMillis() - t0;
         assertThat(elapsedMs).isLessThan(3000L);
 
-        // 2. Create and publish a SCHEDULED examination, then change its endTime
+        // 2. Create and publish a SCHEDULED examination (window >= duration), then change its endTime
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime initialStart = now.minusSeconds(10).truncatedTo(ChronoUnit.SECONDS);
-        LocalDateTime initialEnd = now.plusMinutes(25).truncatedTo(ChronoUnit.SECONDS);
+        LocalDateTime initialEnd = now.plusMinutes(65).truncatedTo(ChronoUnit.SECONDS);
 
         MvcResult createRes = mockMvc.perform(post("/api/examinations")
                         .header("Authorization", officerToken)
@@ -115,7 +115,8 @@ class PortalRefinementIntegrationTest {
                                 "studentId", diya.getId(),
                                 "cameraActive", true,
                                 "microphoneActive", true,
-                                "screenShareActive", true
+                                "screenShareActive", true,
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -141,8 +142,10 @@ class PortalRefinementIntegrationTest {
                 .andExpect(jsonPath("$.data.endTime").value(org.hamcrest.Matchers.startsWith(extendedEnd.truncatedTo(ChronoUnit.MINUTES).toString())));
 
         ExamAttempt afterExtend = examAttemptRepository.findById(attemptId).orElseThrow();
+        LocalDateTime expectedCap = afterExtend.getStartedAt().plusMinutes(60);
+        LocalDateTime expectedExpiry = extendedEnd.isAfter(expectedCap) ? expectedCap : extendedEnd;
         assertThat(afterExtend.getExpiresAt().truncatedTo(ChronoUnit.MINUTES))
-                .isEqualTo(extendedEnd.truncatedTo(ChronoUnit.MINUTES));
+                .isEqualTo(expectedExpiry.truncatedTo(ChronoUnit.MINUTES));
 
         // Shortening active examination endTime WITHOUT confirmation must be rejected
         LocalDateTime shortenedEnd = now.plusMinutes(10).truncatedTo(ChronoUnit.SECONDS);

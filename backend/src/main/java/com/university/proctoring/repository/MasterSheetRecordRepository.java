@@ -52,6 +52,29 @@ public interface MasterSheetRecordRepository extends JpaRepository<MasterSheetRe
     );
 
     @Query("""
+        SELECT r FROM MasterSheetRecord r
+        WHERE r.batch.id = :batchId
+          AND r.validationStatus = com.university.proctoring.entity.enums.MasterSheetValidationStatus.VALID
+          AND UPPER(TRIM(r.studentCode)) = UPPER(TRIM(:studentCode))
+    """)
+    Optional<MasterSheetRecord> findValidRecordInBatchByCode(
+            @Param("batchId") Long batchId,
+            @Param("studentCode") String studentCode
+    );
+
+    @Query("""
+        SELECT r FROM MasterSheetRecord r
+        WHERE r.batch.id = :batchId
+          AND r.validationStatus = com.university.proctoring.entity.enums.MasterSheetValidationStatus.VALID
+          AND r.personalEmail IS NOT NULL
+          AND LOWER(TRIM(r.personalEmail)) = LOWER(TRIM(:personalEmail))
+    """)
+    List<MasterSheetRecord> findValidRecordsInBatchByPersonalEmail(
+            @Param("batchId") Long batchId,
+            @Param("personalEmail") String personalEmail
+    );
+
+    @Query("""
         SELECT r.email, r.studentCode FROM MasterSheetRecord r
         WHERE r.batch.id = :batchId
           AND r.validationStatus = com.university.proctoring.entity.enums.MasterSheetValidationStatus.VALID

@@ -88,6 +88,9 @@ class ExamEntryAndSubmissionStateIntegrationTest {
         pre.setMicVerifiedAt(now);
         pre.setScreenShareVerified(true);
         pre.setScreenShareVerifiedAt(now);
+        pre.setFaceVerified(true);
+        pre.setFaceVerifiedAt(now);
+        pre.setFaceVerificationStatus("VERIFIED");
         preExamCheckStateRepository.save(pre);
 
         // 1. Attempting to start WITHOUT instructionsAgreed MUST be rejected (400)

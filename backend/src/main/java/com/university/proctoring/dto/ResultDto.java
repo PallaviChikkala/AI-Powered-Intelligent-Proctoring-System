@@ -26,6 +26,11 @@ public class ResultDto {
         private Integer totalQuestions;
         private Integer answeredQuestions;
         private Integer correctAnswers;
+        private Integer incorrectAnswers;
+        private Integer unansweredQuestions;
+        private Integer pendingSubjectiveCount;
+        private Boolean passed;
+        private String evaluationStatus;
         private Integer obtainedMarks;
         private Integer totalMarks;
         private BigDecimal percentage;
@@ -68,6 +73,16 @@ public class ResultDto {
         public void setAnsweredQuestions(Integer answeredQuestions) { this.answeredQuestions = answeredQuestions; }
         public Integer getCorrectAnswers() { return correctAnswers; }
         public void setCorrectAnswers(Integer correctAnswers) { this.correctAnswers = correctAnswers; }
+        public Integer getIncorrectAnswers() { return incorrectAnswers; }
+        public void setIncorrectAnswers(Integer incorrectAnswers) { this.incorrectAnswers = incorrectAnswers; }
+        public Integer getUnansweredQuestions() { return unansweredQuestions; }
+        public void setUnansweredQuestions(Integer unansweredQuestions) { this.unansweredQuestions = unansweredQuestions; }
+        public Integer getPendingSubjectiveCount() { return pendingSubjectiveCount; }
+        public void setPendingSubjectiveCount(Integer pendingSubjectiveCount) { this.pendingSubjectiveCount = pendingSubjectiveCount; }
+        public Boolean getPassed() { return passed; }
+        public void setPassed(Boolean passed) { this.passed = passed; }
+        public String getEvaluationStatus() { return evaluationStatus; }
+        public void setEvaluationStatus(String evaluationStatus) { this.evaluationStatus = evaluationStatus; }
         public Integer getObtainedMarks() { return obtainedMarks; }
         public void setObtainedMarks(Integer obtainedMarks) { this.obtainedMarks = obtainedMarks; }
         public Integer getTotalMarks() { return totalMarks; }
@@ -241,5 +256,84 @@ public class ResultDto {
         int failed,
         int queuedNow,
         List<EmailNotificationRow> rows
+    ) {}
+
+    public record DepartmentScoreBucket(
+        String department,
+        int range90To100,
+        int range80To89,
+        int range70To79,
+        int range60To69,
+        int below60,
+        int total
+    ) {}
+
+    public record DepartmentSummary(
+        String department,
+        int appearedCount,
+        int passedCount,
+        int failedCount,
+        double averagePercentage,
+        int highestMarks,
+        double highestPercentage,
+        int lowestMarks,
+        double lowestPercentage,
+        double passRate
+    ) {}
+
+    public record AnalyticsResultRow(
+        Long resultId,
+        Long studentId,
+        String studentCode,
+        String studentName,
+        String department,
+        String branch,
+        String batch,
+        Integer yearOfStudy,
+        Long examinationId,
+        String examCode,
+        String examinationTitle,
+        int obtainedMarks,
+        int totalMarks,
+        double percentage,
+        boolean passed,
+        String scoreRange,
+        String publicationStatus,
+        String attemptStatus,
+        LocalDateTime evaluatedAt
+    ) {}
+
+    public record ExamAnalyticsResponse(
+        Long examinationId,
+        String examCode,
+        String title,
+        Integer totalMarks,
+        Integer passingMarks,
+        int eligibleCount,
+        int attemptedCount,
+        int completedCount,
+        int autoSubmittedCount,
+        int evaluatedCount,
+        int publishedCount,
+        int pendingEvaluationCount,
+        int unpublishedCount,
+        int totalStudents,
+        int passedCount,
+        int failedCount,
+        double averagePercentage,
+        double highestPercentage,
+        double lowestPercentage,
+        Integer highestMarks,
+        Integer lowestMarks,
+        Double averageMarks,
+        double passRate,
+        double failRate,
+        boolean normalizedAcrossExams,
+        List<String> availableDepartments,
+        List<String> availableBatches,
+        DepartmentScoreBucket overallBucket,
+        List<DepartmentScoreBucket> departmentBuckets,
+        List<DepartmentSummary> departmentSummaries,
+        List<AnalyticsResultRow> filteredResults
     ) {}
 }

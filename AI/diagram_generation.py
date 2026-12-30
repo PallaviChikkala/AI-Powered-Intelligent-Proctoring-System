@@ -30,7 +30,21 @@ CIRCUIT_PATTERNS = re.compile(
 
 LOGIC_GATE_PATTERNS = re.compile(
     r"\b(logic gate|truth table|boolean circuit|combinational|and gate|or gate|nand|nor|xor|xnor|not gate|"
-    r"inverter|flip[- ]?flop|multiplexer|half adder|full adder|digital logic|logic diagram)\b",
+    r"inverter|multiplexer|half adder|full adder|digital logic|logic diagram)\b",
+    re.IGNORECASE,
+)
+
+CIRCUIT_CALC_HINT = re.compile(
+    r"(\d+(?:\.\d+)?\s*(?:kΩ|MΩ|Ω|kohm|ohm[s]?|V|volt[s]?|A|mA|amp[s]?)|"
+    r"terminal[s]?\s*a\s*[-–&]?\s*b|equivalent resistance|r_?eq|series[- ]parallel|"
+    r"diagram below|circuit below|shown in the figure|figure below|refer to the diagram|schematic)",
+    re.IGNORECASE,
+)
+
+TREE_VISUAL_SKIP = re.compile(
+    r"\b(how many|maximum possible number|minimum possible|minimum number of nodes|"
+    r"levels?,\s*numbered\s*0|height\s*(?:=|h\s*=)|four levels|five levels|"
+    r"can fit within|difference between the maximum)\b",
     re.IGNORECASE,
 )
 
@@ -82,10 +96,10 @@ def classify_diagram_type(question_text: str, subject: str = "", topic: str = ""
     combined = f"{question_text or ''} {subject or ''} {topic or ''}".strip()
     q_only = (question_text or "").strip()
 
-    # Check specific question text first so we don't attach unnecessary diagrams to plain text questions.
-    if LOGIC_GATE_PATTERNS.search(q_only):
+    # Check specific question text first so we don't attach unnecessary/misleading diagrams to plain conceptual questions.
+    if LOGIC_GATE_PATTERNS.search(q_only) and not re.search(r"\bflip[- ]?flops?\b", q_only, re.IGNORECASE):
         return "logic_gate"
-    if CIRCUIT_PATTERNS.search(q_only):
+    if CIRCUIT_PATTERNS.search(q_only) and CIRCUIT_CALC_HINT.search(q_only):
         return "circuit"
     if FREE_BODY_PATTERNS.search(q_only):
         return "free_body"
@@ -95,7 +109,7 @@ def classify_diagram_type(question_text: str, subject: str = "", topic: str = ""
         return "geometry"
     if MATH_GRAPH_PATTERNS.search(q_only):
         return "math_graph"
-    if TREE_PATTERNS.search(q_only):
+    if TREE_PATTERNS.search(q_only) and not TREE_VISUAL_SKIP.search(q_only):
         return "binary_tree"
     if FLOWCHART_PATTERNS.search(q_only):
         return "flowchart"
@@ -186,8 +200,8 @@ def _render_circuit(text: str) -> Tuple[bytes, str]:
     v_label = voltages[0].replace("volts", "V").replace("volt", "V")
     is_parallel = "parallel" in (text or "").lower()
 
-    fig, ax = plt.subplots(figsize=(7.2, 4.2))
-    ax.set_xlim(-0.8, 7.6)
+    fig, ax = plt.subplots(figsize=(7.8, 4.2))
+    ax.set_xlim(-0.9, 8.6)
     ax.set_ylim(-0.7, 4.1)
     ax.set_aspect("equal")
     ax.axis("off")
@@ -223,19 +237,19 @@ def _render_circuit(text: str) -> Tuple[bytes, str]:
         # Top wire + R1
         ax.plot([0.6, 1.2], [3.0, 3.0], color="#1e293b", lw=2.2)
         _draw_resistor(ax, 1.2, 3.0, 3.4, 3.0, r_labels[0])
-        ax.plot([3.4, 6.0], [3.0, 3.0], color="#1e293b", lw=2.2)
-        # Parallel branches R2 and R3
-        _draw_resistor(ax, 4.3, 3.0, 4.3, 0.5, r_labels[1])
-        _draw_resistor(ax, 6.0, 3.0, 6.0, 0.5, r_labels[2])
+        ax.plot([3.4, 6.7], [3.0, 3.0], color="#1e293b", lw=2.2)
+        # Parallel branches R2 and R3 (spaced generously so R2 label never overlaps R3 zigzag)
+        _draw_resistor(ax, 4.2, 3.0, 4.2, 0.5, r_labels[1])
+        _draw_resistor(ax, 6.7, 3.0, 6.7, 0.5, r_labels[2])
         # Bottom return wire
-        ax.plot([0.6, 6.0], [0.5, 0.5], color="#1e293b", lw=2.2)
+        ax.plot([0.6, 6.7], [0.5, 0.5], color="#1e293b", lw=2.2)
         # Terminals A & B markers
         ax.plot([1.0, 1.0], [3.0, 3.0], "o", color="#b91c1c", ms=6)
         ax.plot([1.0, 1.0], [0.5, 0.5], "o", color="#b91c1c", ms=6)
         ax.text(1.0, 3.24, "A", ha="center", fontsize=10, fontweight="bold", color="#b91c1c")
         ax.text(1.0, 0.16, "B", ha="center", fontsize=10, fontweight="bold", color="#b91c1c")
         # Node dots
-        for nx, ny in ((4.3, 3.0), (4.3, 0.5), (6.0, 3.0), (6.0, 0.5)):
+        for nx, ny in ((4.2, 3.0), (4.2, 0.5), (6.7, 3.0), (6.7, 0.5)):
             ax.plot(nx, ny, "o", color="#1e293b", ms=4.5)
 
     return _fig_to_base64_png(fig), "Circuit diagram with labeled components and terminals"

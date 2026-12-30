@@ -160,16 +160,23 @@ public class ViolationService {
             }
         }
 
-        // Informational security restriction only: copy/paste attempts must NEVER persist as violations or increment warnings
-        if (req.getViolationType() == ViolationType.COPY_PASTE_ATTEMPT) {
+        // Informational events only: copy/paste attempts and internet/connectivity changes must NEVER
+        // persist as violations, increment warning counts, or trigger automatic submission.
+        if (req.getViolationType() == ViolationType.COPY_PASTE_ATTEMPT
+                || req.getViolationType() == ViolationType.CONNECTION_INTERRUPTED
+                || req.getViolationType() == ViolationType.CONNECTION_RESTORED) {
             ViolationDto.Response infoDto = new ViolationDto.Response();
             infoDto.setAttemptId(attempt != null ? attempt.getId() : null);
             infoDto.setStudentId(student.getId());
             infoDto.setExaminationId(exam.getId());
-            infoDto.setViolationType(ViolationType.COPY_PASTE_ATTEMPT);
+            infoDto.setViolationType(req.getViolationType());
             infoDto.setSeverity(ViolationSeverity.LOW);
             infoDto.setSource(ViolationSource.BROWSER_TELEMETRY);
-            infoDto.setDescription("Copying and pasting are disabled during this examination.");
+            infoDto.setDescription(
+                    req.getViolationType() == ViolationType.COPY_PASTE_ATTEMPT
+                            ? "Copying and pasting are disabled during this examination."
+                            : "Connectivity status changed; no violation recorded."
+            );
             infoDto.setEventId(extEventId);
             infoDto.setDuplicate(Boolean.TRUE);
             if (attempt != null) {
@@ -421,10 +428,20 @@ public class ViolationService {
     public void purgeEvidence(Long violationId) {
         Violation v = violationRepository.findById(violationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Violation record not found: " + violationId));
-        if (v.getScreenshotUrl() != null) {
+        boolean changed = false;
+        if (v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank()) {
             storageService.deleteLocalFileIfPresent(v.getScreenshotUrl());
             v.setScreenshotUrl(null);
-            violationRepository.save(v);
+            changed = true;
+        }
+        if (!Boolean.TRUE.equals(v.getArchivedFromQueue())) {
+            v.setArchivedFromQueue(Boolean.TRUE);
+            v.setArchivedAt(LocalDateTime.now());
+            changed = true;
+        }
+        if (changed) {
+            violationRepository.saveAndFlush(v);
+            messagingTemplate.convertAndSend("/topic/violations", toDto(v));
         }
     }
 
@@ -436,12 +453,13 @@ public class ViolationService {
     ) {
         String q = (search != null && !search.isBlank()) ? search.trim() : null;
         boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
-        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q, null);
+        List<Violation> matched = searchActiveQueueEntities(studentId, examinationId, reviewStatus, q, null, Boolean.FALSE);
 
         java.util.Set<Long> matchedAttemptIds = new java.util.HashSet<>();
         java.util.Set<String> matchedReferencedUrls = new java.util.LinkedHashSet<>();
         int referencedCount = 0;
         int existingReferencedFilesCount = 0;
+        int missingReferencedCount = 0;
 
         for (Violation v : matched) {
             if (v.getAttempt() != null && v.getAttempt().getId() != null) {
@@ -450,8 +468,13 @@ public class ViolationService {
             String url = v.getScreenshotUrl();
             if (url != null && !url.isBlank()) {
                 referencedCount++;
-                if (matchedReferencedUrls.add(url) && storageService.evidenceFileExists(url)) {
-                    existingReferencedFilesCount++;
+                boolean exists = storageService.evidenceFileExists(url);
+                if (exists) {
+                    if (matchedReferencedUrls.add(url)) {
+                        existingReferencedFilesCount++;
+                    }
+                } else {
+                    missingReferencedCount++;
                 }
             }
         }
@@ -461,11 +484,17 @@ public class ViolationService {
                 ? storageService.countAllOrphanEvidenceFiles(allReferencedFilenames)
                 : storageService.countAttemptOrphanEvidenceFiles(matchedAttemptIds, allReferencedFilenames);
 
+        int totalAvailableImages = existingReferencedFilesCount + orphanedFilesCount;
+        int clearableCount = Math.max(totalAvailableImages, matched.size());
+
         java.util.Map<String, Object> summary = new java.util.LinkedHashMap<>();
         summary.put("referencedCount", referencedCount);
         summary.put("existingReferencedFilesCount", existingReferencedFilesCount);
+        summary.put("missingReferencedCount", missingReferencedCount);
         summary.put("orphanedFilesCount", orphanedFilesCount);
-        summary.put("totalAvailableImages", existingReferencedFilesCount + orphanedFilesCount);
+        summary.put("totalAvailableImages", totalAvailableImages);
+        summary.put("clearableCount", clearableCount);
+        summary.put("activeQueueCount", matched.size());
         summary.put("directories", storageService.getEvidenceDirectories());
         summary.put("unfiltered", unfiltered);
         return summary;
@@ -502,34 +531,54 @@ public class ViolationService {
         boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
         List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q, null);
         int clearedCount = 0;
+        int archivedRowsCount = 0;
         int deletedFilesCount = 0;
         int missingFilesCount = 0;
         int failedFilesCount = 0;
+        LocalDateTime now = LocalDateTime.now();
         java.util.Set<Long> matchedAttemptIds = new java.util.HashSet<>();
+        List<Violation> archivedEvents = new java.util.ArrayList<>();
 
         for (Violation v : matched) {
             if (v.getAttempt() != null && v.getAttempt().getId() != null) {
                 matchedAttemptIds.add(v.getAttempt().getId());
             }
             String url = v.getScreenshotUrl();
-            if (url == null || url.isBlank()) continue;
-            com.university.proctoring.util.StorageService.FileDeleteResult res =
-                    storageService.deleteEvidenceFileWithResult(url);
-            if (res == com.university.proctoring.util.StorageService.FileDeleteResult.DELETED) {
-                deletedFilesCount++;
-                v.setScreenshotUrl(null);
+            boolean fileDeleteFailed = false;
+            if (url != null && !url.isBlank()) {
+                com.university.proctoring.util.StorageService.FileDeleteResult res =
+                        storageService.deleteEvidenceFileWithResult(url);
+                if (res == com.university.proctoring.util.StorageService.FileDeleteResult.DELETED) {
+                    deletedFilesCount++;
+                    v.setScreenshotUrl(null);
+                    clearedCount++;
+                } else if (res == com.university.proctoring.util.StorageService.FileDeleteResult.MISSING) {
+                    missingFilesCount++;
+                    v.setScreenshotUrl(null);
+                    clearedCount++;
+                } else {
+                    failedFilesCount++;
+                    fileDeleteFailed = true;
+                }
+            }
+            // Archive ALL matched active rows (including metadata-only "No image" rows) from the active dashboard,
+            // unless file deletion failed (keep failed rows visible so errors are never hidden).
+            if (!fileDeleteFailed && !Boolean.TRUE.equals(v.getArchivedFromQueue())) {
+                v.setArchivedFromQueue(Boolean.TRUE);
+                v.setArchivedAt(now);
+                archivedRowsCount++;
+                archivedEvents.add(v);
                 violationRepository.save(v);
-                clearedCount++;
-            } else if (res == com.university.proctoring.util.StorageService.FileDeleteResult.MISSING) {
-                missingFilesCount++;
-                v.setScreenshotUrl(null);
+            } else if (!fileDeleteFailed && url != null && !url.isBlank()) {
                 violationRepository.save(v);
-                clearedCount++;
-            } else {
-                failedFilesCount++;
             }
         }
         violationRepository.flush();
+
+        // Push real-time removal events so every open Officer Portal removes cleared rows immediately
+        for (Violation archived : archivedEvents) {
+            messagingTemplate.convertAndSend("/topic/violations", toDto(archived));
+        }
 
         // Collect filenames still referenced by any violation row (e.g., outside filter scope or failed deletes)
         java.util.Set<String> preservedFilenames = collectReferencedEvidenceFilenames();
@@ -549,11 +598,13 @@ public class ViolationService {
 
         java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("clearedCount", clearedCount);
+        result.put("archivedRowsCount", archivedRowsCount);
         result.put("deletedFilesCount", deletedFilesCount);
         result.put("orphanedFilesDeletedCount", orphanedFilesDeletedCount);
         result.put("missingFilesCount", missingFilesCount);
         result.put("failedFilesCount", failedFilesCount);
         result.put("remainingReferencedCount", remainingReferencedCount);
+        result.put("remainingActiveCount", searchActiveQueueEntities(null, null, null, null, null, Boolean.FALSE).size());
         return result;
     }
 

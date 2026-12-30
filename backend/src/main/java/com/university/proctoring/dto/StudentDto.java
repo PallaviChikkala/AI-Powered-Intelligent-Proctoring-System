@@ -23,6 +23,8 @@ public class StudentDto {
         @Email(message = "Invalid institutional email")
         @Size(max = 160)
         private String email;
+        private String collegeEmail;
+        private String personalEmail;
 
         @Size(max = 24)
         private String phone;
@@ -68,6 +70,10 @@ public class StudentDto {
         public void setFullName(String fullName) { this.fullName = fullName; }
         public String getEmail() { return email; }
         public void setEmail(String email) { this.email = email; }
+        public String getCollegeEmail() { return collegeEmail; }
+        public void setCollegeEmail(String collegeEmail) { this.collegeEmail = collegeEmail; }
+        public String getPersonalEmail() { return personalEmail; }
+        public void setPersonalEmail(String personalEmail) { this.personalEmail = personalEmail; }
         public String getPhone() { return phone; }
         public void setPhone(String phone) { this.phone = phone; }
         public String getDepartment() { return department; }
@@ -102,6 +108,8 @@ public class StudentDto {
         private String serialNumber;
         private String fullName;
         private String email;
+        private String collegeEmail;
+        private String personalEmail;
         private String phone;
         private String department;
         private String branch;
@@ -131,6 +139,10 @@ public class StudentDto {
         public void setFullName(String fullName) { this.fullName = fullName; }
         public String getEmail() { return email; }
         public void setEmail(String email) { this.email = email; }
+        public String getCollegeEmail() { return collegeEmail; }
+        public void setCollegeEmail(String collegeEmail) { this.collegeEmail = collegeEmail; }
+        public String getPersonalEmail() { return personalEmail; }
+        public void setPersonalEmail(String personalEmail) { this.personalEmail = personalEmail; }
         public String getPhone() { return phone; }
         public void setPhone(String phone) { this.phone = phone; }
         public String getDepartment() { return department; }

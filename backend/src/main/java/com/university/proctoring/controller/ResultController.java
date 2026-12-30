@@ -116,6 +116,33 @@ public class ResultController {
         return ApiResponse.ok("Answer graded and score updated", resultService.gradeSubjectiveAnswer(attemptId, answerId, req));
     }
 
+    @GetMapping("/analytics")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ApiResponse<ResultDto.ExamAnalyticsResponse> getAnalytics(
+            @RequestParam(required = false) Long examinationId,
+            @RequestParam(required = false) String department,
+            @RequestParam(required = false) String batch,
+            @RequestParam(required = false) String scoreRange
+    ) {
+        return ApiResponse.ok(resultService.getAnalytics(examinationId, department, batch, scoreRange));
+    }
+
+    @GetMapping("/export/excel")
+    @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
+    public ResponseEntity<byte[]> exportExcel(
+            @RequestParam(required = false) Long examinationId,
+            @RequestParam(required = false) String department,
+            @RequestParam(required = false) String batch,
+            @RequestParam(required = false) String scoreRange
+    ) {
+        byte[] xlsx = resultService.exportExcel(examinationId, department, batch, scoreRange);
+        String filename = resultService.buildExportFilename(examinationId, "xlsx");
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(xlsx);
+    }
+
     @GetMapping("/export/csv")
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
     public ResponseEntity<byte[]> exportCsv(@RequestParam(required = false) Long examinationId) {
@@ -129,8 +156,13 @@ public class ResultController {
 
     @GetMapping("/export/pdf")
     @RequiredRole({"ROLE_PLACEMENT_OFFICER"})
-    public ResponseEntity<byte[]> exportPdf(@RequestParam(required = false) Long examinationId) {
-        byte[] pdf = resultService.exportPdf(examinationId);
+    public ResponseEntity<byte[]> exportPdf(
+            @RequestParam(required = false) Long examinationId,
+            @RequestParam(required = false) String department,
+            @RequestParam(required = false) String batch,
+            @RequestParam(required = false) String scoreRange
+    ) {
+        byte[] pdf = resultService.exportPdf(examinationId, department, batch, scoreRange);
         String filename = resultService.buildExportFilename(examinationId, "pdf");
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")

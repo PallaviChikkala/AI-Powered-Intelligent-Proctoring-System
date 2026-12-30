@@ -70,7 +70,7 @@ export default function OfficerLoginPage() {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="officer@university.edu"
+                    placeholder="officer@nitandhra.ac.in"
                     className="enterprise-input pl-10"
                   />
                 </div>
@@ -118,6 +118,9 @@ export default function OfficerLoginPage() {
               Officer accounts are provisioned by authorized Placement Administration staff.
             </p>
         </div>
+        <p className="text-center text-[11px] text-ink-muted">
+          <span className="font-semibold text-ink">NEXA</span> · NIT Andhra Pradesh · Examination and AI Monitoring Platform
+        </p>
       </div>
 
       <ForgotPasswordModal

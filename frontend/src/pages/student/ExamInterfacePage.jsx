@@ -30,11 +30,32 @@ import { useBatteryStatus } from '../../hooks/useBatteryStatus';
 import { useNetworkMonitor } from '../../hooks/useNetworkMonitor';
 import { startAudioLevelMonitor } from '../../utils/audioMonitor';
 import { getStudentAlertContent } from '../../utils/studentAlerts';
+import {
+  buildAnswerRequestPayload,
+  cacheActiveSession,
+  cacheServerAnswer,
+  clearAttemptLocalData,
+  getAttemptAnswers,
+  getCachedSession,
+  getPendingAnswers,
+  markAnswerSynced,
+  mergeServerAndLocalAnswers,
+  migrateLegacyLocalStorageQueue,
+  saveLocalAnswer
+} from '../../utils/examAnswerStore';
 import StatusBadge from '../../components/StatusBadge';
 import SubmissionSummaryCard, { formatAlertTimestamp } from '../../components/SubmissionSummaryCard';
 import MathText from '../../components/MathText';
 import OptionContent from '../../components/OptionContent';
 import QuestionImage from '../../components/QuestionImage';
+import {
+  acquireExamLockdown,
+  getLockdownCapabilities,
+  isEditableElement,
+  isFullscreenActive,
+  lockEscapeKey,
+  releaseExamLockdown
+} from '../../utils/fullscreenLock';
 
 function formatSeconds(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -92,9 +113,12 @@ export default function ExamInterfacePage() {
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
   const [warningCount, setWarningCount] = useState(0);
   const [fullscreenLost, setFullscreenLost] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(
-    () => Boolean(typeof document !== 'undefined' && (document.fullscreenElement || document.webkitFullscreenElement))
-  );
+  const [isFullscreen, setIsFullscreen] = useState(() => isFullscreenActive());
+  const [keyboardLocked, setKeyboardLocked] = useState(false);
+  const keyboardLockedRef = useRef(false);
+  const [lockdownCapabilities] = useState(() => getLockdownCapabilities());
+  const wasFullscreenRef = useRef(isFullscreenActive());
+  keyboardLockedRef.current = keyboardLocked;
   const [duplicateSessionDetected, setDuplicateSessionDetected] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState('');
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
@@ -131,6 +155,23 @@ export default function ExamInterfacePage() {
   const hiddenSinceRef = useRef(null);
   const pendingSaveSeqRef = useRef(0);
   const textDebounceRef = useRef(null);
+  const syncInFlightRef = useRef(false);
+  const syncQueuedAgainRef = useRef(false);
+  const loadedOfflineRef = useRef(false);
+  const latestSessionRef = useRef(null);
+  const inNetworkOutageRef = useRef(false);
+  const networkRecoveryUntilRef = useRef(0);
+  const hiddenDuringOutageRef = useRef(false);
+  const fsExitReportedRef = useRef(false);
+  const poseInFlightRef = useRef(false);
+  const isNetworkRecoveryExempt = () =>
+    Boolean(
+      inNetworkOutageRef.current ||
+      hiddenDuringOutageRef.current ||
+      Date.now() < networkRecoveryUntilRef.current ||
+      networkRef.current?.status === 'DISCONNECTED' ||
+      (typeof navigator !== 'undefined' && !navigator.onLine)
+    );
   const aiInFlightRef = useRef(false);
   const aiFailuresRef = useRef(0);
   const lastAiSuccessAtRef = useRef(null);
@@ -151,29 +192,13 @@ export default function ExamInterfacePage() {
   const networkRef = useRef(null);
   const tabIdRef = useRef(`${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
-  const pendingQueueKey = `uniproctor_pending_answers_${attemptId}`;
-
-  const readPendingQueue = () => {
+  const refreshPendingCount = async () => {
     try {
-      const raw = localStorage.getItem(pendingQueueKey);
-      const parsed = raw ? JSON.parse(raw) : {};
-      return parsed && typeof parsed === 'object' ? parsed : {};
+      const pending = await getPendingAnswers(attemptId);
+      setPendingSyncCount(pending.length);
+      return pending;
     } catch {
-      return {};
-    }
-  };
-
-  const writePendingQueue = (queueObj) => {
-    try {
-      const keys = Object.keys(queueObj);
-      if (keys.length === 0) {
-        localStorage.removeItem(pendingQueueKey);
-      } else {
-        localStorage.setItem(pendingQueueKey, JSON.stringify(queueObj));
-      }
-      setPendingSyncCount(keys.length);
-    } catch {
-      // Ignore storage quota errors
+      return [];
     }
   };
 
@@ -207,28 +232,103 @@ export default function ExamInterfacePage() {
   const battery = useBatteryStatus();
   batteryRef.current = battery;
 
-  const syncPendingAnswers = async () => {
-    const queue = readPendingQueue();
-    const entries = Object.entries(queue);
-    if (entries.length === 0) return;
-    let synced = 0;
-    const remaining = { ...queue };
-    for (const [qId, payload] of entries) {
-      try {
-        const res = await api.put(`/exam-attempts/${attemptId}/answer`, payload);
-        delete remaining[qId];
-        synced++;
-        if (typeof res.data?.data?.remainingSeconds === 'number') {
-          setRemainingSeconds(res.data.data.remainingSeconds);
-        }
-      } catch {
-        break;
-      }
+  const syncPendingAnswers = async ({ silent = false } = {}) => {
+    if (syncInFlightRef.current) {
+      syncQueuedAgainRef.current = true;
+      return { synced: 0, remaining: pendingSyncCount };
     }
-    writePendingQueue(remaining);
-    if (synced > 0) {
-      setSaveState(Object.keys(remaining).length === 0 ? 'Saved' : 'Retrying');
-      setRecoveryNotice(`Connection restored — answer synchronization resumed (${synced} answer(s) synced).`);
+    syncInFlightRef.current = true;
+    let synced = 0;
+    let remainingCount = 0;
+    try {
+      do {
+        syncQueuedAgainRef.current = false;
+        const pending = await getPendingAnswers(attemptId);
+        if (pending.length === 0) {
+          setPendingSyncCount(0);
+          setSaveState('Saved');
+          remainingCount = 0;
+          break;
+        }
+        setPendingSyncCount(pending.length);
+        setSaveState(`Syncing (${pending.length})`);
+        let networkError = false;
+        for (const rec of pending) {
+          const payload = buildAnswerRequestPayload(rec);
+          try {
+            const res = await api.put(`/exam-attempts/${attemptId}/answer`, payload, { timeout: 10000 });
+            const respData = res.data?.data || {};
+            const ack = await markAnswerSynced(
+              attemptId,
+              rec.questionId,
+              rec.revision,
+              respData.clientUpdatedAtMs ?? rec.clientUpdatedAtMs
+            );
+            if (ack.cleared) synced += 1;
+            if (ack.hasNewerPending) syncQueuedAgainRef.current = true;
+            if (typeof respData.remainingSeconds === 'number') {
+              setRemainingSeconds(respData.remainingSeconds);
+            }
+          } catch (err) {
+            const httpStatus = err?.response?.status;
+            const msg = String(err?.message || '').toLowerCase();
+            if (httpStatus === 409 || msg.includes('already closed')) {
+              applyFinalizedSession({ status: 'SUBMITTED' });
+              return { synced, remaining: 0 };
+            }
+            if (httpStatus === 400 && msg.includes('deadline')) {
+              setSaveState('Save failed');
+              setError(err.message);
+              return { synced, remaining: pending.length };
+            }
+            networkError = true;
+            break;
+          }
+        }
+        const stillPending = await getPendingAnswers(attemptId);
+        remainingCount = stillPending.length;
+        setPendingSyncCount(remainingCount);
+        if (remainingCount === 0) {
+          setSaveState('Saved');
+        } else if (networkError) {
+          setSaveState('Saved locally (Offline)');
+          break;
+        } else {
+          setSaveState('Retrying');
+        }
+      } while (syncQueuedAgainRef.current);
+
+      if (synced > 0 && remainingCount === 0 && !silent) {
+        setRecoveryNotice(`Connection restored — ${synced} answer(s) synced safely.`);
+      }
+      return { synced, remaining: remainingCount };
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  };
+
+  const reconcileSessionAfterReconnect = async () => {
+    try {
+      const res = await api.get(`/exam-attempts/${attemptId}`, { timeout: 8000 });
+      const s = res.data?.data;
+      if (!s) return;
+      if (s.status !== 'IN_PROGRESS') {
+        await clearAttemptLocalData(attemptId);
+        applyFinalizedSession(s);
+        return;
+      }
+      loadedOfflineRef.current = false;
+      setSession(s);
+      latestSessionRef.current = s;
+      setRemainingSeconds(s.remainingSeconds ?? 0);
+      setWarningCount(s.violationCount ?? 0);
+      await cacheActiveSession(s);
+      const localRecs = await getAttemptAnswers(attemptId);
+      const { questions: mergedQs } = mergeServerAndLocalAnswers(s.questions || [], localRecs);
+      setQuestions(mergedQs);
+      await syncPendingAnswers();
+    } catch {
+      // Server still unreachable; keep working locally without interrupting the exam
     }
   };
 
@@ -258,27 +358,31 @@ export default function ExamInterfacePage() {
     pingIntervalMs: 15000,
     onStateTransition: ({ prev, next, at, latencyMs, effectiveType, connectionType }) => {
       if (next === 'DISCONNECTED') {
-        if (Object.keys(readPendingQueue()).length > 0) {
-          setSaveState('Offline (Queued)');
-        }
-        setAlertBanner('Internet/server connection lost. Your answers are safely saved locally and will sync automatically when reconnected.');
-        reportViolationRateLimited(
-          'CONNECTION_INTERRUPTED',
-          'MEDIUM',
-          `Connectivity to examination server lost at ${at}.`,
-          10000
-        );
+        // Verified Wi-Fi/internet loss: exempt ONLY fullscreen-exit & tab-switch recovery events
+        // while keeping phone, face, head-pose, multi-person, and mic detectors running.
+        inNetworkOutageRef.current = true;
+        refreshPendingCount().then((pending) => {
+          setSaveState(pending.length > 0 ? 'Saved locally (Offline)' : 'Offline · Ready to save');
+        });
+        setAlertBanner('');
       } else if (next === 'CONNECTED' && prev === 'DISCONNECTED') {
+        inNetworkOutageRef.current = false;
+        // Allow 20s to close Wi-Fi settings, return to the tab, and re-enter fullscreen without violation
+        networkRecoveryUntilRef.current = Date.now() + 20000;
         sendTelemetrySnapshot({
           networkEvent: 'RECONNECTED',
           eventTimestamp: at,
           latencyMs,
           connectionType: effectiveType || connectionType || null
         });
-        syncPendingAnswers();
+        if (loadedOfflineRef.current) {
+          reconcileSessionAfterReconnect();
+        } else {
+          syncPendingAnswers();
+        }
         setAlertBanner('');
-        setRecoveryNotice((curr) => curr || 'Connected to examination server. Answer synchronization resumed.');
       } else if (next === 'UNSTABLE') {
+        // Distinguish temporary latency from disconnect — do not interrupt or penalize the student
         sendTelemetrySnapshot({
           networkEvent: 'HIGH_LATENCY',
           eventTimestamp: at,
@@ -289,6 +393,22 @@ export default function ExamInterfacePage() {
     }
   });
   networkRef.current = network;
+
+  // Periodic background sync retry when pending answers exist and connection appears available
+  useEffect(() => {
+    if (!session || session.status !== 'IN_PROGRESS' || pendingSyncCount === 0) return undefined;
+    if (network.status === 'DISCONNECTED') return undefined;
+    const retry = setInterval(() => {
+      if (!syncInFlightRef.current) {
+        if (loadedOfflineRef.current) {
+          reconcileSessionAfterReconnect();
+        } else {
+          syncPendingAnswers({ silent: true });
+        }
+      }
+    }, 10000);
+    return () => clearInterval(retry);
+  }, [session?.attemptId, session?.status, pendingSyncCount, network.status]);
 
   useEffect(() => {
     if (!session || session.status !== 'IN_PROGRESS' || !battery.supported) return;
@@ -395,19 +515,48 @@ export default function ExamInterfacePage() {
 
     const onKeyDown = (e) => {
       const ctrl = e.ctrlKey || e.metaKey;
+      const alt = e.altKey;
+      const shift = e.shiftKey;
       const key = String(e.key || '').toLowerCase();
-      if (ctrl && ['c', 'v', 'x'].includes(key)) {
+      const code = String(e.code || '');
+      const editable = isEditableElement(e.target);
+
+      // Capture Escape when Keyboard Lock holds it so single taps stay in fullscreen without false violation spam
+      if (key === 'escape' || code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        showInfoBanner(
+          keyboardLockedRef.current
+            ? 'Escape key is locked during the examination.'
+            : 'Please remain in fullscreen mode during the examination.'
+        );
+        return;
+      }
+
+      if (ctrl && ['c', 'v', 'x'].includes(key) && !editable) {
         e.preventDefault();
         // Informational restriction only — NEVER creates a violation or increments warnings
         showInfoBanner(CLIPBOARD_MSG);
         return;
       }
-      if (ctrl && ['r', 'l', 't', 'n', 'w', 'p', 's'].includes(key)) {
+      if (ctrl && shift && ['i', 'j', 'c'].includes(key)) {
+        e.preventDefault();
+        showInfoBanner('Developer shortcuts are disabled during this examination.');
+        return;
+      }
+      if (ctrl && ['r', 'l', 't', 'n', 'w', 'p', 's', 'u'].includes(key)) {
         e.preventDefault();
         showInfoBanner('Browser navigation shortcuts are disabled during this examination.');
-      } else if (e.key === 'F5' || e.key === 'F12') {
+        return;
+      }
+      if (alt && (key === 'arrowleft' || key === 'arrowright')) {
         e.preventDefault();
-        showInfoBanner('Reload shortcuts are disabled during this examination.');
+        showInfoBanner('Browser history navigation is disabled during this examination.');
+        return;
+      }
+      if (e.key === 'F5' || e.key === 'F11' || e.key === 'F12') {
+        e.preventDefault();
+        showInfoBanner('Reload, fullscreen toggle, and developer shortcuts are disabled during this examination.');
       }
     };
 
@@ -485,18 +634,21 @@ export default function ExamInterfacePage() {
       previewVideoRef.current.srcObject = null;
     }
     stopAllStreams();
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    }
+    setKeyboardLocked(false);
+    releaseExamLockdown({ exitFs: true });
   };
 
   useEffect(() => {
-    api
-      .get(`/exam-attempts/${attemptId}`)
-      .then((res) => {
+    let active = true;
+    const loadSession = async () => {
+      try {
+        await migrateLegacyLocalStorageQueue(attemptId);
+        const res = await api.get(`/exam-attempts/${attemptId}`, { timeout: 10000 });
+        if (!active) return;
         const s = res.data?.data;
+        loadedOfflineRef.current = false;
         setSession(s);
-        setQuestions(s.questions || []);
+        latestSessionRef.current = s;
         setRemainingSeconds(s.remainingSeconds ?? 0);
         setTabSwitchCount(s.tabSwitchCount ?? 0);
         setWarningCount(s.violationCount ?? 0);
@@ -504,30 +656,93 @@ export default function ExamInterfacePage() {
           updateScreenShareSession(s.screenShareSessionToken, s.screenShareStatus || 'NOT_STARTED');
         }
         if (s.status !== 'IN_PROGRESS') {
+          setQuestions([]);
+          await clearAttemptLocalData(attemptId);
           shutdownProctoring();
           return;
         }
-        const queued = readPendingQueue();
-        const queuedIds = Object.keys(queued);
-        if (queuedIds.length > 0) {
-          setPendingSyncCount(queuedIds.length);
-          setQuestions((prev) =>
-            prev.map((q) => {
-              const pending = queued[String(q.questionId)];
-              return pending ? { ...q, ...pending } : q;
-            })
-          );
-          setTimeout(() => syncPendingAnswers(), 800);
+        await cacheActiveSession(s);
+        for (const sq of s.questions || []) {
+          await cacheServerAnswer(attemptId, sq);
+        }
+        const localRecs = await getAttemptAnswers(attemptId);
+        const { questions: mergedQs, mergedPending } = mergeServerAndLocalAnswers(s.questions || [], localRecs);
+        setQuestions(mergedQs);
+        setPendingSyncCount(mergedPending.length);
+        if (mergedPending.length > 0) {
+          setSaveState(`Syncing (${mergedPending.length})`);
+          setTimeout(() => syncPendingAnswers(), 400);
+        } else {
+          setSaveState('Saved');
         }
         monitoringActiveRef.current = true;
-        // Automatically request fullscreen when exam is IN_PROGRESS
-        if (s.status === 'IN_PROGRESS' && !document.fullscreenElement) {
-          document.documentElement.requestFullscreen?.().catch(() => {
-            setFullscreenLost(true);
+        if (isFullscreenActive()) {
+          wasFullscreenRef.current = true;
+          setIsFullscreen(true);
+          setFullscreenLost(false);
+          lockEscapeKey().then((kb) => setKeyboardLocked(Boolean(kb.locked)));
+        } else {
+          wasFullscreenRef.current = false;
+          setIsFullscreen(false);
+          setKeyboardLocked(false);
+          acquireExamLockdown({ requireFullscreen: false }).then((lockRes) => {
+            if (!active) return;
+            setIsFullscreen(lockRes.fullscreenActive);
+            setKeyboardLocked(lockRes.keyboardLocked);
+            wasFullscreenRef.current = lockRes.fullscreenActive;
+            setFullscreenLost(!lockRes.fullscreenActive);
           });
         }
-      })
-      .catch((err) => setError(err.message));
+      } catch (err) {
+        if (!active) return;
+        const httpStatus = err?.response?.status;
+        if (httpStatus && httpStatus >= 400 && httpStatus < 500) {
+          setError(err.message || 'Unable to access examination session.');
+          return;
+        }
+        const cached = await getCachedSession(attemptId);
+        if (cached?.session && cached.session.status === 'IN_PROGRESS') {
+          const s = cached.session;
+          loadedOfflineRef.current = true;
+          const localRecs = await getAttemptAnswers(attemptId);
+          const { questions: mergedQs, mergedPending } = mergeServerAndLocalAnswers(s.questions || [], localRecs);
+          const localByQid = new Map(localRecs.map((r) => [String(r.questionId), r]));
+          const recoveredQs = mergedQs.map((q) => {
+            const loc = localByQid.get(String(q.questionId));
+            if (!loc) return q;
+            const sTs = Number(q.clientUpdatedAtMs) || 0;
+            const lTs = Number(loc.clientUpdatedAtMs) || 0;
+            if (sTs > 0 && lTs < sTs) return q;
+            return {
+              ...q,
+              selectedOptionId: loc.selectedOptionId ?? null,
+              selectedOptionIds: Array.isArray(loc.selectedOptionIds) ? loc.selectedOptionIds : [],
+              submittedTextAnswer: loc.submittedTextAnswer ?? null,
+              submittedBooleanAnswer:
+                typeof loc.submittedBooleanAnswer === 'boolean' ? loc.submittedBooleanAnswer : null,
+              markedForReview: Boolean(loc.markedForReview),
+              clientUpdatedAtMs: lTs
+            };
+          });
+          setSession(s);
+          latestSessionRef.current = s;
+          setQuestions(recoveredQs);
+          const estRemaining = s.expiresAt
+            ? Math.max(0, Math.round((new Date(s.expiresAt).getTime() - Date.now()) / 1000))
+            : s.remainingSeconds ?? 0;
+          setRemainingSeconds(estRemaining);
+          setTabSwitchCount(s.tabSwitchCount ?? 0);
+          setWarningCount(s.violationCount ?? 0);
+          setPendingSyncCount(mergedPending.length);
+          setSaveState(mergedPending.length > 0 ? 'Saved locally (Offline)' : 'Offline · Ready to save');
+          monitoringActiveRef.current = true;
+        } else {
+          setError(err.message || 'Unable to load examination session while offline.');
+        }
+      }
+    };
+    loadSession();
+    return () => { active = false; };
   }, [attemptId]);
 
   const showRedAlertNow = (primary, extraCount = 0, items = null, options = {}) => {
@@ -789,7 +1004,7 @@ export default function ExamInterfacePage() {
     const markMonitoringUnavailable = (reason) => {
       if (cancelled || !monitoringActiveRef.current) return;
       if (reason) {
-        console.warn('[UniProctor AI Monitoring] Unavailable:', reason);
+        console.warn('[NEXA AI Monitoring] Unavailable:', reason);
       }
       setAiTelemetry((prev) => ({
         ...prev,
@@ -889,7 +1104,7 @@ export default function ExamInterfacePage() {
         if (data.aiServiceStatus === 'UNAVAILABLE' || data.ok === false) {
           aiFailuresRef.current += 1;
           console.warn(
-            `[UniProctor AI Monitoring] Transient unavailable response (${aiFailuresRef.current}/3):`,
+            `[NEXA AI Monitoring] Transient unavailable response (${aiFailuresRef.current}/3):`,
             data.error || data.aiServiceStatus || 'ok=false'
           );
           if (aiFailuresRef.current >= 3) {
@@ -1016,7 +1231,7 @@ export default function ExamInterfacePage() {
         }
       } catch (err) {
         aiFailuresRef.current += 1;
-        console.warn(`[UniProctor AI Monitoring] Frame request failed (${aiFailuresRef.current}/3):`, err?.message || err);
+        console.warn(`[NEXA AI Monitoring] Frame request failed (${aiFailuresRef.current}/3):`, err?.message || err);
         if (!cancelled && monitoringActiveRef.current) {
           if (aiFailuresRef.current >= 3) {
             setAiTelemetry((prev) => ({
@@ -1040,19 +1255,87 @@ export default function ExamInterfacePage() {
         }
       } finally {
         aiInFlightRef.current = false;
-        // Adaptive cadence: responsive when healthy, backs off smoothly during transient failures
+        // Fast responsive cadence when healthy (~3-4.5 fps), smooth backoff on transient failures
         const elapsed = performance.now() - tCaptured;
         const wait = aiFailuresRef.current > 0
           ? Math.min(4000, 600 * Math.pow(2, Math.min(3, aiFailuresRef.current - 1)))
-          : Math.max(100, 350 - elapsed);
+          : Math.max(40, 180 - elapsed);
         scheduleNext(wait);
       }
     };
 
     nextTimer = setTimeout(captureAndAnalyze, 120);
+
+    // Parallel FAST head-pose + multi-face loop (~220 ms cadence, ~20 ms inference on CPU).
+    // Completely decoupled from YOLO/EfficientDet so left/right head turns warn IMMEDIATELY!
+    const poseCanvas = document.createElement('canvas');
+    const captureAndAnalyzePose = async () => {
+      if (cancelled || !monitoringActiveRef.current || poseInFlightRef.current) return;
+      const video = previewVideoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      poseInFlightRef.current = true;
+      try {
+        const w = Math.min(480, video.videoWidth);
+        const h = Math.round((w / video.videoWidth) * video.videoHeight);
+        if (poseCanvas.width !== w || poseCanvas.height !== h) {
+          poseCanvas.width = w;
+          poseCanvas.height = h;
+        }
+        poseCanvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const blob = await new Promise((resolve) => poseCanvas.toBlob(resolve, 'image/jpeg', 0.72));
+        if (!blob || cancelled || !monitoringActiveRef.current) return;
+        const fd = new FormData();
+        fd.append('attemptId', String(session.attemptId));
+        fd.append('file', blob, `pose-${Date.now()}.jpg`);
+        const res = await api.post('/proctoring/ai/analyze-pose', fd, { timeout: 6000 });
+        const d = res.data?.data;
+        if (!d || cancelled || !monitoringActiveRef.current) return;
+        if (d.monitoringStopped || (d.attemptStatus && d.attemptStatus !== 'IN_PROGRESS')) {
+          applyFinalizedSession(d);
+          return;
+        }
+        if (d.ok) {
+          const ts = d.aiProcessedAtMs ? new Date(d.aiProcessedAtMs).toISOString() : new Date().toISOString();
+          setAiTelemetry((prev) => ({
+            ...prev,
+            faceCount: typeof d.faceCount === 'number' ? d.faceCount : prev.faceCount,
+            faceStatus: d.faceStatus || prev.faceStatus,
+            headPoseDirection: d.headPoseDirection || prev.headPoseDirection,
+            headPose: d.headPose || prev.headPose
+          }));
+          if (Array.isArray(d.persistedEvents) && d.persistedEvents.length > 0) {
+            const ev = d.persistedEvents[0];
+            showRedAlert(
+              { code: ev.violationType, severity: ev.severity || 'MEDIUM', occurredAt: ev.occurredAt || ts },
+              Math.max(0, d.persistedEvents.length - 1),
+              d.persistedEvents.map((e) => ({ code: e.violationType, occurredAt: e.occurredAt || ts, _atMs: Date.now() })),
+              { confirmed: true, holdMs: 5000 }
+            );
+          } else if (Array.isArray(d.immediateAlerts) && d.immediateAlerts.length > 0) {
+            const a = d.immediateAlerts[0];
+            showRedAlert(
+              { code: a.code, occurredAt: a.occurredAt || ts },
+              Math.max(0, d.immediateAlerts.length - 1),
+              d.immediateAlerts.map((item) => ({ code: item.code, occurredAt: item.occurredAt || ts, _atMs: Date.now() })),
+              { confirmed: true, holdMs: 4500 }
+            );
+          }
+          if (typeof d.warningCount === 'number') {
+            applyAuthoritativeWarningCount(d.warningCount);
+          }
+        }
+      } catch {
+        // Keep main AI loop unaffected if fast pose call drops
+      } finally {
+        poseInFlightRef.current = false;
+      }
+    };
+    const poseTimer = setInterval(captureAndAnalyzePose, 120);
+
     return () => {
       cancelled = true;
       if (nextTimer) clearTimeout(nextTimer);
+      clearInterval(poseTimer);
       if (stalenessTimer) clearInterval(stalenessTimer);
       if (alertHoldTimerRef.current) {
         clearTimeout(alertHoldTimerRef.current);
@@ -1099,9 +1382,24 @@ export default function ExamInterfacePage() {
         } else {
           setTabSwitchCount((c) => c + 1);
         }
-        setAlertBanner('Please remain on the examination tab.');
+        const countNow = data?.totalTabSwitches ?? tabSwitchCount + 1;
+        setAlertBanner(`Tab switch warning (${Math.min(countNow, 3)}/3). Leaving the examination tab 3 times automatically submits your exam.`);
+        showRedAlertNow(
+          {
+            code: 'TAB_SWITCH_DETECTED',
+            severity: countNow >= 3 ? 'HIGH' : 'MEDIUM',
+            occurredAt: new Date().toISOString()
+          },
+          0,
+          null,
+          { confirmed: true, holdMs: 6000 }
+        );
         if (data?.autoSubmitted && !autoSubmittedRef.current) {
-          applyFinalizedSession({ status: 'AUTO_SUBMITTED' });
+          applyFinalizedSession({
+            status: 'AUTO_SUBMITTED',
+            submissionReason: 'TAB_SWITCH_LIMIT_EXCEEDED',
+            submissionSummaryMessage: 'Your examination was automatically submitted because you switched tabs 3 times.'
+          });
         }
       } catch {
         // Ignore if session already closed
@@ -1112,11 +1410,22 @@ export default function ExamInterfacePage() {
       if (document.hidden) {
         if (hiddenSinceRef.current === null) {
           hiddenSinceRef.current = Date.now();
-          setAlertBanner('Please remain on the examination tab.');
+          if (isNetworkRecoveryExempt()) {
+            hiddenDuringOutageRef.current = true;
+          } else {
+            hiddenDuringOutageRef.current = false;
+            setAlertBanner('Please remain on the examination tab.');
+          }
         }
       } else if (hiddenSinceRef.current !== null) {
         const durationSeconds = Math.max(1, Math.round((Date.now() - hiddenSinceRef.current) / 1000));
         hiddenSinceRef.current = null;
+        if (isNetworkRecoveryExempt()) {
+          // Exempt tab switch performed strictly to reconnect Wi-Fi / internet settings
+          hiddenDuringOutageRef.current = false;
+          return;
+        }
+        hiddenDuringOutageRef.current = false;
         sendTabSwitchIncident(durationSeconds, 'PAGE_VISIBILITY', false);
       }
     };
@@ -1132,7 +1441,14 @@ export default function ExamInterfacePage() {
       if (!document.hidden && hiddenSinceRef.current !== null) {
         const durationSeconds = Math.max(1, Math.round((Date.now() - hiddenSinceRef.current) / 1000));
         hiddenSinceRef.current = null;
-        sendTabSwitchIncident(durationSeconds, 'WINDOW_FOCUS_RETURN', false);
+        if (!isNetworkRecoveryExempt()) {
+          sendTabSwitchIncident(durationSeconds, 'WINDOW_FOCUS_RETURN', false);
+        }
+        hiddenDuringOutageRef.current = false;
+      }
+      // Re-assert Escape Keyboard Lock on focus return while fullscreen stays active
+      if (monitoringActiveRef.current && session.status === 'IN_PROGRESS' && isFullscreenActive()) {
+        lockEscapeKey().then((kb) => setKeyboardLocked(Boolean(kb.locked)));
       }
     };
 
@@ -1156,19 +1472,45 @@ export default function ExamInterfacePage() {
     };
 
     const onFullscreenChange = () => {
-      const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      const active = isFullscreenActive();
+      const wasActive = wasFullscreenRef.current;
+      wasFullscreenRef.current = active;
       setIsFullscreen(active);
       if (!active) {
+        setKeyboardLocked(false);
+        if (isNetworkRecoveryExempt()) {
+          // Allow exiting fullscreen freely to access Wi-Fi/network settings without penalty
+          setFullscreenLost(true);
+          setAlertBanner('');
+          return;
+        }
         setFullscreenLost(true);
-        setAlertBanner('Please remain in full-screen mode during the examination.');
-        reportViolationRateLimited(
-          'FULL_SCREEN_EXIT',
-          'MEDIUM',
-          'Candidate exited full-screen examination mode.',
-          5000
-        );
+        setAlertBanner('Fullscreen exited! You must restore fullscreen mode to continue the examination.');
+        // Record FULL_SCREEN_EXIT ONCE per continuous exit incident (prevents duplicate violations if Esc is held/repeated)
+        if (wasActive && !fsExitReportedRef.current && monitoringActiveRef.current && session.status === 'IN_PROGRESS') {
+          fsExitReportedRef.current = true;
+          showRedAlertNow(
+            { code: 'FULL_SCREEN_EXIT', severity: 'MEDIUM', occurredAt: new Date().toISOString() },
+            0,
+            null,
+            { confirmed: true, holdMs: 6000 }
+          );
+          reportViolationRateLimited(
+            'FULL_SCREEN_EXIT',
+            'MEDIUM',
+            'Candidate exited full-screen examination mode (including Escape key or browser control).',
+            2000
+          );
+        }
       } else {
+        fsExitReportedRef.current = false;
         setFullscreenLost(false);
+        // Recovery completed cleanly once back in fullscreen after reconnection
+        if (!inNetworkOutageRef.current) {
+          networkRecoveryUntilRef.current = 0;
+        }
+        // Re-acquire Escape Keyboard Lock immediately upon entering/re-entering fullscreen
+        lockEscapeKey().then((kb) => setKeyboardLocked(Boolean(kb.locked)));
       }
     };
 
@@ -1227,6 +1569,8 @@ export default function ExamInterfacePage() {
     window.addEventListener('beforeunload', onBeforeUnload);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+    document.addEventListener('mozfullscreenchange', onFullscreenChange);
+    document.addEventListener('MSFullscreenChange', onFullscreenChange);
 
     const sendScreenHeartbeatNow = () => {
       const liveTrack = screenStreamRef.current?.getVideoTracks?.()?.[0];
@@ -1264,6 +1608,8 @@ export default function ExamInterfacePage() {
       window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
+      document.removeEventListener('mozfullscreenchange', onFullscreenChange);
+      document.removeEventListener('MSFullscreenChange', onFullscreenChange);
       if (heartbeatIntervalRef.current) {
         clearInterval(heartbeatIntervalRef.current);
         heartbeatIntervalRef.current = null;
@@ -1306,35 +1652,51 @@ export default function ExamInterfacePage() {
     }
   };
 
-  const persistAnswerWithRetry = async (payload, retryCount = 0) => {
+  const persistAnswerRecordToServer = async (localRecord, retryCount = 0) => {
     const seq = ++pendingSaveSeqRef.current;
-    const qKey = String(payload.questionId);
-    const queueBefore = readPendingQueue();
-    writePendingQueue({ ...queueBefore, [qKey]: payload });
+    if (networkRef.current?.status === 'DISCONNECTED' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      await refreshPendingCount();
+      setSaveState('Saved locally (Offline)');
+      return;
+    }
     setSaveState(retryCount > 0 ? 'Retrying' : 'Saving');
     try {
-      const res = await api.put(`/exam-attempts/${attemptId}/answer`, payload);
-      const qAfter = readPendingQueue();
-      delete qAfter[qKey];
-      writePendingQueue(qAfter);
+      const payload = buildAnswerRequestPayload(localRecord);
+      const res = await api.put(`/exam-attempts/${attemptId}/answer`, payload, { timeout: 10000 });
+      const respData = res.data?.data || {};
+      const ack = await markAnswerSynced(
+        attemptId,
+        localRecord.questionId,
+        localRecord.revision,
+        respData.clientUpdatedAtMs ?? localRecord.clientUpdatedAtMs
+      );
+      const remaining = await refreshPendingCount();
       if (seq === pendingSaveSeqRef.current) {
-        setSaveState(Object.keys(qAfter).length === 0 ? 'Saved' : 'Retrying');
+        setSaveState(remaining.length === 0 ? 'Saved' : 'Syncing');
       }
-      if (typeof res.data?.data?.remainingSeconds === 'number') {
-        setRemainingSeconds(res.data.data.remainingSeconds);
+      if (ack.hasNewerPending) {
+        syncPendingAnswers({ silent: true });
+      }
+      if (typeof respData.remainingSeconds === 'number') {
+        setRemainingSeconds(respData.remainingSeconds);
       }
     } catch (err) {
+      const httpStatus = err?.response?.status;
+      if (httpStatus === 409 || (err.message && err.message.toLowerCase().includes('already closed'))) {
+        applyFinalizedSession({ status: 'SUBMITTED' });
+        return;
+      }
       if (err.message && err.message.toLowerCase().includes('expired')) {
         setSaveState('Save failed');
         setError(err.message);
         return;
       }
-      if (retryCount < 2) {
+      if (retryCount < 1 && networkRef.current?.status !== 'DISCONNECTED') {
         setSaveState('Retrying');
-        setTimeout(() => persistAnswerWithRetry(payload, retryCount + 1), 1500 * (retryCount + 1));
+        setTimeout(() => persistAnswerRecordToServer(localRecord, retryCount + 1), 1500);
       } else {
-        setSaveState('Offline (Queued)');
-        setAlertBanner('Unable to reach server — answer preserved locally and will sync automatically when connection returns.');
+        await refreshPendingCount();
+        setSaveState('Saved locally (Offline)');
       }
     }
   };
@@ -1346,10 +1708,10 @@ export default function ExamInterfacePage() {
   };
 
   const saveQuestionAnswer = (q, patch, debounce = false) => {
-    if (session.status !== 'IN_PROGRESS' || isFinalizing) return;
+    if (!session || session.status !== 'IN_PROGRESS' || isFinalizing) return;
     const updated = { ...q, ...patch };
     patchQuestionLocal(q.questionId, patch);
-    const payload = {
+    const basePayload = {
       questionId: q.questionId,
       selectedOptionId: updated.selectedOptionId ?? null,
       selectedOptionIds: updated.selectedOptionIds ?? [],
@@ -1357,12 +1719,19 @@ export default function ExamInterfacePage() {
       submittedBooleanAnswer: updated.submittedBooleanAnswer ?? null,
       markedForReview: Boolean(updated.markedForReview)
     };
+    const localWritePromise = saveLocalAnswer(attemptId, basePayload, { pendingSync: true }).then((rec) => {
+      refreshPendingCount();
+      return rec;
+    });
     if (debounce) {
       if (textDebounceRef.current) clearTimeout(textDebounceRef.current);
-      setSaveState('Saving');
-      textDebounceRef.current = setTimeout(() => persistAnswerWithRetry(payload, 0), 500);
+      setSaveState(networkRef.current?.status === 'DISCONNECTED' ? 'Saved locally (Offline)' : 'Saving');
+      textDebounceRef.current = setTimeout(async () => {
+        const rec = await localWritePromise;
+        persistAnswerRecordToServer(rec, 0);
+      }, 450);
     } else {
-      persistAnswerWithRetry(payload, 0);
+      localWritePromise.then((rec) => persistAnswerRecordToServer(rec, 0));
     }
   };
 
@@ -1379,10 +1748,15 @@ export default function ExamInterfacePage() {
     setIsFinalizing(true);
     try {
       const token = screenShareSessionToken || session?.screenShareSessionToken;
-      await syncPendingAnswers();
+      if (textDebounceRef.current) {
+        clearTimeout(textDebounceRef.current);
+        textDebounceRef.current = null;
+      }
+      await syncPendingAnswers({ silent: true });
       sendTelemetrySnapshot();
       const submitRes = await api.post(`/exam-attempts/${attemptId}/submit?autoSubmit=${autoSubmit}`);
-      writePendingQueue({});
+      await clearAttemptLocalData(attemptId);
+      setPendingSyncCount(0);
       if (token) {
         await api.post(`/proctoring/screen-share/${token}/stop?examEnded=true`).catch(() => {});
       }
@@ -1407,19 +1781,15 @@ export default function ExamInterfacePage() {
     }
   };
 
-  const requestFullScreen = () => {
-    const el = document.documentElement;
-    const req = el.requestFullscreen || el.webkitRequestFullscreen;
-    if (req) {
-      Promise.resolve(req.call(el))
-        .then(() => {
-          const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-          setIsFullscreen(active);
-          if (active) setFullscreenLost(false);
-        })
-        .catch(() => {
-          setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
-        });
+  const requestFullScreen = async () => {
+    const lockRes = await acquireExamLockdown({ requireFullscreen: false });
+    wasFullscreenRef.current = lockRes.fullscreenActive;
+    setIsFullscreen(lockRes.fullscreenActive);
+    setKeyboardLocked(lockRes.keyboardLocked);
+    if (lockRes.fullscreenActive) {
+      setFullscreenLost(false);
+    } else if (lockRes.error) {
+      showInfoBanner(`Unable to enter fullscreen: ${lockRes.error}`);
     }
   };
 
@@ -1443,6 +1813,7 @@ export default function ExamInterfacePage() {
 
   if (session.status !== 'IN_PROGRESS') {
     const isAuto = session.status === 'AUTO_SUBMITTED';
+    const isTerminated = session.status === 'TERMINATED';
     const isWarningAuto =
       isAuto &&
       (String(session.submissionReason || '').toUpperCase() === 'MAXIMUM_WARNINGS_REACHED' ||
@@ -1451,13 +1822,17 @@ export default function ExamInterfacePage() {
       <div className="min-h-screen bg-canvas flex items-center justify-center p-6">
         <div className="enterprise-card p-6 max-w-lg w-full space-y-4">
           <div className="text-center space-y-1.5">
-            {isWarningAuto ? (
+            {isWarningAuto || isTerminated ? (
               <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
             ) : (
               <CheckCircle2 className="w-10 h-10 text-success mx-auto" />
             )}
             <h2 className="text-lg font-bold text-ink">
-              {isAuto ? 'Examination automatically submitted' : 'Exam Submitted Successfully'}
+              {isTerminated
+                ? 'Examination Terminated'
+                : isAuto
+                ? 'Examination Automatically Submitted'
+                : 'Exam Submitted Successfully'}
             </h2>
             <p className="text-xs text-ink-muted">
               {session.examCode} — {session.examTitle}
@@ -1604,6 +1979,13 @@ export default function ExamInterfacePage() {
               <span className="hidden xl:inline">Screen:</span> {screenActive ? 'ON' : 'OFF'}
             </div>
             <div className={`px-2 py-1 rounded border text-[11px] font-semibold ${
+              tabSwitchCount >= 2
+                ? 'bg-red-600/80 border-red-300 text-white'
+                : 'bg-black/15 border-navbar-border'
+            }`}>
+              Tabs: <strong className="tabular-nums">{Math.min(tabSwitchCount, session?.maxTabSwitches || 3)}/{session?.maxTabSwitches || 3}</strong>
+            </div>
+            <div className={`px-2 py-1 rounded border text-[11px] font-semibold ${
               warningCount >= MAX_WARNINGS - 1
                 ? 'bg-red-600/80 border-red-300 text-white'
                 : 'bg-black/15 border-navbar-border'
@@ -1621,6 +2003,23 @@ export default function ExamInterfacePage() {
             >
               <Info className="w-3.5 h-3.5" /> <span className="hidden sm:inline">Info</span>
             </button>
+            {isFullscreen && (
+              <span
+                title={
+                  keyboardLocked
+                    ? 'Fullscreen active with W3C Escape-key lock (holding Esc ~2s still exits per browser policy).'
+                    : 'Fullscreen active (Escape-key lock unsupported or unavailable in this browser).'
+                }
+                className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-semibold ${
+                  keyboardLocked
+                    ? 'bg-emerald-600/25 border-emerald-400/50 text-emerald-100'
+                    : 'bg-amber-600/25 border-amber-400/50 text-amber-100'
+                }`}
+              >
+                <ShieldCheck className="w-3 h-3" />
+                {keyboardLocked ? 'Esc Locked' : 'Fullscreen'}
+              </span>
+            )}
             {!isFullscreen && (
               <button
                 type="button"
@@ -1652,10 +2051,10 @@ export default function ExamInterfacePage() {
       )}
 
       {network.status === 'DISCONNECTED' && (
-        <div className="bg-red-50 dark:bg-red-950/70 border-b border-red-300 px-4 py-2 text-xs text-red-900 dark:text-red-200 flex items-center justify-between gap-3">
+        <div className="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-300 px-4 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
           <span className="flex items-center gap-2 font-medium">
             <WifiOff className="w-4 h-4 shrink-0" />
-            Connection to examination server lost. Your responses are saved locally{pendingSyncCount > 0 ? ` (${pendingSyncCount} pending sync)` : ''} and will sync automatically on reconnection.
+            Internet connection lost. Your answers are saved on this device. Please reconnect to continue synchronizing your examination.{pendingSyncCount > 0 ? ` (${pendingSyncCount} pending)` : ''}
           </span>
         </div>
       )}
@@ -2167,10 +2566,19 @@ export default function ExamInterfacePage() {
             <Maximize2 className="w-10 h-10 text-warning mx-auto" />
             <h3 className="text-lg font-semibold text-ink">Fullscreen Mode Required</h3>
             <p className="text-xs text-ink-muted leading-relaxed">
-              You exited fullscreen mode. A warning has been recorded ({Math.min(warningCount, MAX_WARNINGS)}/{MAX_WARNINGS}).
-              Reaching {MAX_WARNINGS} warnings automatically submits your examination.
-              The server timer continues running.
+              {network.status === 'DISCONNECTED'
+                ? 'You may exit fullscreen temporarily to reconnect Wi-Fi. No violation is recorded during verified disconnection recovery.'
+                : 'Exiting fullscreen (including holding the Escape key) is recorded as a violation. You must restore fullscreen mode before continuing the examination.'}
+              {network.status !== 'DISCONNECTED' && warningCount > 0
+                ? ` Current warnings: (${Math.min(warningCount, MAX_WARNINGS)}/${MAX_WARNINGS}). Tab switches: (${Math.min(tabSwitchCount, session?.maxTabSwitches || 3)}/${session?.maxTabSwitches || 3}).`
+                : ''}
+              {' '}The server timer continues running.
             </p>
+            {lockdownCapabilities.keyboardLockSupported && (
+              <p className="text-[11px] text-ink-muted">
+                Restoring fullscreen re-activates short Escape-key locking ({lockdownCapabilities.browser}). Holding Esc ~2s exits fullscreen per browser policy and immediately triggers a violation.
+              </p>
+            )}
             <button
               type="button"
               onClick={requestFullScreen}

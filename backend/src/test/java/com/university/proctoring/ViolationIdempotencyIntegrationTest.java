@@ -95,7 +95,8 @@ class ViolationIdempotencyIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -158,7 +159,8 @@ class ViolationIdempotencyIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -268,7 +270,8 @@ class ViolationIdempotencyIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();

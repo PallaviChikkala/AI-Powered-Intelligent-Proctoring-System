@@ -314,13 +314,33 @@ public class QuestionService {
                 // No options required for subjective questions
             }
             case TRUE_FALSE -> {
-                boolean hasBool = q.getCorrectBooleanAnswer() != null;
+                Boolean boolAns = q.getCorrectBooleanAnswer();
                 boolean hasValidOpts = opts.size() >= 2 && opts.stream().anyMatch(o -> Boolean.TRUE.equals(o.getIsCorrect()));
-                if (!hasBool && !hasValidOpts) {
+                if (boolAns == null && !hasValidOpts) {
                     return "True/False question must specify a correct answer.";
+                }
+                if (boolAns != null && !opts.isEmpty()) {
+                    long markedTrue = opts.stream().filter(o -> Boolean.TRUE.equals(o.getIsCorrect())).count();
+                    if (markedTrue > 1) {
+                        return "True/False question cannot mark multiple options as correct.";
+                    }
+                    if (markedTrue == 1) {
+                        String correctLabel = opts.stream()
+                                .filter(o -> Boolean.TRUE.equals(o.getIsCorrect()))
+                                .findFirst()
+                                .map(o -> (o.getOptionLabel() != null ? o.getOptionLabel() : o.getOptionText()))
+                                .orElse("");
+                        boolean optSaysTrue = "true".equalsIgnoreCase(correctLabel.trim());
+                        boolean optSaysFalse = "false".equalsIgnoreCase(correctLabel.trim());
+                        if ((optSaysTrue && !boolAns) || (optSaysFalse && boolAns)) {
+                            return "True/False answer key mismatch: correctBooleanAnswer (" + boolAns
+                                    + ") contradicts the marked option (" + correctLabel + ").";
+                        }
+                    }
                 }
             }
             default -> {
+                java.util.Set<String> seenOptKeys = new java.util.HashSet<>();
                 for (QuestionOption o : opts) {
                     if (hasCorruptedGlyphs(o.getOptionText())) {
                         return "Option " + o.getOptionLabel() + " contains corrupted PDF font glyphs. Replace with the original PDF image or fix the text before approving.";
@@ -328,6 +348,19 @@ public class QuestionService {
                     if (Boolean.TRUE.equals(o.getNeedsReview())) {
                         return "Option " + o.getOptionLabel() + " is flagged for math review (" +
                                 (o.getReviewReason() != null ? o.getReviewReason() : "verify against source PDF") + ").";
+                    }
+                    String optText = o.getOptionText() != null ? o.getOptionText().trim() : "";
+                    if (!optText.isEmpty() && (o.getImageUrl() == null || o.getImageUrl().isBlank())) {
+                        String normKey = optText.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ");
+                        if (!seenOptKeys.add(normKey)) {
+                            return "Duplicate option text detected: '" + optText + "'.";
+                        }
+                    }
+                    if (Boolean.TRUE.equals(o.getIsCorrect())) {
+                        String techErr = validateTechnicalAnswerKey(q, optText);
+                        if (techErr != null) {
+                            return "Option " + o.getOptionLabel() + " has an invalid answer key: " + techErr;
+                        }
                     }
                 }
                 long nonEmptyOpts = opts.stream()
@@ -337,10 +370,61 @@ public class QuestionService {
                     return "Objective question must have at least 2 non-empty options (text or image).";
                 }
                 long correctCount = opts.stream().filter(o -> Boolean.TRUE.equals(o.getIsCorrect())).count();
+                if (type == QuestionType.MCQ && correctCount != 1) {
+                    return "MCQ must have exactly 1 correct option (found " + correctCount + ").";
+                }
                 if (correctCount == 0) {
                     return "At least one option must be marked as correct.";
                 }
             }
+        }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern JK_MAP_PATTERN =
+            java.util.regex.Pattern.compile("j\\s*=\\s*([01])\\s*,\\s*k\\s*=\\s*([01])\\s*(?:gives|produces|->|:|=>)\\s*([^;]+)",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static String validateTechnicalAnswerKey(Question q, String optionText) {
+        if (optionText == null || optionText.isBlank()) return null;
+        String lowerOpt = optionText.toLowerCase(java.util.Locale.ROOT);
+        String ctx = ((q.getQuestionText() != null ? q.getQuestionText() : "") + " "
+                + (q.getTopic() != null ? q.getTopic() : "")).toLowerCase(java.util.Locale.ROOT);
+
+        // 1. JK flip-flop characteristic table check (00=No change, 01=Reset, 10=Set, 11=Complement)
+        if (ctx.contains("jk")) {
+            java.util.regex.Matcher m = JK_MAP_PATTERN.matcher(lowerOpt);
+            while (m.find()) {
+                String jk = m.group(1) + m.group(2);
+                String rhs = m.group(3);
+                boolean hasReset = rhs.contains("reset") || rhs.contains("= 0");
+                boolean hasSet = java.util.regex.Pattern.compile("\\bset\\b").matcher(rhs).find() || rhs.contains("= 1");
+                boolean ok = switch (jk) {
+                    case "00" -> rhs.contains("no change") || (rhs.contains("q(t)") && !rhs.contains("q'(t)"));
+                    case "01" -> hasReset && !hasSet;
+                    case "10" -> hasSet && !hasReset;
+                    case "11" -> rhs.contains("complement") || rhs.contains("q'(t)");
+                    default -> true;
+                };
+                if (!ok) {
+                    return "JK flip-flop mapping J=" + m.group(1) + ", K=" + m.group(2)
+                            + " contradicts characteristic table (00=No change, 01=Reset, 10=Set, 11=Complement).";
+                }
+            }
+        }
+
+        // 2. KCL/KVL cross-label sanity check
+        boolean claimsKclOnly = (lowerOpt.contains("kirchhoff current law") || lowerOpt.contains("kcl"))
+                && !lowerOpt.contains("kirchhoff voltage law") && !lowerOpt.contains("kvl")
+                && !lowerOpt.contains("differs") && !lowerOpt.contains("rather than") && !lowerOpt.contains(" vs");
+        if (claimsKclOnly && lowerOpt.contains("voltage") && lowerOpt.contains("closed loop")) {
+            return "Option attributes Kirchhoff's Voltage Law (closed-loop voltage) to KCL.";
+        }
+        boolean claimsKvlOnly = (lowerOpt.contains("kirchhoff voltage law") || lowerOpt.contains("kvl"))
+                && !lowerOpt.contains("kirchhoff current law") && !lowerOpt.contains("kcl")
+                && !lowerOpt.contains("differs") && !lowerOpt.contains("rather than") && !lowerOpt.contains(" vs");
+        if (claimsKvlOnly && lowerOpt.contains("currents") && lowerOpt.contains("junction")) {
+            return "Option attributes Kirchhoff's Current Law (junction current) to KVL.";
         }
         return null;
     }
@@ -806,6 +890,10 @@ public class QuestionService {
         dto.setExtractionConfidence(q.getExtractionConfidence());
         dto.setExtractionStatus(q.getExtractionStatus());
         dto.setExtractionNotes(q.getExtractionNotes());
+        dto.setSourceDocumentId(q.getSourceDocumentId());
+        dto.setSourceDocumentName(q.getSourceDocumentName());
+        dto.setSourceTopic(q.getSourceTopic());
+        dto.setSourceChunkRef(q.getSourceChunkRef());
         dto.setCreatedAt(q.getCreatedAt());
         dto.setOptions(q.getOptions().stream().map(o -> toOptionItemDto(q.getId(), o)).toList());
         return dto;

@@ -161,19 +161,44 @@ class AiApprovalAndPublishIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("SCHEDULED"));
 
-        // Editing a published/scheduled exam must be blocked
-        mockMvc.perform(put("/api/examinations/" + goodExamId)
+        // Create and publish an exam whose window has already started -> becomes ACTIVE immediately
+        MvcResult activeExamRes = mockMvc.perform(post("/api/examinations")
                         .header("Authorization", officerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.ofEntries(
-                                Map.entry("examCode", "PUB-GOOD-01"),
-                                Map.entry("title", "Tampered Title"),
+                                Map.entry("examCode", "PUB-ACT-LOCK-01"),
+                                Map.entry("title", "Active Locked Exam"),
                                 Map.entry("durationMinutes", 30),
                                 Map.entry("totalMarks", 2),
                                 Map.entry("passingMarks", 1),
-                                Map.entry("startTime", now.plusMinutes(20).toString()),
+                                Map.entry("startTime", now.minusMinutes(1).toString()),
                                 Map.entry("endTime", now.plusMinutes(80).toString()),
-                                Map.entry("status", "SCHEDULED"),
+                                Map.entry("status", "DRAFT"),
+                                Map.entry("questionIds", List.of(validQId)),
+                                Map.entry("eligibilityFilterJson", "{\"gender\":\"Female\"}")
+                        ))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        Long activeExamId = objectMapper.readTree(activeExamRes.getResponse().getContentAsString()).path("data").path("id").asLong();
+
+        mockMvc.perform(post("/api/examinations/" + activeExamId + "/publish")
+                        .header("Authorization", officerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+
+        // Modifying locked structural fields on an ACTIVE exam must be blocked (400)
+        mockMvc.perform(put("/api/examinations/" + activeExamId)
+                        .header("Authorization", officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.ofEntries(
+                                Map.entry("examCode", "PUB-ACT-LOCK-01"),
+                                Map.entry("title", "Tampered Title"),
+                                Map.entry("durationMinutes", 60),
+                                Map.entry("totalMarks", 2),
+                                Map.entry("passingMarks", 1),
+                                Map.entry("startTime", now.minusMinutes(1).toString()),
+                                Map.entry("endTime", now.plusMinutes(80).toString()),
+                                Map.entry("status", "ACTIVE"),
                                 Map.entry("questionIds", List.of(validQId))
                         ))))
                 .andExpect(status().isBadRequest());

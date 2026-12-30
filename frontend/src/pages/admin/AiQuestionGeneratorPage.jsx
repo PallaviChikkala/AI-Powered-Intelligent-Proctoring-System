@@ -75,6 +75,11 @@ export default function AiQuestionGeneratorPage() {
   const [files, setFiles] = useState([]);
   const [driveUrl, setDriveUrl] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [docStatuses, setDocStatuses] = useState([]);
+  const [coveragePlan, setCoveragePlan] = useState(null);
+  const [coverageLoading, setCoverageLoading] = useState(false);
+  const [coverageError, setCoverageError] = useState('');
 
   const [busyId, setBusyId] = useState(null); // tracks regenerating / image action per question
   const [approvingAll, setApprovingAll] = useState(false);
@@ -148,8 +153,10 @@ export default function AiQuestionGeneratorPage() {
               originalFilename: job.originalFilename,
               subject: job.subject,
               externalJobReference: job.externalJobReference,
-              createdAt: job.createdAt
+              createdAt: job.createdAt,
+              documents: Array.isArray(job.documents) ? job.documents : []
             });
+            setDocStatuses(Array.isArray(job.documents) ? job.documents : []);
             setSessionQuestions((job.draftQuestions || []).filter((q) => q.approvalStatus !== 'REJECTED'));
             sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, String(job.id));
           }
@@ -179,27 +186,128 @@ export default function AiQuestionGeneratorPage() {
     loadData();
   }, []);
 
+  const ALLOWED_STUDY_EXTS = ['.pdf', '.pptx', '.docx', '.txt', '.xlsx'];
+  const MAX_STUDY_FILE_BYTES = 25 * 1024 * 1024;
+
+  const formatBytes = (bytes) => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
   const handleFileChange = (e) => {
     const picked = Array.from(e.target.files || []);
-    if (picked.length === 0) {
-      setFiles([]);
-      return;
+    if (picked.length === 0) return;
+
+    const validNew = [];
+    const rejectedMsgs = [];
+    for (const f of picked) {
+      const lower = (f.name || '').toLowerCase();
+      if (!ALLOWED_STUDY_EXTS.some((ext) => lower.endsWith(ext))) {
+        rejectedMsgs.push(`"${f.name}" (unsupported format — use PDF, PPTX, DOCX, TXT, or XLSX)`);
+      } else if (f.size === 0) {
+        rejectedMsgs.push(`"${f.name}" (empty file)`);
+      } else if (f.size > MAX_STUDY_FILE_BYTES) {
+        rejectedMsgs.push(`"${f.name}" (exceeds 25 MB limit)`);
+      } else {
+        validNew.push(f);
+      }
     }
-    const allowedExts = ['.pdf', '.docx', '.txt'];
-    const invalid = picked.find((f) => !allowedExts.some((ext) => f.name.toLowerCase().endsWith(ext)));
-    if (invalid) {
-      setError(`Unsupported file "${invalid.name}". Please upload PDF, DOCX, or TXT files only.`);
-      e.target.value = '';
-      setFiles([]);
-      return;
+
+    if (validNew.length > 0) {
+      setFiles((prev) => {
+        const seen = new Set(prev.map((p) => `${p.name}::${p.size}::${p.lastModified}`));
+        const merged = [...prev];
+        for (const f of validNew) {
+          const key = `${f.name}::${f.size}::${f.lastModified}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(f);
+          }
+        }
+        return merged;
+      });
     }
-    setError('');
-    setFiles(picked);
+
+    if (rejectedMsgs.length > 0) {
+      setError(`Skipped invalid file(s): ${rejectedMsgs.join('; ')}`);
+    } else {
+      setError('');
+    }
+    e.target.value = '';
   };
+
+  const removeSelectedFile = (index) => {
+    setFiles((prev) => prev.filter((_, idx) => idx !== index));
+    setCoveragePlan(null);
+    setCoverageError('');
+  };
+
+  const clearAllSelectedFiles = () => {
+    setFiles([]);
+    setCoveragePlan(null);
+    setCoverageError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const coverageAbortRef = useRef(null);
+
+  const fetchCoveragePlan = async (targetFiles = files, targetQty = quantity, targetDiff = difficulty) => {
+    if (!targetFiles || targetFiles.length === 0) {
+      if (coverageAbortRef.current) coverageAbortRef.current.abort();
+      setCoveragePlan(null);
+      setCoverageError('');
+      return;
+    }
+    if (coverageAbortRef.current) {
+      coverageAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    coverageAbortRef.current = controller;
+    setCoverageLoading(true);
+    setCoverageError('');
+    try {
+      const fd = new FormData();
+      targetFiles.forEach((f) => fd.append('files', f));
+      fd.append('quantity', String(Math.max(1, Math.min(Number(targetQty) || 6, 50))));
+      fd.append('difficulty', targetDiff || 'MIXED');
+      const res = await api.post('/study-materials/coverage-plan', fd, {
+        timeout: 120000,
+        signal: controller.signal
+      });
+      setCoveragePlan(res.data?.data || null);
+    } catch (err) {
+      if (err?.name === 'CanceledError' || err?.message === 'canceled' || controller.signal.aborted) {
+        return;
+      }
+      setCoveragePlan(null);
+      setCoverageError(err.message || 'Unable to compute document coverage plan.');
+    } finally {
+      if (coverageAbortRef.current === controller) {
+        coverageAbortRef.current = null;
+        setCoverageLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (workflowMode !== 'GENERATE' || mode !== 'FILE' || files.length === 0) {
+      if (files.length === 0) {
+        setCoveragePlan(null);
+        setCoverageError('');
+      }
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      fetchCoveragePlan(files, quantity, difficulty);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [workflowMode, mode, files, quantity, difficulty]);
 
   const handleClearSession = () => {
     sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
     setActiveJob(null);
+    setDocStatuses([]);
     setSessionQuestions([]);
     setShowApprovedList(false);
     setMessage('');
@@ -216,7 +324,7 @@ export default function AiQuestionGeneratorPage() {
     const marksNum = Number(marksPerQuestion);
 
     if (mode === 'FILE' && (!files || files.length === 0)) {
-      setError('Please select at least one PDF, DOCX, or TXT file before generating questions.');
+      setError('Please select at least one PDF, DOCX, TXT, or XLSX file before generating questions.');
       return;
     }
     if (mode === 'DRIVE' && (!driveUrl.trim() || !driveUrl.trim().startsWith('http'))) {
@@ -234,14 +342,18 @@ export default function AiQuestionGeneratorPage() {
 
     const effectiveSubject =
       trimmedSubject ||
-      (mode === 'FILE' && files[0]?.name
-        ? files[0].name.replace(/\.(pdf|docx|txt)$/i, '').replace(/[_-]+/g, ' ').trim()
+      (mode === 'FILE' && files.length > 1
+        ? 'Multi-Document Assessment'
+        : mode === 'FILE' && files[0]?.name
+        ? files[0].name.replace(/\.(pdf|pptx|docx|txt|xlsx)$/i, '').replace(/[_-]+/g, ' ').trim()
         : 'General Assessment');
 
     setSubmitting(true);
+    setUploadProgress(5);
     // Immediately clear previous session's questions so stale content can never appear alongside a new upload.
     sessionStorage.removeItem(ACTIVE_JOB_STORAGE_KEY);
     setActiveJob(null);
+    setDocStatuses([]);
     setSessionQuestions([]);
     setShowApprovedList(false);
     setPublishScope('SESSION');
@@ -259,11 +371,21 @@ export default function AiQuestionGeneratorPage() {
         if (selectedTypes.length > 0) fd.append('questionTypes', selectedTypes.join(','));
         if (topics.trim()) fd.append('topics', topics.trim());
 
-        const res = await api.post('/study-materials/upload', fd);
+        const res = await api.post('/study-materials/upload', fd, {
+          timeout: 150000,
+          onUploadProgress: (evt) => {
+            if (evt.total) {
+              setUploadProgress(Math.min(90, Math.round((evt.loaded / evt.total) * 90)));
+            }
+          }
+        });
+        setUploadProgress(100);
         const createdJob = res.data?.data;
         newJobId = createdJob?.id || null;
         const generated = (createdJob?.draftQuestions || []).filter((q) => q.approvalStatus !== 'REJECTED');
         const imgCount = generated.filter((q) => Boolean(q.imageUrl)).length;
+        const extractedDocs = Array.isArray(createdJob?.documents) ? createdJob.documents : [];
+        setDocStatuses(extractedDocs);
 
         if (newJobId) {
           sessionStorage.setItem(ACTIVE_JOB_STORAGE_KEY, String(newJobId));
@@ -273,17 +395,23 @@ export default function AiQuestionGeneratorPage() {
             originalFilename: createdJob.originalFilename,
             subject: createdJob.subject,
             externalJobReference: createdJob.externalJobReference,
-            createdAt: createdJob.createdAt
+            createdAt: createdJob.createdAt,
+            documents: extractedDocs
           });
           setSessionQuestions(generated);
         }
 
+        const uploadedNames = files.map((f) => f.name).join(', ');
         setFiles([]);
+        setCoveragePlan(null);
+        setCoverageError('');
         if (fileInputRef.current) fileInputRef.current.value = '';
         const warningsList = Array.isArray(createdJob?.warnings) ? createdJob.warnings.filter(Boolean) : [];
+        const failedCount = extractedDocs.filter((d) => d.status === 'FAILED').length;
         setMessage(
-          `Generated ${generated.length} draft question(s) from "${createdJob?.originalFilename || files.map((f) => f.name).join(', ')}"` +
+          `Generated ${generated.length} draft question(s) from "${createdJob?.originalFilename || uploadedNames}"` +
             (imgCount > 0 ? ` with ${imgCount} technical diagram(s)` : '') +
+            (failedCount > 0 ? ` (${failedCount} document(s) failed extraction)` : '') +
             '. Review, edit, and approve them below.' +
             (warningsList.length > 0 ? ` Note: ${warningsList.join(' ')}` : '')
         );
@@ -320,6 +448,7 @@ export default function AiQuestionGeneratorPage() {
       await checkAiHealth();
     } finally {
       setSubmitting(false);
+      setUploadProgress(0);
     }
   };
 
@@ -861,25 +990,154 @@ export default function AiQuestionGeneratorPage() {
           </div>
 
           {mode === 'FILE' ? (
-            <div>
-              <label className="text-xs font-medium text-ink-muted">Upload Documents (PDF, DOCX, TXT — Multi-file supported) *</label>
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-medium text-ink-muted">
+                  Upload Study Materials (PDF, PPTX, DOCX, TXT, XLSX — Multiple files supported) *
+                </label>
+                {files.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearAllSelectedFiles}
+                    className="text-[11px] font-semibold text-danger hover:underline inline-flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" /> Clear All ({files.length})
+                  </button>
+                )}
+              </div>
               <input
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.docx,.txt"
+                accept=".pdf,.pptx,.docx,.txt,.xlsx"
                 onChange={handleFileChange}
-                className="enterprise-input mt-1 text-xs"
+                className="enterprise-input text-xs"
               />
-              {files.length > 0 && (
-                <p className="text-xs text-success mt-1.5 font-medium">
-                  Ready to generate from: {files.map((f) => f.name).join(', ')}
+              {files.length > 0 ? (
+                <div className="border border-border rounded-xl divide-y divide-border bg-surface-alt/40 max-h-48 overflow-y-auto">
+                  {files.map((f, idx) => {
+                    const ext = (f.name.split('.').pop() || '').toUpperCase();
+                    return (
+                      <div key={`${f.name}-${f.size}-${f.lastModified}`} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono text-[10px] font-bold shrink-0">
+                            {ext}
+                          </span>
+                          <span className="text-ink font-medium truncate">{f.name}</span>
+                          <span className="text-[11px] text-ink-muted shrink-0">({formatBytes(f.size)})</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeSelectedFile(idx)}
+                          className="p-1 rounded text-ink-muted hover:text-danger hover:bg-red-500/10 shrink-0"
+                          title={`Remove ${f.name}`}
+                          aria-label={`Remove ${f.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-ink-muted">
+                  Select one or more study documents (e.g., Unit 1.pdf, Unit 2.pdf, Notes.docx). You can add files across multiple selections.
                 </p>
               )}
-              {files.length === 0 && (
-                <p className="text-[11px] text-ink-muted mt-1">
-                  Select a PDF, DOCX, or TXT file to generate questions strictly from that document.
-                </p>
+              {files.length > 0 && (
+                <div className="p-3 rounded-xl border border-border bg-surface-alt/50 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-ink">Document Coverage Plan (Before Generation)</p>
+                      <p className="text-[11px] text-ink-muted">
+                        Every eligible document is extracted and allocated independently before generation.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={coverageLoading}
+                      onClick={() => fetchCoveragePlan(files, quantity, difficulty)}
+                      className="btn-secondary text-[11px] py-1 px-2.5 min-h-[28px]"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${coverageLoading ? 'animate-spin' : ''}`} />
+                      {coverageLoading ? 'Analyzing...' : 'Refresh Plan'}
+                    </button>
+                  </div>
+
+                  {coverageError && (
+                    <p className="text-[11px] text-danger">{coverageError}</p>
+                  )}
+
+                  {coveragePlan && Array.isArray(coveragePlan.documents) && (
+                    <div className="overflow-x-auto border border-border rounded-lg bg-surface">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-surface-alt text-ink-muted border-b border-border">
+                          <tr>
+                            <th className="py-1.5 px-2.5 font-semibold">Document</th>
+                            <th className="py-1.5 px-2 font-semibold">Status</th>
+                            <th className="py-1.5 px-2 font-semibold">Content</th>
+                            <th className="py-1.5 px-2 font-semibold">Identified Topics</th>
+                            <th className="py-1.5 px-2.5 font-semibold text-right">Planned</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border">
+                          {coveragePlan.documents.map((doc, idx) => {
+                            const failed = String(doc.status || '').toUpperCase() === 'FAILED';
+                            return (
+                              <tr key={`${doc.docId || doc.filename}-${idx}`}>
+                                <td className="py-1.5 px-2.5 font-medium text-ink max-w-[180px] truncate" title={doc.filename}>
+                                  {doc.filename}
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                                      failed ? 'bg-red-500/10 text-danger' : 'bg-emerald-500/10 text-success'
+                                    }`}
+                                  >
+                                    {failed ? 'Failed' : 'Eligible'}
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-2 text-ink-muted whitespace-nowrap">
+                                  {failed ? (
+                                    <span className="text-danger">{doc.error || 'Unreadable'}</span>
+                                  ) : (
+                                    `${doc.pages || 1}p · ${doc.wordCount || 0}w · ${doc.chunkCount || 1}c`
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2 text-ink-muted max-w-[200px] truncate" title={(doc.topics || []).join(', ')}>
+                                  {failed ? '—' : ((doc.topics || []).slice(0, 3).join(', ') || 'Core Concepts')}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right font-semibold tabular-nums text-ink">
+                                  {failed ? 0 : (doc.plannedQuestions ?? 0)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {Array.isArray(coveragePlan?.warnings) && coveragePlan.warnings.length > 0 && (
+                    <ul className="text-[11px] text-warning space-y-0.5 list-disc pl-4">
+                      {coveragePlan.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {submitting && (
+                <div className="space-y-1 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-ink font-medium">Uploading &amp; extracting study materials...</span>
+                    <span className="tabular-nums text-ink-muted">{uploadProgress}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-border rounded-full overflow-hidden">
+                    <div className="h-full bg-accent transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
+                  </div>
+                </div>
               )}
             </div>
           ) : (
@@ -953,6 +1211,60 @@ export default function AiQuestionGeneratorPage() {
           </div>
         </div>
 
+        {docStatuses.length > 0 && (
+          <div className="px-5 py-3 border-b border-border bg-surface-alt/40 space-y-2 text-xs">
+            <p className="font-semibold text-ink">
+              Document Coverage &amp; Extraction ({docStatuses.filter((d) => String(d.status || '').toUpperCase() !== 'FAILED').length}/{docStatuses.length} extracted)
+            </p>
+            <div className="overflow-x-auto border border-border rounded-lg bg-surface">
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-surface-alt text-ink-muted border-b border-border">
+                  <tr>
+                    <th className="py-1.5 px-2.5 font-semibold">Source File</th>
+                    <th className="py-1.5 px-2 font-semibold">Status</th>
+                    <th className="py-1.5 px-2 font-semibold">Topics</th>
+                    <th className="py-1.5 px-2 font-semibold text-right">Planned</th>
+                    <th className="py-1.5 px-2.5 font-semibold text-right">Generated</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {docStatuses.map((doc, i) => {
+                    const failed = String(doc.status || '').toUpperCase() === 'FAILED';
+                    const planned = doc.plannedQuestions ?? null;
+                    const generated = doc.generatedQuestions ?? 0;
+                    return (
+                      <tr key={`${doc.docId || doc.filename}-${i}`}>
+                        <td className="py-1.5 px-2.5 font-medium text-ink max-w-[220px] truncate" title={doc.filename}>
+                          {doc.filename}
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              failed ? 'bg-red-500/10 text-danger' : 'bg-emerald-500/10 text-success'
+                            }`}
+                          >
+                            {failed ? <X className="w-2.5 h-2.5" /> : <CheckCircle2 className="w-2.5 h-2.5" />}
+                            {failed ? 'Failed' : 'Extracted'}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-ink-muted max-w-[220px] truncate" title={failed ? (doc.error || '') : ((doc.topics || []).join(', ') || doc.note || '')}>
+                          {failed ? (doc.error || 'Extraction failed') : ((doc.topics || []).slice(0, 3).join(', ') || 'Core Concepts')}
+                        </td>
+                        <td className="py-1.5 px-2 text-right tabular-nums text-ink-muted">
+                          {failed || planned === null ? '—' : planned}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right font-semibold tabular-nums text-ink">
+                          {failed ? 0 : generated}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         <div className="divide-y divide-border">
           {submitting ? (
             <div className="p-6 text-sm text-ink-muted flex items-center gap-2">
@@ -987,6 +1299,15 @@ export default function AiQuestionGeneratorPage() {
                       </span>
                       <StatusBadge status={q.difficulty} />
                       <StatusBadge status="PENDING_REVIEW" label="DRAFT" />
+                      {q.sourceDocumentName && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] font-medium truncate max-w-[220px]"
+                          title={`Source document: ${q.sourceDocumentName}${q.sourceChunkRef ? ` (${q.sourceChunkRef})` : ''}${q.sourceTopic ? ` • Topic: ${q.sourceTopic}` : ''} — hidden from students`}
+                        >
+                          Source: {q.sourceDocumentName}
+                          {q.sourceChunkRef ? ` (${q.sourceChunkRef})` : ''}
+                        </span>
+                      )}
                       {!valid && (
                         <StatusBadge status="REJECTED" label="INVALID" />
                       )}
@@ -1231,7 +1552,7 @@ export default function AiQuestionGeneratorPage() {
         </div>
 
         {showApprovedList && (
-          <div className="divide-y divide-border">
+        <div className="divide-y divide-border">
             {publishableApproved.length === 0 ? (
               <p className="p-5 text-xs text-ink-muted">No approved questions in this view yet.</p>
             ) : (
@@ -1285,6 +1606,12 @@ export default function AiQuestionGeneratorPage() {
               <span className="font-semibold text-ink">{previewQuestion.subject} &bull; {previewQuestion.topic}</span>
               <StatusBadge status={previewQuestion.difficulty} />
               <span className="font-semibold text-accent">{previewQuestion.marks} Marks</span>
+              {previewQuestion.sourceDocumentName && (
+                <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] font-medium">
+                  Source: {previewQuestion.sourceDocumentName}
+                  {previewQuestion.sourceChunkRef ? ` (${previewQuestion.sourceChunkRef})` : ''}
+                </span>
+              )}
             </div>
             <MathText text={previewQuestion.questionText} className="text-sm font-medium text-ink leading-relaxed" />
             {previewQuestion.imageUrl && (

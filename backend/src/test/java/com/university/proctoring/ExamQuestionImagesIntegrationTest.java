@@ -232,7 +232,8 @@ class ExamQuestionImagesIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andDo(res -> {
@@ -241,17 +242,25 @@ class ExamQuestionImagesIntegrationTest {
                     JsonNode qs = data.path("questions");
                     assertThat(qs.size()).isEqualTo(3);
 
-                    assertThat(qs.get(0).path("questionId").asLong()).isEqualTo(q2Id);
-                    assertThat(qs.get(0).path("imageUrl").asText()).startsWith("/api/questions/" + q2Id + "/image");
-                    assertThat(qs.get(0).path("options").get(0).has("isCorrect")).isFalse();
+                    // Student attempt receives the exact same 3 questions (order may be randomized per attempt)
+                    // with intact image associations and without leaking correct answers.
+                    java.util.Map<Long, JsonNode> byId = new java.util.HashMap<>();
+                    for (JsonNode qNode : qs) {
+                        byId.put(qNode.path("questionId").asLong(), qNode);
+                    }
+                    assertThat(byId.keySet()).containsExactlyInAnyOrder(q1Id, q2Id, q3Id);
 
-                    assertThat(qs.get(1).path("questionId").asLong()).isEqualTo(q1Id);
-                    assertThat(qs.get(1).path("imageUrl").asText()).startsWith("/api/questions/" + q1Id + "/image");
-                    assertThat(qs.get(1).path("options").get(0).has("isCorrect")).isFalse();
+                    JsonNode q2Node = byId.get(q2Id);
+                    assertThat(q2Node.path("imageUrl").asText()).startsWith("/api/questions/" + q2Id + "/image");
+                    assertThat(q2Node.path("options").get(0).has("isCorrect")).isFalse();
 
-                    assertThat(qs.get(2).path("questionId").asLong()).isEqualTo(q3Id);
-                    assertThat(qs.get(2).path("imageUrl").isNull()).isTrue();
-                    assertThat(qs.get(2).has("expectedAnswer")).isFalse();
+                    JsonNode q1Node = byId.get(q1Id);
+                    assertThat(q1Node.path("imageUrl").asText()).startsWith("/api/questions/" + q1Id + "/image");
+                    assertThat(q1Node.path("options").get(0).has("isCorrect")).isFalse();
+
+                    JsonNode q3Node = byId.get(q3Id);
+                    assertThat(q3Node.path("imageUrl").isNull()).isTrue();
+                    assertThat(q3Node.has("expectedAnswer")).isFalse();
 
                     // Fetch both images as eligible student
                     mockMvc.perform(get("/api/questions/" + q1Id + "/image").header("Authorization", diyaToken))
@@ -262,7 +271,7 @@ class ExamQuestionImagesIntegrationTest {
                             .andExpect(content().contentType(MediaType.IMAGE_JPEG));
 
                     // Save answer for q1 and submit exam
-                    Long q1OptA = qs.get(1).path("options").get(0).path("id").asLong();
+                    Long q1OptA = q1Node.path("options").get(0).path("id").asLong();
                     mockMvc.perform(put("/api/exam-attempts/" + attemptId + "/answer")
                                     .header("Authorization", diyaToken)
                                     .contentType(MediaType.APPLICATION_JSON)

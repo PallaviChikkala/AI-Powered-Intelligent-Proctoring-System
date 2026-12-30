@@ -1,9 +1,7 @@
 package com.university.proctoring;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.university.proctoring.entity.ExamAttempt;
-import com.university.proctoring.entity.Examination;
 import com.university.proctoring.entity.UserAccount;
 import com.university.proctoring.entity.enums.ExamStatus;
 import com.university.proctoring.repository.ExamAttemptRepository;
@@ -25,18 +23,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+/**
+ * Verifies browser-independent exam entry, health ping, battery snapshots,
+ * and network connectivity interruption/reconnection telemetry without any
+ * external Safe Exam Browser software, headers, or configuration hashes.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("h2")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
-class SebAndDeviceTelemetryIntegrationTest {
-
-    private static final String VALID_SEB_HASH = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+class DeviceTelemetryIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
@@ -50,7 +50,7 @@ class SebAndDeviceTelemetryIntegrationTest {
     }
 
     @Test
-    void verifiesSebModeConfigPingBatteryAndNetworkTelemetryEndToEnd() throws Exception {
+    void verifiesBrowserIndependentPingBatteryAndNetworkTelemetryEndToEnd() throws Exception {
         UserAccount officer = userAccountRepository.findByEmailIgnoreCase("tap@nitandhra.ac.in").orElseThrow();
         UserAccount student = userAccountRepository.findAll().stream()
                 .filter(u -> u.getStudentId() != null && Boolean.TRUE.equals(u.getActive()))
@@ -64,22 +64,22 @@ class SebAndDeviceTelemetryIntegrationTest {
                 .andExpect(jsonPath("$.data.ok").value(true))
                 .andExpect(jsonPath("$.data.serverNow").isNotEmpty());
 
-        // 2. Create an approved question and a SEB-protected active examination
+        // 2. Create an approved question and an active standard browser examination
         MvcResult qRes = mockMvc.perform(post("/api/questions")
                         .header("Authorization", officerAuth)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "subject", "Computer Science",
-                                "topic", "Security",
+                                "topic", "Browser Monitoring",
                                 "difficulty", "EASY",
                                 "questionType", "MCQ",
                                 "sourceType", "MANUAL",
                                 "approvalStatus", "APPROVED",
-                                "questionText", "Which header verifies Safe Exam Browser config integrity?",
+                                "questionText", "Which browser event fires when a candidate switches tabs?",
                                 "marks", 4,
                                 "options", List.of(
-                                        Map.of("optionLabel", "A", "optionText", "X-SafeExamBrowser-ConfigKeyHash", "isCorrect", true, "sortOrder", 0),
-                                        Map.of("optionLabel", "B", "optionText", "Accept-Language", "isCorrect", false, "sortOrder", 1)
+                                        Map.of("optionLabel", "A", "optionText", "visibilitychange", "isCorrect", true, "sortOrder", 0),
+                                        Map.of("optionLabel", "B", "optionText", "loadstart", "isCorrect", false, "sortOrder", 1)
                                 )
                         ))))
                 .andExpect(status().isCreated())
@@ -88,10 +88,10 @@ class SebAndDeviceTelemetryIntegrationTest {
 
         LocalDateTime now = LocalDateTime.now();
         Map<String, Object> examReq = new LinkedHashMap<>();
-        examReq.put("examCode", "SEB-LOCK-1");
-        examReq.put("title", "SEB Protected Exam");
-        examReq.put("description", "Requires Safe Exam Browser");
-        examReq.put("instructions", "Do not leave exam");
+        examReq.put("examCode", "TELEM-BROWSER-1");
+        examReq.put("title", "Browser Device Telemetry Exam");
+        examReq.put("description", "Standard web browser examination with battery and network telemetry");
+        examReq.put("instructions", "Remain in fullscreen mode throughout the examination.");
         examReq.put("departmentScope", "ALL");
         examReq.put("subject", "Computer Science");
         examReq.put("durationMinutes", 30);
@@ -104,7 +104,6 @@ class SebAndDeviceTelemetryIntegrationTest {
         examReq.put("requireCamera", false);
         examReq.put("requireMicrophone", false);
         examReq.put("requireScreenShare", false);
-        examReq.put("requireSafeExamBrowser", true);
         examReq.put("releaseResultsAutomatically", true);
         examReq.put("eligibilityFilterJson", "{}");
         examReq.put("questionIds", List.of(qId));
@@ -121,55 +120,35 @@ class SebAndDeviceTelemetryIntegrationTest {
                 .andExpect(status().isOk());
         assertEquals(ExamStatus.ACTIVE, examinationRepository.findById(examId).orElseThrow().getStatus());
 
-        // 3. Download .seb config (authenticated) and verify critical lockdown flags + correct readiness route
-        MvcResult cfgRes = mockMvc.perform(get("/api/seb/config/" + examId)
-                        .header("Authorization", studentAuth))
-                .andExpect(status().isOk())
-                .andReturn();
-        String xml = cfgRes.getResponse().getContentAsString();
-        assertTrue(xml.contains("/student/readiness/" + examId));
-        assertTrue(xml.contains("<key>allowScreenSharing</key>"));
-        assertTrue(xml.contains("<key>enableAltTab</key>"));
-        assertTrue(xml.contains("<key>enableRightMouse</key>"));
-        assertTrue(xml.contains("<key>browserWindowAllowReload</key>"));
-
-        // 4. SEB status honestly reports BROWSER_MONITORED without official SEB header
-        mockMvc.perform(get("/api/seb/status/" + examId).header("Authorization", studentAuth))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.sebVerified").value(false))
-                .andExpect(jsonPath("$.data.launchMode").value("BROWSER_MONITORED"))
-                .andExpect(jsonPath("$.data.browserOnlyLimitations", not(empty())));
-
-        // 5. Starting a SEB-required exam without header is rejected server-side (403)
+        // 3. Starting without instructions agreement must still be rejected (400)
         mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", studentAuth)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
-                                "studentId", student.getStudentId()
+                                "studentId", student.getStudentId(),
+                                "instructionsAgreed", false
                         ))))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isBadRequest());
 
-        // 6. Starting with valid SEB header succeeds and stores start battery snapshot
+        // 4. Starting from a regular browser (NO SEB headers) after agreeing to instructions succeeds
         MvcResult startRes = mockMvc.perform(post("/api/exam-attempts/start")
                         .header("Authorization", studentAuth)
-                        .header("X-SafeExamBrowser-ConfigKeyHash", VALID_SEB_HASH)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", examId,
                                 "studentId", student.getStudentId(),
+                                "instructionsAgreed", true,
                                 "batteryPercent", 85,
                                 "batteryCharging", true,
                                 "batteryApiAvailable", true
                         ))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.sebVerified").value(true))
-                .andExpect(jsonPath("$.data.sebMode").value("SEB_VERIFIED"))
                 .andExpect(jsonPath("$.data.batteryStartPercent").value(85))
                 .andReturn();
         long attemptId = objectMapper.readTree(startRes.getResponse().getContentAsString()).path("data").path("attemptId").asLong();
 
-        // 7. Send battery + connectivity interruption & reconnection telemetry
+        // 5. Send battery + connectivity interruption & reconnection telemetry
         mockMvc.perform(patch("/api/exam-attempts/" + attemptId + "/telemetry")
                         .header("Authorization", studentAuth)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -196,14 +175,12 @@ class SebAndDeviceTelemetryIntegrationTest {
                         ))))
                 .andExpect(status().isOk());
 
-        // 8. Submit and confirm batteryEndPercent & interruption count persisted cleanly
+        // 6. Submit and confirm batteryEndPercent & interruption count persisted cleanly
         mockMvc.perform(post("/api/exam-attempts/" + attemptId + "/submit")
                         .header("Authorization", studentAuth))
                 .andExpect(status().isOk());
 
         ExamAttempt saved = attemptRepository.findById(attemptId).orElseThrow();
-        assertTrue(saved.getSebVerified());
-        assertEquals("SEB_VERIFIED", saved.getSebMode());
         assertEquals(85, saved.getBatteryStartPercent());
         assertEquals(16, saved.getBatteryEndPercent());
         assertEquals(1, saved.getConnectionInterruptionsCount());

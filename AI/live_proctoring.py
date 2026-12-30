@@ -127,6 +127,7 @@ class _SessionState:
     last_adj_yaw: float = 0.0
     last_turn_dir: Optional[str] = None
     last_turn_seen_at: Optional[float] = None
+    center_clear_frames: int = 0
     # Per-session personalized neutral calibration (gaze + head pose baseline)
     gaze_calib_x_samples: List[float] = field(default_factory=list)
     gaze_calib_y_samples: List[float] = field(default_factory=list)
@@ -421,9 +422,9 @@ class LiveProctoringEngine:
         self,
         face_missing_threshold_sec: float = 3.5,
         gaze_away_threshold_sec: float = 2.0,
-        head_pose_threshold_sec: float = 1.5,
+        head_pose_threshold_sec: float = 0.40,
         event_cooldown_sec: float = 18.0,
-        incident_reset_sec: float = 1.5,
+        incident_reset_sec: float = 0.6,
         phone_min_confidence: float = 0.44,
         phone_high_confidence: float = 0.62,
         phone_cross_model_primary_min: float = 0.35,
@@ -440,7 +441,7 @@ class LiveProctoringEngine:
         phone_min_area_ratio: float = 0.0085,
         phone_crops_per_cycle: int = 2,
         phone_diagnostics: Optional[bool] = None,
-        yaw_threshold_deg: float = 22.0,
+        yaw_threshold_deg: float = 15.0,
         pitch_up_threshold_deg: float = -25.0,
         pitch_down_threshold_deg: float = 36.0,
         roll_threshold_deg: float = 50.0,
@@ -491,6 +492,7 @@ class LiveProctoringEngine:
         self._gaze_config = EyeGazeConfig(min_eye_width_px=8.0, blink_ear_threshold=0.15)
 
         self._lock = threading.Lock()
+        self._pose_lock = threading.Lock()
         self._sessions: Dict[str, _SessionState] = {}
         self._closed_attempts: Set[str] = set()
         self._face_landmarker: Optional[Any] = None
@@ -1238,9 +1240,9 @@ class LiveProctoringEngine:
                                 state.pose_calib_pitch_samples.append(state.smoothed_pitch)
                                 state.pose_calib_roll_samples.append(state.smoothed_roll)
                                 if len(state.pose_calib_yaw_samples) >= self.gaze_calib_required_frames:
-                                    state.pose_neutral_yaw = float(max(-8.0, min(8.0, np.median(state.pose_calib_yaw_samples))))
-                                    state.pose_neutral_pitch = float(max(-10.0, min(14.0, np.median(state.pose_calib_pitch_samples))))
-                                    state.pose_neutral_roll = float(max(-8.0, min(8.0, np.median(state.pose_calib_roll_samples))))
+                                    state.pose_neutral_yaw = float(max(-14.0, min(14.0, np.median(state.pose_calib_yaw_samples))))
+                                    state.pose_neutral_pitch = float(max(-12.0, min(16.0, np.median(state.pose_calib_pitch_samples))))
+                                    state.pose_neutral_roll = float(max(-10.0, min(10.0, np.median(state.pose_calib_roll_samples))))
                                     state.pose_calibrated = True
 
                             adj_yaw = state.smoothed_yaw - state.pose_neutral_yaw
@@ -1248,16 +1250,22 @@ class LiveProctoringEngine:
                             adj_roll = state.smoothed_roll - state.pose_neutral_roll
                             state.last_adj_yaw = adj_yaw
                             if abs(raw_adj_yaw) < 12.0:
-                                # Immediately release stale decayed turn timers once raw angle is centered
-                                state.movement_since.pop("TURN_LEFT", None)
-                                state.movement_since.pop("TURN_RIGHT", None)
-                                state.active_movement_keys.discard("TURN_LEFT")
-                                state.active_movement_keys.discard("TURN_RIGHT")
-                                state.last_turn_dir = None
-                                state.last_turn_seen_at = None
+                                # Require 2 consecutive centered frames before resetting a sustained turn timer
+                                # so a single noisy landmark frame never drops a genuine head turn, while real
+                                # returns to center still release promptly.
+                                state.center_clear_frames += 1
+                                if state.center_clear_frames >= 2:
+                                    state.movement_since.pop("TURN_LEFT", None)
+                                    state.movement_since.pop("TURN_RIGHT", None)
+                                    state.active_movement_keys.discard("TURN_LEFT")
+                                    state.active_movement_keys.discard("TURN_RIGHT")
+                                    state.last_turn_dir = None
+                                    state.last_turn_seen_at = None
+                            else:
+                                state.center_clear_frames = 0
                             # Relax yaw only slightly while genuinely leaning downward for rough work
                             effective_yaw_threshold = (
-                                self.yaw_threshold_deg + 5.0
+                                self.yaw_threshold_deg + 2.0
                                 if (self.allow_downward_rough_work and adj_pitch >= 12.0)
                                 else self.yaw_threshold_deg
                             )
@@ -1281,9 +1289,13 @@ class LiveProctoringEngine:
                             elif abs(raw_adj_yaw) < 14.0:
                                 state.last_turn_dir = None
                                 state.last_turn_seen_at = None
-                        gaze_dir, gaze_info = self._evaluate_eye_gaze(
-                            state, faces[0], frame_w, frame_h, head_pose_info, now
-                        )
+                        try:
+                            gaze_dir, gaze_info = self._evaluate_eye_gaze(
+                                state, faces[0], frame_w, frame_h, head_pose_info, now
+                            )
+                        except Exception as gaze_exc:
+                            gaze_dir = "UNKNOWN"
+                            gaze_info = {"status": "UNAVAILABLE", "calibrated": False, "reason": str(gaze_exc)}
                 except Exception as exc:
                     self._init_error = f"Face detection error: {exc}"
                     head_pose_reason = f"Face detection inference error: {exc}"
@@ -1307,47 +1319,53 @@ class LiveProctoringEngine:
             has_yolo = self._yolo_detector is not None and self._yolo_detector.available
 
             if has_ed or has_yolo:
-                try:
-                    raw_phones: List[Any] = []
-                    yolo_phones: List[Any] = []
-                    det_diag: Optional[Dict[str, Any]] = None
-                    ed_persons = face_count
-                    yolo_persons = 0
-                    tracking_recent = (
-                        state.phone_last_seen_at is not None
-                        and (now - state.phone_last_seen_at) <= self.phone_tracking_window_sec
-                    )
+                raw_phones: List[Any] = []
+                yolo_phones: List[Any] = []
+                det_diag: Optional[Dict[str, Any]] = None
+                ed_persons = face_count
+                yolo_persons = 0
+                yolo_failed = False
+                ed_failed = False
+                detector_err_msgs: List[str] = []
+                tracking_recent = (
+                    state.phone_last_seen_at is not None
+                    and (now - state.phone_last_seen_at) <= self.phone_tracking_window_sec
+                )
 
-                    # 1. Run fast YOLOv8n full-frame first (~250-320ms on CPU)
-                    yolo_strong_hit = False
-                    if has_yolo:
-                        t_yolo = time.perf_counter()
+                # 1. Run fast YOLOv8n full-frame independently (failure NEVER disables EfficientDet or FaceLandmarker)
+                yolo_strong_hit = False
+                if has_yolo:
+                    t_yolo = time.perf_counter()
+                    try:
                         y_phones, y_persons = self._yolo_detector.detect_region(
                             rgb, crop_box=None, method="yolo-full"
                         )
-                        yolo_ms = round((time.perf_counter() - t_yolo) * 1000.0, 1)
                         yolo_phones = list(y_phones)
                         yolo_persons = len(y_persons)
                         yolo_strong_hit = any(
                             p.score >= self.phone_high_confidence for p in yolo_phones
                         )
+                    except Exception as y_exc:
+                        yolo_failed = True
+                        detector_err_msgs.append(f"YOLOv8n error: {y_exc}")
+                    finally:
+                        yolo_ms = round((time.perf_counter() - t_yolo) * 1000.0, 1)
 
-                    # 2. Run EfficientDet-Lite2 when YOLO didn't already confirm high-confidence:
-                    #    - always when YOLO found a candidate phone (enables instant dual-model agreement!)
-                    #    - always when tracking a recent phone or checking extreme profile turn (face_count==0)
-                    #    - otherwise on alternating frames to cut average CPU load ~50% with prompt recall
-                    need_ed = has_ed and (
-                        not yolo_strong_hit
-                        and (
-                            not has_yolo
-                            or bool(yolo_phones)
-                            or tracking_recent
-                            or face_count == 0
-                            or (state.frame_index % 2) == 1
-                        )
+                # 2. Run EfficientDet-Lite2 independently when YOLO didn't already confirm high-confidence
+                need_ed = has_ed and (
+                    not yolo_strong_hit
+                    and (
+                        not has_yolo
+                        or yolo_failed
+                        or bool(yolo_phones)
+                        or tracking_recent
+                        or face_count == 0
+                        or (state.frame_index % 2) == 1
                     )
-                    if need_ed:
-                        t_ed = time.perf_counter()
+                )
+                if need_ed:
+                    t_ed = time.perf_counter()
+                    try:
                         if self._using_lite2:
                             ed_objs = self._supporting_monitor._shared.detect(rgb, timestamp_ms=ts_ms)
                             ed_persons = len(self._supporting_monitor.person_detector.filter_persons(ed_objs))
@@ -1379,13 +1397,18 @@ class LiveProctoringEngine:
                             ed_persons = int(ev.get("person_count", face_count))
                             raw_phones = list(ev.get("phone_detections") or ev.get("phones") or [])
                             det_diag = ev.get("diagnostics") if self.phone_diagnostics else None
+                    except Exception as e_exc:
+                        ed_failed = True
+                        detector_err_msgs.append(f"EfficientDet error: {e_exc}")
+                    finally:
                         ed_ms = round((time.perf_counter() - t_ed) * 1000.0, 1)
 
-                    # 3. Only run one rotating edge crop if NO phone candidate was seen and on every 3rd clear frame
-                    if has_yolo and not yolo_phones and not raw_phones and (state.frame_index % 3) == 0:
-                        h_f, w_f = rgb.shape[:2]
-                        if w_f >= 240 and h_f >= 200:
-                            t_edge = time.perf_counter()
+                # 3. Only run one rotating edge crop if YOLO is healthy, no candidate seen, and every 3rd clear frame
+                if has_yolo and not yolo_failed and not yolo_phones and not raw_phones and (state.frame_index % 3) == 0:
+                    h_f, w_f = rgb.shape[:2]
+                    if w_f >= 240 and h_f >= 200:
+                        t_edge = time.perf_counter()
+                        try:
                             crop_w = int(round(w_f * 0.58))
                             edge_boxes = [
                                 (0, 0, crop_w, h_f),
@@ -1397,28 +1420,42 @@ class LiveProctoringEngine:
                             edge_phones, _ = self._yolo_detector.detect_region(
                                 rgb, crop_box=edge_boxes[eidx], method="yolo-edge", crop_index=eidx
                             )
-                            yolo_ms = round(yolo_ms + (time.perf_counter() - t_edge) * 1000.0, 1)
                             yolo_phones.extend(edge_phones)
+                        except Exception as edge_exc:
+                            detector_err_msgs.append(f"YOLOv8n edge error: {edge_exc}")
+                        finally:
+                            yolo_ms = round(yolo_ms + (time.perf_counter() - t_edge) * 1000.0, 1)
 
-                    person_count = max(face_count, ed_persons, yolo_persons)
-                    additional_person_detected = person_count > 1 or face_count > 1
-                    phone_result = self._update_phone_state(
-                        state,
-                        raw_phones,
-                        now,
-                        (frame_h, frame_w),
-                        detector_diagnostics=det_diag,
-                        secondary_phones=yolo_phones,
-                    )
-                except Exception as exc:
-                    self._init_error = f"Object detector error: {exc}"
+                all_obj_failed = ((not has_yolo or yolo_failed) and (not has_ed or ed_failed))
+                if all_obj_failed:
+                    err_summary = "; ".join(detector_err_msgs) or "All object detectors failed."
                     phone_result = {
                         "phoneDetected": False,
                         "phoneConfidence": None,
                         "phoneBoundingBox": None,
                         "detectionStatus": "UNAVAILABLE",
-                        "reason": f"Object detector inference error: {exc}",
+                        "reason": err_summary,
                     }
+                else:
+                    person_count = max(face_count, ed_persons, yolo_persons)
+                    additional_person_detected = person_count > 1 or face_count > 1
+                    try:
+                        phone_result = self._update_phone_state(
+                            state,
+                            raw_phones,
+                            now,
+                            (frame_h, frame_w),
+                            detector_diagnostics=det_diag,
+                            secondary_phones=yolo_phones,
+                        )
+                    except Exception as state_exc:
+                        phone_result = {
+                            "phoneDetected": False,
+                            "phoneConfidence": None,
+                            "phoneBoundingBox": None,
+                            "detectionStatus": "UNAVAILABLE",
+                            "reason": f"Phone state update error: {state_exc}",
+                        }
 
             # Detect extreme 90° profile head turn when FaceLandmarker loses frontal landmarks while person is still seated
             profile_turn_inferred = False
@@ -1814,11 +1851,245 @@ class LiveProctoringEngine:
                 ev_obj["evidenceBase64"] = ev_b64
         return response_payload
 
+    def analyze_pose_fast(
+        self,
+        attempt_id: str,
+        image_bytes: bytes,
+    ) -> Dict[str, Any]:
+        """Ultra-fast head-pose + multi-face detector (~15-25 ms CPU).
+
+        Uses a dedicated `_pose_lock` so left/right head-turn and multi-face warnings
+        NEVER block behind slower YOLOv8n / EfficientDet-Lite2 object inference.
+        """
+        t_start = time.perf_counter()
+        aid = str(attempt_id)
+        if aid in self._closed_attempts:
+            return {"ok": False, "monitoringStopped": True, "attemptId": aid, "events": [], "immediateAlerts": []}
+
+        arr = np.frombuffer(image_bytes, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            return {"ok": False, "error": "Unable to decode frame", "events": [], "immediateAlerts": []}
+
+        frame_h, frame_w = bgr.shape[:2]
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        now = time.monotonic()
+        events: List[Dict[str, Any]] = []
+        immediate_alerts: List[Dict[str, Any]] = []
+        pending_evidence: List[Tuple[Dict[str, Any], str]] = []
+
+        with self._pose_lock:
+            if not self._initialized:
+                with self._lock:
+                    self._ensure_models()
+            if self._face_landmarker is None:
+                return {
+                    "ok": False,
+                    "attemptId": aid,
+                    "headPoseDirection": "UNKNOWN",
+                    "faceCount": 0,
+                    "events": [],
+                    "immediateAlerts": [],
+                    "error": "FaceLandmarker unavailable",
+                }
+            state = self._sessions.setdefault(aid, _SessionState(attempt_id=aid))
+            try:
+                mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                res = self._face_landmarker.detect(mp_img)
+                raw_faces = res.face_landmarks if res and res.face_landmarks else []
+                faces = _deduplicate_distinct_faces(raw_faces, frame_w, frame_h)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "attemptId": aid,
+                    "headPoseDirection": "UNKNOWN",
+                    "faceCount": 0,
+                    "events": [],
+                    "immediateAlerts": [],
+                    "error": str(exc),
+                }
+
+            face_count = len(faces)
+            face_status = "NO_FACE" if face_count == 0 else ("MULTIPLE_FACES" if face_count > 1 else "SINGLE_FACE")
+            head_pose_info: Dict[str, Any] = {
+                "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
+                "headTurnLeft": False, "headTurnRight": False,
+                "headTiltLeft": False, "headTiltRight": False,
+                "lookingUp": False, "lookingDown": False,
+                "direction": "UNKNOWN",
+                "detectionStatus": "NO_FACE" if face_count == 0 else "DETECTED",
+            }
+            head_pose_alert_active = False
+
+            if face_count >= 1:
+                raw_pose = estimate_head_pose_angles(faces[0], frame_w, frame_h)
+                if raw_pose["ok"]:
+                    raw_adj_yaw = raw_pose["yaw"] - state.pose_neutral_yaw
+                    alpha = 0.90 if abs(raw_adj_yaw) < 10.0 else max(0.78, self.pose_ema_alpha)
+                    state.smoothed_yaw = raw_pose["yaw"] if state.smoothed_yaw is None else (
+                        alpha * raw_pose["yaw"] + (1.0 - alpha) * state.smoothed_yaw
+                    )
+                    state.smoothed_pitch = raw_pose["pitch"] if state.smoothed_pitch is None else (
+                        alpha * raw_pose["pitch"] + (1.0 - alpha) * state.smoothed_pitch
+                    )
+                    state.smoothed_roll = raw_pose["roll"] if state.smoothed_roll is None else (
+                        alpha * raw_pose["roll"] + (1.0 - alpha) * state.smoothed_roll
+                    )
+                    if (
+                        not state.pose_calibrated
+                        and abs(state.smoothed_yaw) <= 14.0
+                        and -12.0 <= state.smoothed_pitch <= 18.0
+                        and abs(state.smoothed_roll) <= 14.0
+                    ):
+                        state.pose_calib_yaw_samples.append(state.smoothed_yaw)
+                        state.pose_calib_pitch_samples.append(state.smoothed_pitch)
+                        state.pose_calib_roll_samples.append(state.smoothed_roll)
+                        if len(state.pose_calib_yaw_samples) >= self.gaze_calib_required_frames:
+                            state.pose_neutral_yaw = float(max(-14.0, min(14.0, np.median(state.pose_calib_yaw_samples))))
+                            state.pose_neutral_pitch = float(max(-12.0, min(16.0, np.median(state.pose_calib_pitch_samples))))
+                            state.pose_neutral_roll = float(max(-10.0, min(10.0, np.median(state.pose_calib_roll_samples))))
+                            state.pose_calibrated = True
+
+                    adj_yaw = state.smoothed_yaw - state.pose_neutral_yaw
+                    adj_pitch = state.smoothed_pitch - state.pose_neutral_pitch
+                    adj_roll = state.smoothed_roll - state.pose_neutral_roll
+                    state.last_adj_yaw = adj_yaw
+                    if abs(raw_adj_yaw) < 10.0:
+                        state.center_clear_frames += 1
+                        if state.center_clear_frames >= 2:
+                            state.movement_since.pop("TURN_LEFT", None)
+                            state.movement_since.pop("TURN_RIGHT", None)
+                            state.active_movement_keys.discard("TURN_LEFT")
+                            state.active_movement_keys.discard("TURN_RIGHT")
+                            state.last_turn_dir = None
+                            state.last_turn_seen_at = None
+                    else:
+                        state.center_clear_frames = 0
+
+                    eff_yaw_thr = self.yaw_threshold_deg + 2.0 if (self.allow_downward_rough_work and adj_pitch >= 12.0) else self.yaw_threshold_deg
+                    head_pose_info = classify_head_pose(
+                        adj_yaw,
+                        adj_pitch,
+                        adj_roll,
+                        yaw_threshold=eff_yaw_thr,
+                        pitch_up_threshold=self.pitch_up_threshold_deg,
+                        pitch_down_threshold=self.pitch_down_threshold_deg,
+                        roll_threshold=self.roll_threshold_deg,
+                        active_keys=state.active_movement_keys,
+                        hysteresis_deg=4.0,
+                    )
+                    if head_pose_info["headTurnLeft"]:
+                        state.last_turn_dir = "LEFT"
+                        state.last_turn_seen_at = now
+                    elif head_pose_info["headTurnRight"]:
+                        state.last_turn_dir = "RIGHT"
+                        state.last_turn_seen_at = now
+
+                    if face_count == 1:
+                        active_m: List[Tuple[str, str, str, str]] = []
+                        if head_pose_info["headTurnLeft"]:
+                            active_m.append(("TURN_LEFT", "PROLONGED_LOOKING_LEFT", "HEAD_POSE", f"Head turned LEFT (yaw={head_pose_info['yaw']}°)"))
+                        elif head_pose_info["headTurnRight"]:
+                            active_m.append(("TURN_RIGHT", "PROLONGED_LOOKING_RIGHT", "HEAD_POSE", f"Head turned RIGHT (yaw={head_pose_info['yaw']}°)"))
+                        active_keys = {k for k, _, _, _ in active_m}
+                        for mk in ("TURN_LEFT", "TURN_RIGHT"):
+                            if mk not in active_keys:
+                                if mk not in state.active_movement_keys:
+                                    state.movement_since.pop(mk, None)
+                                self._mark_incident_clear(state, mk, now)
+                        state.active_movement_keys.update(active_keys)
+                        for key, vtype, alert_key, desc in active_m:
+                            since = state.movement_since.setdefault(key, now)
+                            held_sec = now - since
+                            if held_sec >= self.head_pose_threshold_sec:
+                                head_pose_alert_active = True
+                                immediate_alerts.append(self._build_alert(alert_key, "", 85.0))
+                                eid = self._claim_incident_event_id(state, key, now)
+                                if eid:
+                                    ev_obj = {
+                                        "eventId": eid,
+                                        "violationType": vtype,
+                                        "severity": "MEDIUM",
+                                        "confidenceScore": 85.0,
+                                        "description": f"Sustained head movement: {desc} for {held_sec:.1f}s.",
+                                        "screenshotUrl": None,
+                                        "evidenceBase64": None,
+                                    }
+                                    events.append(ev_obj)
+                                    pending_evidence.append((ev_obj, vtype))
+
+            if face_count > 1:
+                state.multi_face_confirm_count += 1
+                if state.multi_face_confirm_count >= self.multi_face_confirm_frames:
+                    immediate_alerts.append(self._build_alert("MULTIPLE_FACES_DETECTED", "", 95.0))
+                    eid = self._claim_incident_event_id(state, "MULTIPLE_FACES_DETECTED", now)
+                    if eid:
+                        ev_obj = {
+                            "eventId": eid,
+                            "violationType": "MULTIPLE_FACES_DETECTED",
+                            "severity": "CRITICAL",
+                            "confidenceScore": 95.0,
+                            "description": f"Multiple faces ({face_count}) detected in webcam frame.",
+                            "screenshotUrl": None,
+                            "evidenceBase64": None,
+                        }
+                        events.append(ev_obj)
+                        pending_evidence.append((ev_obj, "MULTIPLE_FACES_DETECTED"))
+            else:
+                state.multi_face_confirm_count = 0
+                self._mark_incident_clear(state, "MULTIPLE_FACES_DETECTED", now)
+
+        for ev_obj, ev_type in pending_evidence:
+            ev_url, ev_b64 = self._save_evidence(bgr, aid, ev_type)
+            ev_obj["screenshotUrl"] = ev_url
+            ev_obj["evidenceBase64"] = ev_b64
+
+        return {
+            "ok": True,
+            "monitoringStopped": False,
+            "attemptId": aid,
+            "aiProcessedAtMs": int(time.time() * 1000),
+            "inferenceDurationMs": round((time.perf_counter() - t_start) * 1000.0, 2),
+            "faceCount": face_count,
+            "faceStatus": face_status,
+            "headPoseDirection": head_pose_info.get("direction", "UNKNOWN"),
+            "headPose": head_pose_info,
+            "headPoseAlertActive": head_pose_alert_active,
+            "neutralBaseline": {
+                "yaw": round(state.pose_neutral_yaw, 2),
+                "calibrated": state.pose_calibrated,
+            },
+            "immediateAlerts": immediate_alerts,
+            "events": events,
+        }
+
     def close_session(self, attempt_id: str) -> None:
         aid = str(attempt_id)
         with self._lock:
             self._sessions.pop(aid, None)
             self._closed_attempts.add(aid)
 
+    def shutdown(self) -> None:
+        """Explicitly close MediaPipe C++ task handles before interpreter teardown."""
+        with self._lock:
+            fl = self._face_landmarker
+            self._face_landmarker = None
+            sm = self._supporting_monitor
+            self._supporting_monitor = None
+        if fl is not None:
+            try:
+                fl.close()
+            except Exception:
+                pass
+        if sm is not None:
+            try:
+                closer = getattr(sm, "close", None)
+                if callable(closer):
+                    closer()
+            except Exception:
+                pass
+
 
 live_proctoring_engine = LiveProctoringEngine()
+import atexit as _atexit
+_atexit.register(live_proctoring_engine.shutdown)

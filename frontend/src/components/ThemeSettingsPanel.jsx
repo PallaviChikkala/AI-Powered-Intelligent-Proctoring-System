@@ -289,7 +289,7 @@ export default function ThemeSettingsPanel() {
           >
             {/* Mini Navbar */}
             <div className="h-9 px-3 bg-navbar text-navbar-ink border-b border-navbar-border flex items-center justify-between text-[11px] font-semibold">
-              <span>UniProctor Portal</span>
+              <span>NEXA Portal</span>
               <span className="px-1.5 py-0.5 rounded bg-black/15 dark:bg-white/15 text-[10px]">
                 Officer
               </span>

@@ -161,25 +161,50 @@ export default function StudentResultsPage() {
           {results.map((r) => {
             const isPublished = r.publicationStatus === 'PUBLISHED';
             const pct = computePercentage(r.obtainedMarks, r.totalMarks, r.percentage);
+            const totalQ = Number(r.totalQuestions ?? 0);
+            const answeredQ = Number(r.answeredQuestions ?? 0);
+            const correctQ = Number(r.correctAnswers ?? 0);
+            const pendingSubj = Number(r.pendingSubjectiveCount ?? 0);
+            const incorrectQ =
+              r.incorrectAnswers != null
+                ? Number(r.incorrectAnswers)
+                : Math.max(0, answeredQ - correctQ - pendingSubj);
+            const unansweredQ =
+              r.unansweredQuestions != null
+                ? Number(r.unansweredQuestions)
+                : Math.max(0, totalQ - answeredQ);
+            const isAutoSubmitted = r.attemptStatus === 'AUTO_SUBMITTED';
+            const hasPendingSubj = pendingSubj > 0 || r.evaluationStatus === 'PENDING_EVALUATION';
             return (
               <div key={r.id} className="enterprise-card p-5 space-y-3.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-primary/10 text-primary">
                       {r.examCode}
                     </span>
                     <h3 className="text-base font-bold text-ink mt-1">{r.examinationTitle}</h3>
+                    {r.attemptStatus && (
+                      <p className="text-[11px] text-ink-muted mt-0.5">
+                        {isAutoSubmitted ? 'Automatically Submitted' : 'Submitted'}
+                        {r.submissionSummaryMessage ? ` — ${r.submissionSummaryMessage}` : ''}
+                      </p>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-col items-end gap-1 shrink-0">
                     <StatusBadge status={r.publicationStatus} />
+                    {isPublished && hasPendingSubj && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/40">
+                        Subjective Pending ({pendingSubj})
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-surface-alt/70 border border-border text-xs tabular-nums">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 rounded-xl bg-surface-alt/70 border border-border text-xs tabular-nums">
                   <div>
-                    <span className="text-[10px] uppercase text-ink-muted block">Marks Obtained</span>
+                    <span className="text-[10px] uppercase text-ink-muted block">Marks</span>
                     <strong className="text-ink text-sm">
-                      {isPublished ? `${r.obtainedMarks}/${r.totalMarks}` : 'Withheld'}
+                      {isPublished ? `${r.obtainedMarks}/${r.totalMarks}` : 'Pending'}
                     </strong>
                   </div>
                   <div>
@@ -188,13 +213,41 @@ export default function StudentResultsPage() {
                       {isPublished ? formatPct(pct) : 'Pending'}
                     </strong>
                   </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-ink-muted block">Correct</span>
+                    <strong className="text-emerald-700 dark:text-emerald-400 text-sm">
+                      {isPublished ? correctQ : '—'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase text-ink-muted block">Incorrect</span>
+                    <strong className="text-rose-700 dark:text-rose-400 text-sm">
+                      {isPublished ? incorrectQ : '—'}
+                    </strong>
+                  </div>
                 </div>
 
                 {isPublished && (
                   <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted tabular-nums">
+                      <span>
+                        Answered: <strong className="text-ink">{answeredQ}/{totalQ}</strong>
+                        {' · '}
+                        Unanswered: <strong className="text-ink">{unansweredQ}</strong>
+                      </span>
+                      {hasPendingSubj ? (
+                        <span className="font-semibold text-amber-700 dark:text-amber-300">
+                          Partial score (subjective grading pending)
+                        </span>
+                      ) : r.passed != null ? (
+                        <span className={`font-semibold ${r.passed ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                          {r.passed ? 'PASS' : 'FAIL'}
+                        </span>
+                      ) : null}
+                    </div>
                     <div>
                       <div className="flex items-center justify-between text-xs mb-1">
-                        <span className="text-ink-muted">Percentage</span>
+                        <span className="text-ink-muted">Score Progress</span>
                         <span className="font-bold text-ink tabular-nums">{formatPct(pct)}</span>
                       </div>
                       <div className="w-full h-2 rounded-full bg-surface-alt border border-border overflow-hidden">

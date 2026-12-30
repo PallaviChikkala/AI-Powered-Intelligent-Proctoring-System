@@ -74,6 +74,24 @@ public class StudyMaterialController {
                 .body(png);
     }
 
+    @PostMapping(value = "/coverage-plan", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<java.util.Map<String, Object>> coveragePlan(
+            @RequestParam(value = "files", required = false) List<MultipartFile> files,
+            @RequestParam(value = "file", required = false) MultipartFile file,
+            @RequestParam(defaultValue = "9") Integer quantity,
+            @RequestParam(defaultValue = "MIXED") String difficulty
+    ) {
+        List<MultipartFile> allFiles = new java.util.ArrayList<>();
+        if (files != null) {
+            files.stream().filter(f -> f != null && !f.isEmpty()).forEach(allFiles::add);
+        }
+        if (file != null && !file.isEmpty()) {
+            allFiles.add(file);
+        }
+        return ApiResponse.ok("Document coverage plan computed",
+                studyMaterialService.previewCoveragePlan(allFiles, quantity, difficulty));
+    }
+
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<StudyMaterialDto.Response> uploadFile(
             @RequestParam(required = false) String title,
@@ -88,8 +106,9 @@ public class StudyMaterialController {
     ) {
         List<MultipartFile> allFiles = new java.util.ArrayList<>();
         if (files != null) {
-            allFiles.addAll(files);
-        } else if (file != null) {
+            files.stream().filter(f -> f != null && !f.isEmpty()).forEach(allFiles::add);
+        }
+        if (file != null && !file.isEmpty()) {
             allFiles.add(file);
         }
         return ApiResponse.ok("AI question generation completed from uploaded documents",

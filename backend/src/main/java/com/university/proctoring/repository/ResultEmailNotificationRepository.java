@@ -2,6 +2,7 @@ package com.university.proctoring.repository;
 
 import com.university.proctoring.entity.ResultEmailNotification;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -10,6 +11,11 @@ import java.util.List;
 import java.util.Optional;
 
 public interface ResultEmailNotificationRepository extends JpaRepository<ResultEmailNotification, Long> {
+
+    @Modifying
+    @Query("UPDATE ResultEmailNotification n SET n.status = 'SENDING' WHERE n.id = :id AND n.status = 'PENDING'")
+    int claimPendingForDelivery(@Param("id") Long id);
+
     Optional<ResultEmailNotification> findByExaminationIdAndStudentId(Long examinationId, Long studentId);
 
     @Query("""

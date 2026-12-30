@@ -115,7 +115,8 @@ class ExaminationDeletionAndEvidenceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "examinationId", activeId,
-                                "studentId", diya.getId()
+                                "studentId", diya.getId(),
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -177,9 +178,11 @@ class ExaminationDeletionAndEvidenceTest {
         mockMvc.perform(delete("/api/examinations").header("Authorization", officerToken))
                 .andExpect(status().isBadRequest());
 
-        // 5. Bulk delete with confirm=DELETE_ALL removes non-active exams and skips ACTIVE
-        MvcResult bulkRes = mockMvc.perform(delete("/api/examinations?confirm=DELETE_ALL")
-                        .header("Authorization", officerToken))
+        // 5. Bulk delete with officer password via POST /api/examinations/delete-all removes non-active exams and skips ACTIVE
+        MvcResult bulkRes = mockMvc.perform(post("/api/examinations/delete-all")
+                        .header("Authorization", officerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("password", "Officer@123"))))
                 .andExpect(status().isOk())
                 .andReturn();
         var bulkData = objectMapper.readTree(bulkRes.getResponse().getContentAsString()).path("data");
@@ -308,6 +311,97 @@ class ExaminationDeletionAndEvidenceTest {
         } finally {
             Files.deleteIfExists(orphanEvidence);
             Files.deleteIfExists(questionImage);
+        }
+    }
+
+    @Test
+    void clearAllEvidenceDeletesFivePhysicalFilesAndRemovesAllActiveAndMetadataOnlyRows() throws Exception {
+        String officerToken = bearerFor("tap@nitandhra.ac.in");
+        Long qId = questionRepository.findAll().get(0).getId();
+        Student diya = studentRepository.findByStudentCode("UNI2026CS002").orElseThrow();
+        LocalDateTime now = LocalDateTime.now();
+        Long examId = createExam(officerToken, "EVID-5REAL-01", now.plusHours(1), now.plusHours(2), qId);
+        Examination exam = examinationRepository.findById(examId).orElseThrow();
+
+        // 1. Create 5 real physical JPEG files + 5 DB references
+        byte[] dummyJpg = new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x00, 0x10};
+        java.util.List<Path> physicalPaths = new java.util.ArrayList<>();
+        java.util.List<Long> violationIds = new java.util.ArrayList<>();
+        for (int i = 1; i <= 5; i++) {
+            StorageService.StoredFile sf = storageService.storeImageBytes(dummyJpg, "evidence", "real_five_" + i + ".jpg");
+            Path p = storageService.resolveLocalPath(sf.url());
+            assertThat(Files.exists(p)).isTrue();
+            physicalPaths.add(p);
+            violationIds.add(createViolationWithShot(exam, diya, sf.url()).getId());
+        }
+
+        // 2. Also add 1 stale missing-file reference and 1 metadata-only ("No image") row
+        Violation staleMissing = createViolationWithShot(exam, diya, "/uploads/evidence/nonexistent_stale_999.jpg");
+        violationIds.add(staleMissing.getId());
+        Violation metaOnly = new Violation();
+        metaOnly.setExamination(exam);
+        metaOnly.setStudent(diya);
+        metaOnly.setViolationType(ViolationType.TAB_SWITCH_DETECTED);
+        metaOnly.setSeverity(ViolationSeverity.MEDIUM);
+        metaOnly.setSource(ViolationSource.BROWSER_TELEMETRY);
+        metaOnly.setDescription("Tab switch without image");
+        metaOnly.setScreenshotUrl(null);
+        metaOnly.setOccurredAt(LocalDateTime.now());
+        metaOnly = violationRepository.save(metaOnly);
+        violationIds.add(metaOnly.getId());
+
+        // 3. Verify count endpoint reports exact matching counts for this exam
+        mockMvc.perform(get("/api/violations/evidence/count")
+                        .header("Authorization", officerToken)
+                        .param("examinationId", String.valueOf(examId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.existingReferencedFilesCount").value(5))
+                .andExpect(jsonPath("$.data.missingReferencedCount").value(1))
+                .andExpect(jsonPath("$.data.referencedCount").value(6))
+                .andExpect(jsonPath("$.data.activeQueueCount").value(7))
+                .andExpect(jsonPath("$.data.clearableCount").value(7));
+
+        // 4. Execute Clear Evidence Images
+        mockMvc.perform(delete("/api/violations/evidence")
+                        .header("Authorization", officerToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("confirm", "CLEAR_ALL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deletedFilesCount").value(5))
+                .andExpect(jsonPath("$.data.missingFilesCount").value(1))
+                .andExpect(jsonPath("$.data.clearedCount").value(6))
+                .andExpect(jsonPath("$.data.archivedRowsCount").value(7))
+                .andExpect(jsonPath("$.data.failedFilesCount").value(0))
+                .andExpect(jsonPath("$.data.remainingReferencedCount").value(0));
+
+        // 5. All 5 physical files MUST be gone from disk
+        for (Path p : physicalPaths) {
+            assertThat(Files.exists(p)).isFalse();
+        }
+
+        // 6. Active dashboard query MUST return 0 rows (empty)
+        mockMvc.perform(get("/api/violations")
+                        .header("Authorization", officerToken)
+                        .param("examinationId", String.valueOf(examId))
+                        .param("archived", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        // 7. Count endpoint MUST now report 0 everywhere
+        mockMvc.perform(get("/api/violations/evidence/count")
+                        .header("Authorization", officerToken)
+                        .param("examinationId", String.valueOf(examId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAvailableImages").value(0))
+                .andExpect(jsonPath("$.data.referencedCount").value(0))
+                .andExpect(jsonPath("$.data.activeQueueCount").value(0))
+                .andExpect(jsonPath("$.data.clearableCount").value(0));
+
+        // 8. All 7 audit rows remain preserved in DB with screenshotUrl=null and archivedFromQueue=true
+        for (Long vid : violationIds) {
+            Violation reloaded = violationRepository.findById(vid).orElseThrow();
+            assertThat(reloaded.getScreenshotUrl()).isNull();
+            assertThat(reloaded.getArchivedFromQueue()).isTrue();
         }
     }
 

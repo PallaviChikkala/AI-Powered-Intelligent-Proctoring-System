@@ -36,7 +36,6 @@ public class ExaminationDto {
         private Integer maxTabSwitches = 3;
         private Boolean blockOnScreenShareStop = true;
         private Boolean releaseResultsAutomatically = false;
-        private Boolean requireSafeExamBrowser = false;
         private String eligibilityFilterJson;
         private List<Long> questionIds;
         private List<Long> eligibleStudentIds;
@@ -87,8 +86,6 @@ public class ExaminationDto {
         public void setBlockOnScreenShareStop(Boolean blockOnScreenShareStop) { this.blockOnScreenShareStop = blockOnScreenShareStop; }
         public Boolean getReleaseResultsAutomatically() { return releaseResultsAutomatically; }
         public void setReleaseResultsAutomatically(Boolean releaseResultsAutomatically) { this.releaseResultsAutomatically = releaseResultsAutomatically; }
-        public Boolean getRequireSafeExamBrowser() { return requireSafeExamBrowser; }
-        public void setRequireSafeExamBrowser(Boolean requireSafeExamBrowser) { this.requireSafeExamBrowser = requireSafeExamBrowser; }
         public String getEligibilityFilterJson() { return eligibilityFilterJson; }
         public void setEligibilityFilterJson(String eligibilityFilterJson) { this.eligibilityFilterJson = eligibilityFilterJson; }
         public List<Long> getQuestionIds() { return questionIds; }
@@ -125,7 +122,6 @@ public class ExaminationDto {
         private Integer maxTabSwitches;
         private Boolean blockOnScreenShareStop;
         private Boolean releaseResultsAutomatically;
-        private Boolean requireSafeExamBrowser;
         private String eligibilityFilterJson;
         private Integer assignedQuestionCount;
         private Integer eligibleStudentCount;
@@ -179,8 +175,6 @@ public class ExaminationDto {
         public void setBlockOnScreenShareStop(Boolean blockOnScreenShareStop) { this.blockOnScreenShareStop = blockOnScreenShareStop; }
         public Boolean getReleaseResultsAutomatically() { return releaseResultsAutomatically; }
         public void setReleaseResultsAutomatically(Boolean releaseResultsAutomatically) { this.releaseResultsAutomatically = releaseResultsAutomatically; }
-        public Boolean getRequireSafeExamBrowser() { return requireSafeExamBrowser; }
-        public void setRequireSafeExamBrowser(Boolean requireSafeExamBrowser) { this.requireSafeExamBrowser = requireSafeExamBrowser; }
         public String getEligibilityFilterJson() { return eligibilityFilterJson; }
         public void setEligibilityFilterJson(String eligibilityFilterJson) { this.eligibilityFilterJson = eligibilityFilterJson; }
         public Integer getAssignedQuestionCount() { return assignedQuestionCount; }

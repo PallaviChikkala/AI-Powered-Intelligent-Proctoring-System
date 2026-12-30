@@ -152,9 +152,9 @@ class ScheduledExamEditingAndMonitoringTest {
                 .andExpect(jsonPath("$.data[?(@.id==" + examId + ")].subject").value("Distributed Systems"))
                 .andExpect(jsonPath("$.data[?(@.id==" + examId + ")].description").value("Updated description for students"));
 
-        // 3. Move startTime to now-minus-5s via edit -> automatically starts via reconciliation
+        // 3. Move startTime to now-minus-5s via edit (window >= 45m duration) -> automatically starts via reconciliation
         LocalDateTime activeStart = LocalDateTime.now().minusSeconds(5);
-        LocalDateTime activeEnd = LocalDateTime.now().plusMinutes(30);
+        LocalDateTime activeEnd = LocalDateTime.now().plusMinutes(50);
         mockMvc.perform(put("/api/examinations/" + examId)
                         .header("Authorization", officerToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -192,7 +192,8 @@ class ScheduledExamEditingAndMonitoringTest {
                                 "studentId", diya.getId(),
                                 "cameraActive", true,
                                 "microphoneActive", true,
-                                "screenShareActive", true
+                                "screenShareActive", true,
+                                "instructionsAgreed", true
                         ))))
                 .andExpect(status().isOk())
                 .andReturn();

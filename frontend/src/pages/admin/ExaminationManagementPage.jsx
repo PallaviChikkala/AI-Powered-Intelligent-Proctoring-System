@@ -115,7 +115,7 @@ export default function ExaminationManagementPage() {
   const openCreateModal = async () => {
     const now = new Date();
     const start = new Date(now.getTime() + 10 * 60 * 1000);
-    const end = new Date(start.getTime() + 60 * 60 * 1000);
+    const end = new Date(start.getTime() + 45 * 60 * 1000);
     const freshFilters = { ...DEFAULT_ELIG_FILTERS };
     setEditingId(null);
     setForm({
@@ -135,7 +135,7 @@ export default function ExaminationManagementPage() {
       requireMicrophone: true,
       requireScreenShare: true,
       subject: '',
-      tabSwitchPolicy: 'WARN',
+      tabSwitchPolicy: 'AUTO_SUBMIT',
       maxTabSwitches: 3,
       blockOnScreenShareStop: true,
       releaseResultsAutomatically: false,
@@ -703,7 +703,26 @@ export default function ExaminationManagementPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Duration (min) *</label>
-                  <input type="number" min="5" required disabled={lockProtectedFields} value={form.durationMinutes} onChange={(e) => setForm({ ...form, durationMinutes: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
+                  <input
+                    type="number"
+                    min="5"
+                    required
+                    disabled={lockProtectedFields}
+                    value={form.durationMinutes}
+                    onChange={(e) => {
+                      const nextDur = e.target.value;
+                      const mins = Number(nextDur);
+                      let nextEnd = form.endTime;
+                      if (form.startTime && Number.isFinite(mins) && mins >= 5) {
+                        const s = new Date(form.startTime);
+                        if (!Number.isNaN(s.getTime())) {
+                          nextEnd = toLocalInputValue(new Date(s.getTime() + mins * 60 * 1000));
+                        }
+                      }
+                      setForm({ ...form, durationMinutes: nextDur, endTime: nextEnd });
+                    }}
+                    className="enterprise-input mt-1 disabled:opacity-60"
+                  />
                 </div>
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Total Marks *</label>
@@ -718,7 +737,25 @@ export default function ExaminationManagementPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-medium text-ink-muted">Start Date &amp; Time *</label>
-                  <input type="datetime-local" required disabled={lockProtectedFields} value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} className="enterprise-input mt-1 disabled:opacity-60" />
+                  <input
+                    type="datetime-local"
+                    required
+                    disabled={lockProtectedFields}
+                    value={form.startTime}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      const mins = Number(form.durationMinutes);
+                      let nextEnd = form.endTime;
+                      if (nextStart && Number.isFinite(mins) && mins >= 5) {
+                        const s = new Date(nextStart);
+                        if (!Number.isNaN(s.getTime())) {
+                          nextEnd = toLocalInputValue(new Date(s.getTime() + mins * 60 * 1000));
+                        }
+                      }
+                      setForm({ ...form, startTime: nextStart, endTime: nextEnd });
+                    }}
+                    className="enterprise-input mt-1 disabled:opacity-60"
+                  />
                 </div>
                 <div>
                   <label className="text-xs font-medium text-ink-muted">End Date &amp; Time *</label>
@@ -733,6 +770,21 @@ export default function ExaminationManagementPage() {
                     }}
                     className="enterprise-input mt-1 disabled:opacity-60"
                   />
+                  {form.startTime && form.endTime && form.durationMinutes && (() => {
+                    const s = new Date(form.startTime);
+                    const en = new Date(form.endTime);
+                    const dur = Number(form.durationMinutes);
+                    if (Number.isNaN(s.getTime()) || Number.isNaN(en.getTime()) || !Number.isFinite(dur)) return null;
+                    const winMins = Math.round((en.getTime() - s.getTime()) / 60000);
+                    if (winMins > 0 && winMins < dur) {
+                      return (
+                        <p className="mt-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-400/50 rounded-md px-2.5 py-1.5">
+                          Schedule window ({winMins} min) is shorter than Duration ({dur} min). Students will only have {winMins} min before the submission deadline.
+                        </p>
+                      );
+                    }
+                    return null;
+                  })()}
                   {isActiveExam && originalEndTime && form.endTime && form.endTime < originalEndTime && (
                     <label className="mt-2 flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-400/60 rounded-lg p-2 cursor-pointer">
                       <input
