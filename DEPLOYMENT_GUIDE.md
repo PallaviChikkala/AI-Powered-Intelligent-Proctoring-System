@@ -17,7 +17,7 @@ Install once on the officer's Windows 10/11 PC:
 | **Python** | Python 3.11 (64-bit) | Check **"Add python.exe to PATH"** during install |
 | **Node.js** | Node.js 20 LTS (or 18+) | Includes `npm` |
 | **MySQL Server** | MySQL 8.0+ | Running locally (or reachable over network) |
-| **Git** | Latest Git for Windows | Install **Git LFS** if cloning LFS-tracked assets |
+| **Git** | Latest Git for Windows | Git LFS is **not** required (this repository uses no LFS objects) |
 | **Browser** | Google Chrome or Microsoft Edge | Required for camera, microphone, screen share & fullscreen lock |
 
 > **GPU Not Required:** All AI proctoring and face-verification models run on **CPU-only** Windows computers using ONNXRuntime CPU, OpenCV, and MediaPipe.
@@ -74,20 +74,31 @@ Install once on the officer's Windows 10/11 PC:
 
 ---
 
-## 4. Required AI Models Inventory
+## 4. Required AI Models Inventory & Licensing
 
-All models are registered with SHA-256 checksums in [`AI/models_manifest.json`](AI/models_manifest.json) and verified by [`scripts/setup_models.py`](scripts/setup_models.py):
+All models are registered with SHA-256 checksums in [`AI/models_manifest.json`](AI/models_manifest.json), verified by [`scripts/setup_models.py`](scripts/setup_models.py), and attributed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md):
 
-| Model File | Size | Purpose | License | Distribution |
+| Model File | Size | Purpose | Upstream License | Distribution |
 |---|---:|---|---|---|
-| `face_detection_yunet_2023mar.onnx` | 0.22 MB | Face detection for identity verification | MIT (OpenCV Zoo) | Repo + Verified Auto-Download |
+| `face_detection_yunet_2023mar.onnx` | 0.22 MB | Face detection for identity verification | MIT (`Shiqi Yu` / OpenCV Zoo) | Repo + Verified Auto-Download |
 | `face_recognition_sface_2021dec.onnx` | 36.90 MB | SFace face recognition embeddings | Apache-2.0 (OpenCV Zoo) | Repo + Verified Auto-Download |
-| `face_landmarker.task` | 3.58 MB | Head pose, gaze & multi-face landmarks | Apache-2.0 (MediaPipe) | Repo + Verified Auto-Download |
-| `efficientdet_lite2.tflite` | 22.03 MB | Primary mobile phone / person detector | Apache-2.0 (MediaPipe) | Repo + Verified Auto-Download |
-| `efficientdet_lite0.tflite` | 4.39 MB | Fallback mobile phone / person detector | Apache-2.0 (MediaPipe) | Repo + Verified Auto-Download |
-| `yolov8n.onnx` | 12.24 MB | Fast CPU ONNX phone / person detector | **AGPL-3.0 (Ultralytics)** | Included in Repo (no standalone `.onnx` URL) |
+| `face_landmarker.task` | 3.58 MB | Head pose, gaze & multi-face landmarks | Apache-2.0 (Google MediaPipe) | Repo + Verified Auto-Download |
+| `efficientdet_lite2.tflite` | 22.03 MB | Primary mobile phone / person detector | Apache-2.0 (Google Research / MediaPipe) | Repo + Verified Auto-Download |
+| `efficientdet_lite0.tflite` | 4.39 MB | Fallback mobile phone / person detector | Apache-2.0 (Google Research / MediaPipe) | Repo + Verified Auto-Download |
+| `yolov8n.onnx` | 12.24 MB | Fast CPU ONNX phone / person detector | **GNU AGPL-3.0 (Ultralytics)** | Included in Repo (no standalone `.onnx` URL) |
 
-> **Licensing Notice:** `yolov8n.onnx` is derived from Ultralytics YOLOv8 (**AGPL-3.0**). Review AGPL-3.0 obligations if deploying commercially or in closed-source environments.
+> **YOLOv8n Licensing Notice:** `yolov8n.onnx` is preserved unmodified and derived from Ultralytics YOLOv8 (**GNU AGPL-3.0**; commercial dual-license available at https://docs.ultralytics.com/license/). Exporting to ONNX does **not** automatically remove AGPL-3.0 obligations, even when executed solely through `onnxruntime`. Model weight licenses and runtime library licenses are distinct.
+
+### Project License & AGPL-3.0 Section 13 (Network Deployment)
+
+- **Project License:** Original NEXA code (where the repository author holds copyright) is licensed under **GNU AGPL-3.0** — see [`LICENSE`](LICENSE). Third-party models and libraries retain their respective upstream licenses in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+- **Source-Code Availability Notice:** Because NEXA serves proctoring and examination features over HTTP/WebSockets (React → Spring Boot → FastAPI), the UI footer (`frontend/src/components/SourceLicenseNotice.jsx`) prominently links users to the GNU AGPL-3.0 text and the Corresponding Source URL (`https://github.com/PallaviChikkala/AI-Powered-Intelligent-Proctoring-System/tree/749edbf885351f493b4c7eb70f47316591ffe3c5`).
+- **If Deploying a Modified Version:** Per **AGPL-3.0 Section 13**, if NIT Andhra Pradesh or another operator modifies NEXA and makes it accessible over a network, they **must** offer the complete Corresponding Source of that **modified** version to remote users at no charge. Set these build-time variables before running `npm run build` in `frontend\`:
+  ```powershell
+  $env:VITE_SOURCE_CODE_URL="https://github.com/<your-org>/<your-nexa-fork>/tree/<release-tag-or-commit>"
+  $env:VITE_APP_VERSION="<release-tag-or-commit>"
+  ```
+- **Redistribution:** Retain `LICENSE`, `THIRD_PARTY_NOTICES.md`, upstream copyright notices, and state significant modifications. For closed-source or proprietary use without AGPL-3.0 obligations, obtain an Ultralytics Enterprise License (and review `pymupdf` licensing separately) or replace AGPL-3.0 components after independent validation.
 
 ---
 

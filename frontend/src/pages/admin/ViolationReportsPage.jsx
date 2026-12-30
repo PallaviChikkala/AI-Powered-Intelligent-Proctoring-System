@@ -21,7 +21,6 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [violations, setViolations] = useState([]);
   const [activeViolations, setActiveViolations] = useState([]);
-  const [totalHistoricalAlerts, setTotalHistoricalAlerts] = useState(0);
   const [students, setStudents] = useState([]);
   const [exams, setExams] = useState([]);
   const [results, setResults] = useState([]);
@@ -45,6 +44,8 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   });
   const evidenceThumbsRef = useRef({});
   const loadSeqRef = useRef(0);
+  const loadDataRef = useRef(null);
+  const socketRefreshTimerRef = useRef(null);
   const [evidenceError, setEvidenceError] = useState('');
   const [evidenceSuccess, setEvidenceSuccess] = useState('');
   const [showClearAllImagesModal, setShowClearAllImagesModal] = useState(false);
@@ -76,6 +77,9 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
   useEffect(() => {
     return () => {
       loadSeqRef.current += 1;
+      if (socketRefreshTimerRef.current) {
+        clearTimeout(socketRefreshTimerRef.current);
+      }
       Object.values(evidenceThumbsRef.current).forEach((u) => {
         if (u && u !== 'UNAVAILABLE') {
           try { URL.revokeObjectURL(u); } catch {}
@@ -84,35 +88,32 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
     };
   }, []);
 
-  const loadData = async () => {
+  const loadData = async ({ silent = false } = {}) => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const params = {};
       if (studentId) params.studentId = studentId;
       if (examinationId) params.examinationId = examinationId;
       if (reviewStatus) params.reviewStatus = reviewStatus;
-      if (search) params.search = search;
+      if (search.trim()) params.search = search.trim();
 
       const activeParams = { ...params, archived: false, _t: Date.now() };
-      const [activeRes, allRes, sRes, eRes, rRes, ecRes] = await Promise.all([
+      const [activeRes, sRes, eRes, rRes, ecRes] = await Promise.all([
         api.get('/violations', { params: activeParams }),
-        api.get('/violations', { params: { ...params, _t: Date.now() } }),
         api.get('/students'),
         api.get('/examinations'),
         api.get('/results', { params: reportExamId ? { examinationId: reportExamId } : {} }),
-        api.get('/violations/evidence/count', { params }).catch(() => ({
-          data: { data: { referencedCount: 0, existingReferencedFilesCount: 0, orphanedFilesCount: 0, totalAvailableImages: 0 } }
+        api.get('/violations/evidence/count', { params: { ...params, _t: Date.now() } }).catch(() => ({
+          data: { data: { referencedCount: 0, existingReferencedFilesCount: 0, orphanedFilesCount: 0, totalAvailableImages: 0, activeQueueCount: 0, clearableCount: 0 } }
         }))
       ]);
       if (seq !== loadSeqRef.current) return;
       const activeList = activeRes.data?.data || [];
       const tableList = withEvidenceOnly ? activeList.filter((v) => Boolean(v.screenshotUrl)) : activeList;
-      const allList = allRes.data?.data || [];
       revokeAllEvidenceThumbs();
       setViolations(tableList);
       setActiveViolations(activeList);
-      setTotalHistoricalAlerts(allList.length);
       setStudents(sRes.data?.data || []);
       setExams(eRes.data?.data || []);
       setResults(rRes.data?.data || []);
@@ -120,7 +121,9 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         referencedCount: 0,
         existingReferencedFilesCount: 0,
         orphanedFilesCount: 0,
-        totalAvailableImages: 0
+        totalAvailableImages: 0,
+        activeQueueCount: activeList.length,
+        clearableCount: activeList.length
       });
       // Preload authenticated thumbnails only for visible rows that have evidence images
       tableList.filter((v) => v.screenshotUrl).forEach((v) => {
@@ -142,32 +145,32 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
           });
       });
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (seq === loadSeqRef.current && !silent) {
         setLoading(false);
       }
     }
   };
 
+  loadDataRef.current = loadData;
+
   useEffect(() => {
     loadData();
     const disconnect = createProctoringSocket({
-      onViolation: (incoming) => {
-        if (incoming?.archivedFromQueue) {
-          setViolations((prev) => prev.filter((item) => item.id !== incoming.id));
-          setActiveViolations((prev) => prev.filter((item) => item.id !== incoming.id));
-          return;
+      onViolation: () => {
+        if (socketRefreshTimerRef.current) {
+          clearTimeout(socketRefreshTimerRef.current);
         }
-        setActiveViolations((prev) => {
-          const exists = prev.some((item) => item.id === incoming.id);
-          if (!exists) setTotalHistoricalAlerts((c) => c + 1);
-          return [incoming, ...prev.filter((item) => item.id !== incoming.id)];
-        });
-        if (!withEvidenceOnly || incoming.screenshotUrl) {
-          setViolations((prev) => [incoming, ...prev.filter((item) => item.id !== incoming.id)]);
-        }
+        socketRefreshTimerRef.current = setTimeout(() => {
+          loadDataRef.current?.({ silent: true });
+        }, 150);
       }
     });
-    return disconnect;
+    return () => {
+      if (socketRefreshTimerRef.current) {
+        clearTimeout(socketRefreshTimerRef.current);
+      }
+      disconnect();
+    };
   }, [studentId, examinationId, reviewStatus, withEvidenceOnly, reportExamId]);
 
   const submitReview = async (status) => {
@@ -298,6 +301,11 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
     }
   };
 
+  const totalAlertsCount = violations.length;
+  const pendingReviewCount = violations.filter((v) => v.reviewStatus === 'PENDING_REVIEW').length;
+  const confirmedCount = violations.filter((v) => v.reviewStatus === 'REVIEWED_CONFIRMED').length;
+  const dismissedCount = violations.filter((v) => v.reviewStatus === 'REVIEWED_DISMISSED').length;
+
   const totalCount = results.length;
   const avgPct =
     totalCount > 0
@@ -324,7 +332,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         <div className="enterprise-card p-4 flex items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Total Alerts</p>
-            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{totalHistoricalAlerts}</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{totalAlertsCount}</p>
           </div>
           <div className="w-9 h-9 rounded-lg flex items-center justify-center text-primary bg-primary/10 shrink-0">
             <AlertTriangle className="w-4 h-4" />
@@ -333,7 +341,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         <div className="enterprise-card p-4 flex items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Pending Review</p>
-            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{activeViolations.filter((v) => v.reviewStatus === 'PENDING_REVIEW').length}</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{pendingReviewCount}</p>
           </div>
           <div className="w-9 h-9 rounded-lg flex items-center justify-center text-warning bg-amber-500/10 shrink-0">
             <ShieldAlert className="w-4 h-4" />
@@ -342,7 +350,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         <div className="enterprise-card p-4 flex items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Confirmed</p>
-            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{activeViolations.filter((v) => v.reviewStatus === 'REVIEWED_CONFIRMED').length}</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{confirmedCount}</p>
           </div>
           <div className="w-9 h-9 rounded-lg flex items-center justify-center text-danger bg-red-500/10 shrink-0">
             <AlertTriangle className="w-4 h-4" />
@@ -351,7 +359,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
         <div className="enterprise-card p-4 flex items-center justify-between gap-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Dismissed</p>
-            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{activeViolations.filter((v) => v.reviewStatus === 'REVIEWED_DISMISSED').length}</p>
+            <p className="text-2xl font-bold text-ink tabular-nums mt-0.5">{dismissedCount}</p>
           </div>
           <div className="w-9 h-9 rounded-lg flex items-center justify-center text-success bg-emerald-500/10 shrink-0">
             <CheckCircle2 className="w-4 h-4" />
@@ -367,7 +375,7 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
             activeTab === 'violations' ? 'border-accent text-accent' : 'border-transparent text-ink-muted hover:text-ink'
           }`}
         >
-          Active Review Queue ({activeViolations.length})
+          Active Review Queue ({totalAlertsCount})
         </button>
         <button
           type="button"
@@ -391,7 +399,13 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
           </div>
 
           <div className="enterprise-card p-3.5 flex flex-wrap gap-3 items-center">
-            <div className="flex-1 min-w-[200px] flex gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                loadData();
+              }}
+              className="flex-1 min-w-[200px] flex gap-2"
+            >
               <input
                 type="text"
                 placeholder="Search student or description..."
@@ -399,10 +413,10 @@ export default function ViolationReportsPage({ defaultTab = 'violations' }) {
                 onChange={(e) => setSearch(e.target.value)}
                 className="enterprise-input"
               />
-              <button type="button" onClick={loadData} className="btn-secondary shrink-0">
+              <button type="submit" className="btn-secondary shrink-0">
                 <Search className="w-3.5 h-3.5" /> Search
               </button>
-            </div>
+            </form>
 
             <select value={studentId} onChange={(e) => setStudentId(e.target.value)} className="enterprise-input w-auto min-w-[160px]">
               <option value="">All Students</option>

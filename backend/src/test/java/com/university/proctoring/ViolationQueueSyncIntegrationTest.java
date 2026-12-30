@@ -180,5 +180,95 @@ class ViolationQueueSyncIntegrationTest {
                 .andExpect(jsonPath("$.data.pendingViolationReviews").value(1))
                 .andExpect(jsonPath("$.data.recentIncidents.length()").value(1))
                 .andExpect(jsonPath("$.data.recentIncidents[0].description").value("Fresh post-clear incident"));
+
+        // Step 10: Reconciled active summary counts (totalAlertsCount == pending + confirmed + dismissed == activeQueueCount)
+        mockMvc.perform(get("/api/violations/evidence/count").header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAlertsCount").value(1))
+                .andExpect(jsonPath("$.data.pendingReviewCount").value(1))
+                .andExpect(jsonPath("$.data.confirmedCount").value(0))
+                .andExpect(jsonPath("$.data.dismissedCount").value(0))
+                .andExpect(jsonPath("$.data.activeQueueCount").value(1))
+                .andExpect(jsonPath("$.data.totalAvailableImages").value(0))
+                .andExpect(jsonPath("$.data.clearableCount").value(1));
+
+        // Step 11: Clear active alert that has NO image, verify all active counts drop to 0 while historical rows survive
+        mockMvc.perform(delete("/api/violations/evidence")
+                        .param("confirm", "CLEAR_ALL")
+                        .header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.archivedRowsCount").value(1))
+                .andExpect(jsonPath("$.data.deletedFilesCount").value(0))
+                .andExpect(jsonPath("$.data.remainingActiveCount").value(0));
+
+        mockMvc.perform(get("/api/violations/evidence/count").header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAlertsCount").value(0))
+                .andExpect(jsonPath("$.data.pendingReviewCount").value(0))
+                .andExpect(jsonPath("$.data.confirmedCount").value(0))
+                .andExpect(jsonPath("$.data.dismissedCount").value(0))
+                .andExpect(jsonPath("$.data.activeQueueCount").value(0))
+                .andExpect(jsonPath("$.data.clearableCount").value(0));
+
+        // Step 12: New PHONE_DETECTED alert via API is counted once; duplicate eventId is never double-counted
+        String phonePayload = objectMapper.writeValueAsString(java.util.Map.of(
+                "studentId", student.getId(),
+                "examinationId", exam.getId(),
+                "violationType", "PHONE_DETECTED",
+                "severity", "HIGH",
+                "source", "AI_ENGINE",
+                "description", "Phone detected regression check",
+                "eventId", "evt-phone-reconcile-001"
+        ));
+        mockMvc.perform(post("/api/violations")
+                        .header("Authorization", freshOfficerToken)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(phonePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.duplicate").value(false));
+
+        mockMvc.perform(post("/api/violations")
+                        .header("Authorization", freshOfficerToken)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(phonePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.duplicate").value(true));
+
+        mockMvc.perform(get("/api/violations/evidence/count").header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAlertsCount").value(1))
+                .andExpect(jsonPath("$.data.pendingReviewCount").value(1))
+                .andExpect(jsonPath("$.data.confirmedCount").value(0))
+                .andExpect(jsonPath("$.data.dismissedCount").value(0))
+                .andExpect(jsonPath("$.data.activeQueueCount").value(1));
+
+        // Step 13: Re-check after confirming the new alert -> total stays 1, confirmed=1, pending=0
+        Long newAlertId = objectMapper.readTree(
+                        mockMvc.perform(get("/api/violations").param("archived", "false").header("Authorization", freshOfficerToken))
+                                .andExpect(status().isOk())
+                                .andReturn().getResponse().getContentAsString())
+                .path("data").get(0).path("id").asLong();
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/api/violations/" + newAlertId + "/review")
+                        .header("Authorization", freshOfficerToken)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of(
+                                "reviewStatus", "REVIEWED_CONFIRMED",
+                                "reviewerRemarks", "Verified phone alert"
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/violations/evidence/count").header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalAlertsCount").value(1))
+                .andExpect(jsonPath("$.data.pendingReviewCount").value(0))
+                .andExpect(jsonPath("$.data.confirmedCount").value(1))
+                .andExpect(jsonPath("$.data.dismissedCount").value(0));
+
+        // Step 14: CSV and PDF export endpoints remain healthy
+        mockMvc.perform(get("/api/results/export/csv").header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/results/export/pdf").header("Authorization", freshOfficerToken))
+                .andExpect(status().isOk());
     }
 }

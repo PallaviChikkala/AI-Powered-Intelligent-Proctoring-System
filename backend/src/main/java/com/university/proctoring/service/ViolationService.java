@@ -460,8 +460,18 @@ public class ViolationService {
         int referencedCount = 0;
         int existingReferencedFilesCount = 0;
         int missingReferencedCount = 0;
+        int pendingReviewCount = 0;
+        int confirmedCount = 0;
+        int dismissedCount = 0;
 
         for (Violation v : matched) {
+            if (v.getReviewStatus() == ReviewStatus.PENDING_REVIEW) {
+                pendingReviewCount++;
+            } else if (v.getReviewStatus() == ReviewStatus.REVIEWED_CONFIRMED) {
+                confirmedCount++;
+            } else if (v.getReviewStatus() == ReviewStatus.REVIEWED_DISMISSED) {
+                dismissedCount++;
+            }
             if (v.getAttempt() != null && v.getAttempt().getId() != null) {
                 matchedAttemptIds.add(v.getAttempt().getId());
             }
@@ -495,6 +505,10 @@ public class ViolationService {
         summary.put("totalAvailableImages", totalAvailableImages);
         summary.put("clearableCount", clearableCount);
         summary.put("activeQueueCount", matched.size());
+        summary.put("totalAlertsCount", matched.size());
+        summary.put("pendingReviewCount", pendingReviewCount);
+        summary.put("confirmedCount", confirmedCount);
+        summary.put("dismissedCount", dismissedCount);
         summary.put("directories", storageService.getEvidenceDirectories());
         summary.put("unfiltered", unfiltered);
         return summary;
@@ -529,7 +543,7 @@ public class ViolationService {
         }
         String q = (search != null && !search.isBlank()) ? search.trim() : null;
         boolean unfiltered = (studentId == null && examinationId == null && reviewStatus == null && q == null);
-        List<Violation> matched = violationRepository.searchViolations(studentId, examinationId, reviewStatus, q, null);
+        List<Violation> matched = searchActiveQueueEntities(studentId, examinationId, reviewStatus, q, null, Boolean.FALSE);
         int clearedCount = 0;
         int archivedRowsCount = 0;
         int deletedFilesCount = 0;
@@ -590,8 +604,9 @@ public class ViolationService {
         int orphanedFilesDeletedCount = orphanStats.getOrDefault("deleted", 0);
         failedFilesCount += orphanStats.getOrDefault("failed", 0);
 
-        int remainingReferencedCount = (int) violationRepository
-                .searchViolations(studentId, examinationId, reviewStatus, q, null)
+        int remainingReferencedCount = (int) searchActiveQueueEntities(
+                        studentId, examinationId, reviewStatus, q, null, Boolean.FALSE
+                )
                 .stream()
                 .filter(v -> v.getScreenshotUrl() != null && !v.getScreenshotUrl().isBlank())
                 .count();

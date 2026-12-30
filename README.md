@@ -75,3 +75,47 @@ See [`docs/AI_INTEGRATION_CONTRACT.md`](docs/AI_INTEGRATION_CONTRACT.md) for ful
 - `POST /api/integration/ai/monitoring-event` — Real-time frame analysis alerts (multiple faces, head movement, mobile phone detection, suspicious activity, evidence screenshot URL)
 - `POST /api/integration/ai/question-generation/callback` — AI-generated MCQ drafts & difficulty classification from PDF/DOCX/Google Drive sources
 - Outbound webhook / client adapter in `com.university.proctoring.integration.AiEngineClient`
+
+---
+
+## Independent Officer Deployment (Windows 10/11)
+
+For one-click setup (`SETUP_NEXA.bat`), startup (`START_NEXA.bat`), shutdown (`STOP_NEXA.bat`), required `.env` settings, SMTP setup, and AI model checksum verification, see [`DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md).
+
+---
+
+## License & Open-Source Distribution
+
+### Project License — GNU AGPL-3.0
+Original **NEXA** source code (where the repository author holds copyright) is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE). Third-party libraries, frameworks, datasets, and pre-trained AI models remain owned by their respective copyright holders under their own upstream licenses.
+
+### Third-Party AI Models & Attribution
+All six AI models are tracked with SHA-256 checksums in [`AI/models_manifest.json`](AI/models_manifest.json), verified by [`scripts/setup_models.py`](scripts/setup_models.py), and documented with full copyright and attribution notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md):
+
+| Model | Purpose | Upstream Source | Verified License |
+|---|---|---|---|
+| `face_detection_yunet_2023mar.onnx` (YuNet) | Face detection & alignment | OpenCV Zoo (`Shiqi Yu`) | MIT |
+| `face_recognition_sface_2021dec.onnx` (SFace) | Face recognition embeddings | OpenCV Zoo | Apache-2.0 |
+| `face_landmarker.task` | Head pose, gaze & multi-face landmarks | Google MediaPipe | Apache-2.0 |
+| `efficientdet_lite2.tflite` | Primary phone / person detector | Google Research / MediaPipe | Apache-2.0 |
+| `efficientdet_lite0.tflite` | Fallback phone / person detector | Google Research / MediaPipe | Apache-2.0 |
+| `yolov8n.onnx` | Fast CPU ONNX phone / person detector | Ultralytics YOLOv8 | **GNU AGPL-3.0** |
+
+*Model weight licenses and runtime library licenses are distinct and are not interchangeable. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for runtime dependency notes (including PyMuPDF's dual AGPL-3.0/commercial license).*
+
+### YOLOv8n (`yolov8n.onnx`) Licensing Requirements
+`AI/computer_vision/models/yolov8n.onnx` is preserved unmodified and derived from **Ultralytics YOLOv8** (`https://github.com/ultralytics/ultralytics`), which is licensed under **GNU AGPL-3.0** (with a commercial dual-license available from [Ultralytics](https://docs.ultralytics.com/license/)). **Exporting or converting YOLOv8 to ONNX does NOT automatically remove AGPL-3.0 licensing obligations**, even when executed solely through `onnxruntime` without importing the `ultralytics` Python package.
+
+### Redistribution & Source-Code Availability (AGPL-3.0 Section 13)
+If you redistribute NEXA or operate it (including modified versions) as a network-accessible service (React frontend, Spring Boot backend, and FastAPI AI microservice):
+1. Retain [`LICENSE`](LICENSE), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and all upstream copyright, MIT, Apache-2.0, and AGPL-3.0 notices.
+2. State significant changes made to modified files.
+3. License combined/modified works under **GNU AGPL-3.0**.
+4. **Prominently offer remote network users the complete Corresponding Source** of the exact running version at no charge (AGPL-3.0 Section 13).
+
+- **Corresponding Source:** https://github.com/PallaviChikkala/AI-Powered-Intelligent-Proctoring-System
+- **Base Commit:** `749edbf885351f493b4c7eb70f47316591ffe3c5`
+- **Clone:** `git clone https://github.com/PallaviChikkala/AI-Powered-Intelligent-Proctoring-System.git`
+- Modified deployments must set `VITE_SOURCE_CODE_URL` and `VITE_APP_VERSION` before building the frontend so the built-in footer notice points to that deployment's modified source.
+
+> *Disclaimer: Licensing summaries in this repository are provided for transparency and attribution, not formal legal advice.*
